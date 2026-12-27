@@ -199,3 +199,20 @@ test "full disk keeps older data" {
         }
     }
 }
+
+test "a piece that was half written cannot be committed" {
+    provide { std.sim.SimDisk, std.sys.SimFs } {
+        let s = begin_save("/data", "u1")?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0, short_write_at: 1 })
+        let first = try s.append("hello")
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+        let second = try s.append("hello")
+        let refused = try { Save.commit(move s, Digest.of("hello"))? == 0 && false } catch {
+            std.sys.IoError { .. } => true,
+            DigestMismatch { .. } => false,
+        }
+        assert first.is_err() && second.is_ok() && refused
+        assert !has_blob("/data", Digest.of("hello"))?
+        assert count_files("/data/uploads")? == 0
+    }
+}
