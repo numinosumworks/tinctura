@@ -43,7 +43,7 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Log, std.sys.
                 .Manifest { name, digest } => {
                     let image = image_name(name, req.ns)?
                     let fetched = try need_manifest(root, flights, image, digest)
-                    if fetched is .Err(error) { return failed_reply("${image.stored()}@${digest.to_text()}", "MANIFEST_UNKNOWN", error) }
+                    if fetched is .Err(error) { return report("${image.stored()}@${digest.to_text()}", error) }
                     image_reply(root, state, fills, image, "${image.stored()}@${digest.to_text()}", digest)?
                 }
                 .Layer { name, digest } => layer_or_download(root, image_name(name, req.ns)?, digest, req.range)?,
@@ -51,7 +51,10 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Log, std.sys.
         } catch {
             InvalidName { .. } => bad_request(),
             UpstreamNotAllowed { host } => error_reply(404, "NAME_UNKNOWN", "UPSTREAM_NOT_ALLOWED", "Images from $host are not allowed", Step { action: "use docker.io or ghcr.io", needs: "read" }),
-            std.sys.IoError { .. } => store_failed(),
+            std.sys.IoError { .. } => {
+                log_event(Event { event: "request failed", about: req.path.clone(), code: "STORE_FAILED" })
+                store_failed()
+            }
         }
     }
 
@@ -71,6 +74,13 @@ fn free_fills(move fills: std.sync.Channel<Fill>) { std.sync.Channel.release<Fil
 fn new_flights() -> std.sync.SingleFlight<str, (), FetchError> { std.sync.SingleFlight.new<str, (), FetchError>() }
 
 fn free_flights(move flights: std.sync.SingleFlight<str, (), FetchError>) { std.sync.SingleFlight.release<str, (), FetchError>(move flights) }
+
+/// Logs why a manifest cannot be served, and returns the answer for the machine.
+fn report(what: str, error: FetchError) -> Reply needs { Log, std.sys.Clock } {
+    let (code, cause) = describe(error)
+    log_event(Event { event: "download failed", about: what.clone(), code, cause })
+    failed_reply(what, "MANIFEST_UNKNOWN", error)
+}
 
 /// Answers a request for a tag, as the table “What happens to a tag” in build plan 2 says.
 fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fills: std.sync.Channel<Fill>, flights: std.sync.SingleFlight<str, (), FetchError>, name: ImageName, tag: str) -> Reply needs { Registry, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
@@ -101,7 +111,10 @@ fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fill
             if error is .Upstream { error: .Unreachable { .. } } || error is .Upstream { error: .RateLimited } {
                 std.sync.Shared.with_mutex<CacheState, ()>(state) { mut s => s.quiet.insert(name.upstream, std.sys.Clock.now() + MINUTE) }
             }
-            let .Some(d) = saved else { return if is_damaged { damaged(key) } else { failed_reply(key, "MANIFEST_UNKNOWN", error) } }
+            let .Some(d) = saved else {
+                let reply = report(key, error)
+                return if is_damaged { damaged(key) } else { reply }
+            }
             remember(state, key, TagState { name: name.clone(), tag: tag.clone(), until: std.sys.Clock.now() + MINUTE, newer: .None })
             let (code, cause) = describe(error)
             log_event(Event { event: "saved image served", about: key.clone(), code, cause })
@@ -112,7 +125,11 @@ fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fill
 
 /// What the tag points to in the store, and whether the tag is damaged.
 fn saved_tag(root: str, name: ImageName, tag: str) -> (Option<Digest>, bool) needs { std.sys.Fs } fails { std.sys.IoError } {
-    try { (.Some(read_tag(root, name.stored(), tag)?), false) } catch {
+    try {
+        let d = read_tag(root, name.stored(), tag)?
+        // After a repair, the manifest can be gone while the tag is still there.
+        (if has_blob(root, d)? { .Some(d) } else { .None }, false)
+    } catch {
         TagNotFound { .. } | InvalidName { .. } => (.None, false),
         InvalidDigest { .. } => (.None, true),
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
@@ -193,16 +210,16 @@ fn has_all(root: str, parts: [Part]) -> bool needs { std.sys.Fs } fails { std.sy
     true
 }
 
+/// How deep an index may list other indexes.
+const MAX_DEPTH: u64 = 3
+
 /// Whether the configuration and all layers for at least one processor are in the store.
-fn is_complete(root: str, d: Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn is_complete(root: str, d: Digest, depth: u64 = MAX_DEPTH) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     match stored_manifest(root, d)? {
         .Some(.Image { parts }) => has_all(root, parts)?,
         .Some(.Index { images }) => {
-            for image in images {
-                if stored_manifest(root, image.digest)? is .Some(.Image { parts }) {
-                    if has_all(root, parts)? { return true }
-                }
-            }
+            if depth == 0 { return false }
+            for image in images { if is_complete(root, image.digest, depth - 1)? { return true } }
             false
         }
         .None => false,
@@ -210,9 +227,12 @@ fn is_complete(root: str, d: Digest) -> bool needs { std.sys.Fs } fails { std.sy
 }
 
 /// Whether `d` is the image `image`, or lists it for one of the processors.
-fn leads_to(root: str, d: Digest, image: Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn leads_to(root: str, d: Digest, image: Digest, depth: u64 = MAX_DEPTH) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if d == image { return true }
-    if stored_manifest(root, d)? is .Some(.Index { images }) { return images.any { i => i.digest == image } }
+    if depth == 0 { return false }
+    if stored_manifest(root, d)? is .Some(.Index { images }) {
+        for i in images { if leads_to(root, i.digest, image, depth - 1)? { return true } }
+    }
     false
 }
 

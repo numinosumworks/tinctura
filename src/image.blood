@@ -17,7 +17,10 @@ struct ManifestText {
 }
 
 @derive(std.Json)
-struct PartText { digest: str, size: u64 }
+struct PartText { digest: str, size: u64, platform: Option<PlatformText> }
+
+@derive(std.Json)
+struct PlatformText { architecture: Option<str> }
 
 /// The kind of manifest, as Docker and k3s expect it in `Content-Type`.
 pub fn media_type(bytes: [u8]) -> str fails { BadManifest } {
@@ -87,7 +90,7 @@ pub struct Part { digest: Digest, size: u64 }
 pub enum Manifest {
     /// The configuration and the layers.
     Image { parts: Vec<Part> },
-    /// One manifest for each processor.
+    /// One manifest for each processor. Build records, which no machine can run, are left out.
     Index { images: Vec<Part> },
 }
 
@@ -97,10 +100,19 @@ const MAX_PARTS: u64 = 1000
 pub fn read_manifest(bytes: [u8]) -> Manifest fails { BadManifest } {
     let m = read_text(bytes)?
     kind_of(m)?
-    if m.manifests is .Some(images) { return .Index { images: read_parts(images)? } }
+    if m.manifests is .Some(images) {
+        let _ = read_parts(images)?
+        return .Index { images: read_parts(images.filter { i => !is_build_record(i) })? }
+    }
     let parts = read_parts(m.layers ?? [])?
     if m.config is .Some(config) { parts.push(read_part(config)?) }
     .Image { parts }
+}
+
+/// Docker lists build records beside the images, for the processor "unknown".
+fn is_build_record(image: PartText) -> bool {
+    if image.platform is .Some(p) { return p.architecture == .Some("unknown") }
+    false
 }
 
 fn read_parts(texts: [PartText]) -> Vec<Part> fails { BadManifest } {

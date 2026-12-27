@@ -6,8 +6,13 @@ pub struct InvalidName { text: str }
 
 /// Refuses an image name that does not follow the registry standard. An accepted name is safe to
 /// use as a path below the data folder.
-pub fn check_image_name(name: str) fails { InvalidName } {
-    if name.len() > 255 { fail InvalidName { text: name.clone() } }
+pub fn check_image_name(name: str) fails { InvalidName } { check_name(name, 255)? }
+
+/// The same for a name in the store. It can be longer, because the registry stands in front of it.
+pub fn check_stored_name(name: str) fails { InvalidName } { check_name(name, 255 + "docker.io/library/".len())? }
+
+fn check_name(name: str, max: u64) fails { InvalidName } {
+    if name.len() > max { fail InvalidName { text: name.clone() } }
     for part in name.split("/") {
         if !is_name_part(part) { fail InvalidName { text: name.clone() } }
     }

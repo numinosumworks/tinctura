@@ -348,3 +348,154 @@ test "memory of tags is limited" {
     let (len, has_last, has_first) = std.sync.Shared.with_mutex<CacheState, (u64, bool, bool)>(state) { mut s => (s.tags.len(), s.tags.contains("app:9999"), s.tags.contains("app:0")) }
     assert len == 1000 && has_last && !has_first
 }
+
+fn ask_long(name: str, what: str) -> u16 needs { Site } {
+    Site.answer(Request { method: .Get, path: "/v2/$name/$what", ns: .None, range: .None }).status
+}
+
+/// Lets `tag` point to an index that lists `manifests`, each with its processor.
+fn publish_index(fake: std.sync.Shared<std.sync.Mutex<Fake>>, tag: str, manifests: [(str, str)]) -> str {
+    let rows: Vec<str> = []
+    for (manifest, cpu) in manifests {
+        rows.push("{\"digest\":\"${Digest.of(manifest).to_text()}\",\"size\":${manifest.len()},\"platform\":{\"architecture\":\"$cpu\",\"os\":\"linux\"}}")
+    }
+    let index = "{\"schemaVersion\":2,\"manifests\":[${std.text.join(rows, ",")}]}"
+    std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f =>
+        f.tags.insert(tag.clone(), Digest.of(index))
+        f.layers.insert(Digest.of(index).to_text(), index.clone())
+    }
+    index
+}
+
+test "a repaired manifest is fetched again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { std.sys.Clock.Test } {
+            provide { Registry.False(fake.share()), Downloads.Live(root), Site.Cache(root) } {
+                let manifest = Digest.of(index_of("v1"))
+                let results = with_cache() { => try {
+                    let first = pull("1", "v1", "amd64") == "" && wait_for_tag(root, "1", "v1")
+                    std.sys.write_text(blob_path(root, manifest), "damaged")?
+                    let _ = repair(root, scan(root)?)?
+                    let again = pull("1", "v1", "amd64")
+                    break_upstream(fake, .Some(.Unreachable { cause: "no connection" }))
+                    std.sys.Clock.Test.advance(std.time.seconds(7200))
+                    (first, again, pull("1", "v1", "amd64"))
+                } }?
+                assert results == (true, "", "")
+            }
+        }
+    }
+}
+
+test "a build record does not complete an image" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { std.sys.Clock.Test } {
+            provide { Registry.False(fake.share()), Downloads.Live(root), Site.Cache(root) } {
+                let record = image_files("record", "unknown")
+                let real = image_files("v2", "amd64")
+                let results = with_cache() { =>
+                    let first = pull("1", "v1", "amd64") == "" && wait_for_tag(root, "1", "v1")
+                    std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f => for file in record { f.layers.insert(Digest.of(file).to_text(), file.clone()) } }
+                    let index = publish_index(fake, "1", [(real[3].clone(), "amd64"), (record[3].clone(), "unknown")])
+                    std.sys.Clock.Test.advance(std.time.seconds(7200))
+                    let newer = get("manifests/1") == (200, index.clone())
+                    let stored = get("manifests/${Digest.of(record[3]).to_text()}").0 == 200
+                    for i in 0u64..3 { if get("blobs/${Digest.of(record[i]).to_text()}").0 != 200 { stored = false } }
+                    // Long enough for the tag to move by mistake.
+                    for _ in 0..30 { pause() }
+                    (first && newer && stored, is_saved(root, "1", "v1"))
+                }
+                assert results == (true, true)
+            }
+        }
+    }
+}
+
+test "the longest name works offline" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { std.sys.Clock.Test } {
+            provide { Registry.False(fake.share()), Downloads.Live(root), Site.Cache(root) } {
+                let name = std.text.repeat("a", 255)
+                let files = image_files("v1", "amd64")
+                let results = with_cache() { =>
+                    let first = ask_long(name, "manifests/1")
+                    let _ = ask_long(name, "manifests/${Digest.of(files[3]).to_text()}")
+                    let saved = wait_for_log(fake, "image saved")
+                    break_upstream(fake, .Some(.Unreachable { cause: "no connection" }))
+                    std.sys.Clock.Test.advance(std.time.seconds(7200))
+                    (first, saved, ask_long(name, "manifests/1"))
+                }
+                assert results == (200, true, 200)
+            }
+        }
+    }
+}
+
+test "an index of indexes works offline" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { std.sys.Clock.Test } {
+            provide { Registry.False(fake.share()), Downloads.Live(root), Site.Cache(root) } {
+                let inner = index_of("v1")
+                let outer = publish_index(fake, "nested", [(inner.clone(), "amd64")])
+                let files = image_files("v1", "amd64")
+                let results = with_cache() { =>
+                    let first = get("manifests/nested") == (200, outer.clone()) && get("manifests/${Digest.of(inner).to_text()}").0 == 200
+                    let _ = get("manifests/${Digest.of(files[3]).to_text()}")
+                    let saved = wait_for_log(fake, "image saved")
+                    break_upstream(fake, .Some(.Unreachable { cause: "no connection" }))
+                    std.sys.Clock.Test.advance(std.time.seconds(7200))
+                    (first, saved, get("manifests/nested") == (200, outer.clone()))
+                }
+                assert results == (true, true, true)
+            }
+        }
+    }
+}
+
+test "errors without a saved image are logged" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { std.sys.Clock.Test } {
+            provide { Registry.False(fake.share()), Downloads.Live(root), Site.Cache(root) } {
+                let missing = Digest.of("missing").to_text()
+                let results = with_cache() { =>
+                    let tag = get("manifests/none").0
+                    let tag_logged = log_of(fake).contains("docker.io/library/app:none") && log_of(fake).contains("IMAGE_NOT_FOUND")
+                    break_upstream(fake, .Some(.Unreachable { cause: "no connection" }))
+                    let manifest = get("manifests/$missing").0
+                    (tag, tag_logged, manifest, log_of(fake).contains("app@$missing") && log_of(fake).contains("UPSTREAM_UNREACHABLE"))
+                }
+                assert results == (404, true, 502, true)
+            }
+        }
+    }
+}
