@@ -75,6 +75,10 @@ fn new_flights() -> std.sync.SingleFlight<str, (), FetchError> { std.sync.Single
 
 fn free_flights(move flights: std.sync.SingleFlight<str, (), FetchError>) { std.sync.SingleFlight.release<str, (), FetchError>(move flights) }
 
+fn log_damaged(what: str) needs { Log, std.sys.Clock } {
+    log_event(Event { event: "stored data is damaged", about: what.clone(), code: "CHECKSUM_MISMATCH", cause: "run doctor --repair" })
+}
+
 /// Logs why a manifest cannot be served, and returns the answer for the machine.
 fn report(what: str, error: FetchError) -> Reply needs { Log, std.sys.Clock } {
     let (code, cause) = describe(error)
@@ -113,7 +117,9 @@ fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fill
             }
             let .Some(d) = saved else {
                 let reply = report(key, error)
-                return if is_damaged { damaged(key) } else { reply }
+                if !is_damaged { return reply }
+                log_damaged(key)
+                return damaged(key)
             }
             remember(state, key, TagState { name: name.clone(), tag: tag.clone(), until: std.sys.Clock.now() + MINUTE, newer: .None })
             let (code, cause) = describe(error)
@@ -191,8 +197,9 @@ fn fetch_manifest(root: str, name: ImageName, d: Digest) needs { Registry, std.s
 }
 
 /// Answers with a manifest from the store. For an image, its missing parts are fetched too.
-fn image_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fills: std.sync.Channel<Fill>, name: ImageName, what: str, d: Digest) -> Reply needs { std.sys.Fs } fails { std.sys.IoError } {
+fn image_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fills: std.sync.Channel<Fill>, name: ImageName, what: str, d: Digest) -> Reply needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let reply = manifest_reply(root, what, d)?
+    if reply.status == 502 { log_damaged(what) }
     if reply.status == 200 && reply.body is .Bytes { data } {
         let manifest = try read_manifest(data)
         if manifest is .Ok(.Image { parts }) {
@@ -210,30 +217,48 @@ fn has_all(root: str, parts: [Part]) -> bool needs { std.sys.Fs } fails { std.sy
     true
 }
 
-/// How deep an index may list other indexes.
-const MAX_DEPTH: u64 = 3
+/// How many stored manifests are read to find out whether an image is complete.
+const MAX_LOOKED_AT: u64 = 100
 
 /// Whether the configuration and all layers for at least one processor are in the store.
-fn is_complete(root: str, d: Digest, depth: u64 = MAX_DEPTH) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
-    match stored_manifest(root, d)? {
-        .Some(.Image { parts }) => has_all(root, parts)?,
-        .Some(.Index { images }) => {
-            if depth == 0 { return false }
-            for image in images { if is_complete(root, image.digest, depth - 1)? { return true } }
-            false
-        }
-        .None => false,
-    }
+fn is_complete(root: str, d: Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for image in stored_images(root, d)? { if has_all(root, image.parts)? { return true } }
+    false
 }
 
 /// Whether `d` is the image `image`, or lists it for one of the processors.
-fn leads_to(root: str, d: Digest, image: Digest, depth: u64 = MAX_DEPTH) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+fn leads_to(root: str, d: Digest, image: Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     if d == image { return true }
-    if depth == 0 { return false }
-    if stored_manifest(root, d)? is .Some(.Index { images }) {
-        for i in images { if leads_to(root, i.digest, image, depth - 1)? { return true } }
+    stored_images(root, d)?.any { i => i.digest == image }
+}
+
+struct StoredImage { digest: Digest, parts: Vec<Part> }
+
+/// The images that `d` stands for, as far as their manifests are stored. An index can list other
+/// indexes. Each manifest is read once, however often it is listed.
+fn stored_images(root: str, d: Digest) -> Vec<StoredImage> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<StoredImage> = []
+    let listed: Vec<Digest> = [d.clone()]
+    let seen: Set<str> = Set.new()
+    let read: u64 = 0
+    let at: u64 = 0
+    while at < listed.len() && read < MAX_LOOKED_AT && !std.tasks.scope_cancelled() {
+        let next = listed[at].clone()
+        at += 1
+        if !seen.insert(next.to_text()) { continue }
+        match stored_manifest(root, next)? {
+            .Some(.Image { parts }) => {
+                read += 1
+                found.push(StoredImage { digest: next, parts: parts.clone() })
+            }
+            .Some(.Index { images }) => {
+                read += 1
+                for image in images { listed.push(image.digest.clone()) }
+            }
+            .None => {}
+        }
     }
-    false
+    found
 }
 
 /// A manifest from the store, or `.None` if it is missing, damaged or not a manifest.

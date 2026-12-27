@@ -499,3 +499,36 @@ test "errors without a saved image are logged" {
         }
     }
 }
+
+test "a damaged manifest is logged" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        let d = save_bytes(root, "a", index_of("v1"))?
+        std.sys.write_text(blob_path(root, d), "damaged")?
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Cache(root) } {
+            assert get("manifests/${d.to_text()}").0 == 502
+        }
+        assert log_of(fake).contains(d.to_text()) && log_of(fake).contains("CHECKSUM_MISMATCH")
+    }
+}
+
+test "a manifest that is listed often is read once" {
+    provide { std.sys.MemFs } {
+        // Six levels, each of which lists the next one 500 times.
+        let text = image_files("v1", "amd64")[3].clone()
+        let d = save_bytes("/data", "image", text)?
+        let image = d.clone()
+        for level in 0..6 {
+            let row = "{\"digest\":\"${d.to_text()}\",\"size\":1}"
+            let index = "{\"schemaVersion\":2,\"manifests\":[$row${std.text.repeat(",$row", 499)}]}"
+            d = save_bytes("/data", "level$level", index)?
+        }
+        assert stored_images("/data", d)?.len() == 1
+        assert leads_to("/data", d, image)?
+        assert !is_complete("/data", d)?
+    }
+}
