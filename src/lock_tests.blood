@@ -1,0 +1,40 @@
+namespace tinctura
+
+/// Whether `try_lock` succeeds right now. Frees the lock again.
+fn can_lock(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(lock) = try_lock(root)? else { return false }
+    lock.release()
+    true
+}
+
+test "only one lock at a time" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let during = true
+        if try_lock(root)? is .Some(lock) {
+            defer lock.release()
+            during = can_lock(root)?
+        }
+        assert !during
+        assert can_lock(root)?
+    }
+}
+
+test "looking for a lock creates nothing" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        assert !is_locked(root)?
+        assert std.sys.Fs.list(root)?.is_empty()
+        let during = false
+        if try_lock(root)? is .Some(lock) {
+            defer lock.release()
+            during = is_locked(root)?
+        }
+        assert during
+        assert !is_locked(root)?
+    }
+}
