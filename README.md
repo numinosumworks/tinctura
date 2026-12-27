@@ -2,6 +2,10 @@
   <img src="https://raw.githubusercontent.com/numinosumworks/branding/main/social/banner.png" alt="Numinosum Works: software with a shadow" width="100%">
 </p>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/numinosumworks/branding/main/works/tinctura-disc.svg" alt="Tinctura mandala: a drop spreading outward" width="160">
+</p>
+
 # Tinctura
 
 A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
