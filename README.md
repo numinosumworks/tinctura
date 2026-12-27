@@ -10,7 +10,7 @@
 
 A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: in design.** There is nothing to install yet. The first step is a test that decides whether the design holds.
+> **Status: early development.** There is nothing to install yet. [The first test](docs/proof.md) passed, and the image store works. Next is pulling images.
 
 ## What it will do
 
@@ -35,6 +35,14 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 - **Blood is in early pre-alpha,** and its encryption is not audited. Tinctura will use it only to reach Docker Hub and other upstream registries.
 - **IPv4 only** for connections to upstream registries.
 - **An agent with administrator rights on the server can go around Tinctura.** Run the agent as a normal user.
+
+## Size
+
+| | x86-64 | arm64 | Limit |
+|---|---|---|---|
+| Program on Linux | 0.30 MB | 0.25 MB | 20 MB |
+
+Measured on 2026-12-27, after build plan 1. Every check on GitHub prints the current size.
 
 ## Documents
 

@@ -45,3 +45,5 @@ jobs:
           blood --version
           clang --version
       - run: tools/check.sh
+      - name: Show program size
+        run: wc -c target/tinctura
