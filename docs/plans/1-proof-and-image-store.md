@@ -265,7 +265,7 @@ pub fn open_blob(root: str, d: Digest) -> std.os.Fd needs { std.sys.Fs } fails {
 
 **Uses:** Blood's simulated disk: `std.sim.SimDisk`, `std.sys.SimFs`, `std.sim.Disk.crash(seed)` and `std.sim.Disk.faults(..)`
 
-- [ ] **Step 1: Write the crash test.**
+- [x] **Step 1: Write the crash test.**
 
 ```
 test "a finished save survives power loss" {
@@ -279,7 +279,7 @@ test "a finished save survives power loss" {
 }
 ```
 
-- [ ] **Step 2: Write three more tests.**
+- [x] **Step 2: Write three more tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -287,9 +287,9 @@ test "a finished save survives power loss" {
 | `full disk gives an error and shows nothing` | With `space: 4`, saving 5 bytes fails with `IoError` and `has_blob` is false |
 | `full disk keeps older data` | An image saved before the disk filled up still reads back correctly |
 
-- [ ] **Step 3: Check that the tests can fail.** Remove step 2 of `commit` (the flush), run the tests and see `a finished save survives power loss` fail. Put it back.
-- [ ] **Step 4: Run** `blood test src/blob.blood`. Expected: all pass.
-- [ ] **Step 5: Commit** with `git commit -m "Prove saves survive crashes"`.
+- [x] **Step 3: Check that the tests can fail.** Remove step 2 of `commit` (the flush), run the tests and see `a finished save survives power loss` fail. Put it back.
+- [x] **Step 4: Run** `blood test src/blob.blood`. Expected: all pass.
+- [x] **Step 5: Commit** with `git commit -m "Prove saves survive crashes"`.
 
 ## Task 6: Tags
 

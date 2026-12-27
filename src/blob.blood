@@ -28,6 +28,7 @@ pub fn begin_save(root: str, id: str) -> Save needs { std.sys.Fs } fails { std.s
     std.sys.Fs.make_dir_all("$root/uploads")?
     std.sys.Fs.make_dir_all("$root/blobs/sha256")?
     // Without these, power loss could remove the folders that hold finished data.
+    // The simulated disk never loses folders, so no test fails when a parent flush is missing.
     flush_folder("$root/blobs")?
     flush_folder(root)?
     flush_folder("$root/..")?
