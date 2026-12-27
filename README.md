@@ -53,9 +53,11 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 
 | | x86-64 | arm64 | Limit |
 |---|---|---|---|
-| Program on Linux | 0.33 MB | 0.27 MB | 20 MB |
+| Program on Linux | 2.1 MB | 1.8 MB | 20 MB |
+| Memory when idle | 6.2 MB | 5.7 MB | 50 MB |
+| Highest memory use while Docker and k3s pull | 11.4 MB | 10.2 MB | 67 MB |
 
-Measured on 2026-12-27, after build plan 1. Every check on GitHub prints the current size.
+Measured on GitHub's machines on 2026-12-27, at the end of build plan 2. Every check on GitHub prints the current size, and [the pull test](tools/pull-test.sh) prints the memory use.
 
 ## Documents
 

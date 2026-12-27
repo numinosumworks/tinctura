@@ -334,7 +334,7 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
    - On an interrupt or stop signal it takes no new connections and gives running ones 5 seconds.
 - [ ] **Step 2: Delete `blood-lint.json`.** Everything in the store except `list_tags` is used now. If `list_tags` still fails the lint, ask the owner whether to remove it until plan 3 needs it.
 - [x] **Step 3: Write `docs/errors.md`** with every code, its cause and its repair. A test checks that no code is missing.
-- [ ] **Step 4: Write `tools/pull-test.sh`** and run it on GitHub’s Ubuntu machines, x86-64 and arm64. Pin the versions and checksums of everything it downloads. Tinctura runs as its own user, so its internet can be cut with a firewall rule for that user alone.
+- [x] **Step 4: Write `tools/pull-test.sh`** and run it on GitHub’s Ubuntu machines, x86-64 and arm64. Pin the versions and checksums of everything it downloads. Tinctura runs as its own user, so its internet can be cut with a firewall rule for that user alone.
 
 | Check | Passes when |
 |---|---|
@@ -345,7 +345,7 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
 | k3s offline | After removing the images from k3s and cutting Tinctura’s internet, both pods start again |
 | Memory | The peak stays under 64 MB during all of this. Idle memory is recorded, with the limit of 50 MB beside it |
 
-- [ ] **Step 5: Run** `tools/check.sh` and `tools/pull-test.sh`. Expected: both exit 0 on both processors.
+- [x] **Step 5: Run** `tools/check.sh` and `tools/pull-test.sh`. Expected: both exit 0 on both processors.
 - [x] **Step 6: Commit** as `feat: add the serve command`.
 
 `pull.yml` runs when started by hand and on changes to `src/` or itself, not on every pull request, because it uses up Docker Hub pulls.
