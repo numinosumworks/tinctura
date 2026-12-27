@@ -1,2 +1,52 @@
-# tinctura
-A small container registry for homelabs, built for AI agents to install, run and repair. Written in Blood. In design.
+<p align="center">
+  <img src="https://raw.githubusercontent.com/numinosumworks/branding/main/social/banner.png" alt="Numinosum Works: software with a shadow" width="100%">
+</p>
+
+# Tinctura
+
+A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
+
+> **Status: in design.** There is nothing to install yet. The first step is a test that decides whether the design holds.
+
+## What it will do
+
+Tinctura keeps copies of the images you pull and stores the ones you build, so your machines can start containers without internet.
+
+- Cache images from Docker Hub and GitHub's registry
+- Store images you push
+- Keep chosen images available offline
+- Stay under a disk limit by itself
+- Find and repair its own faults with `tinctura doctor`
+
+An agent does the work. Tinctura itself enforces what that agent may do, and deleting an image, adding a login or upgrading needs the owner's approval.
+
+## Who it is for
+
+One person with a home server, a few machines or a small k3s cluster, and an AI agent that looks after them. It will run on Linux, on x86-64 and arm64.
+
+## Limits
+
+- **For homelabs only.** It is not meant for production or for large companies.
+- **Not for the public internet.** Traffic on the home network is not encrypted.
+- **Blood is in early pre-alpha,** and its encryption is not audited. Tinctura will use it only to reach Docker Hub and other upstream registries.
+- **IPv4 only** for connections to upstream registries.
+- **An agent with administrator rights on the server can go around Tinctura.** Run the agent as a normal user.
+
+## Documents
+
+| Document | What it holds |
+|---|---|
+| [Design](docs/design.md) | The goal, the choices made and what was left out |
+| [Build plan 1](docs/plans/1-proof-and-image-store.md) | The first of five plans: the test and the image store |
+| [Rules](RULES.md) | The rules this project follows, and its exceptions |
+| [AGENTS.md](AGENTS.md) | Instructions for agents working on the code |
+
+## The name
+
+In alchemy, the red tincture changes whatever it touches, and Carl Jung wrote about it as an image of inner change. It is one of three Numinosum Works projects for homelabs, with [Nekyia](https://github.com/numinosumworks/nekyia) and [Rubedo](https://github.com/numinosumworks/rubedo).
+
+## Licence
+
+[Apache-2.0](LICENSE)
+
+Questions: [hello@numinosum.works](mailto:hello@numinosum.works)
