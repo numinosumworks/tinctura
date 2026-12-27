@@ -133,3 +133,69 @@ test "saving works on a real disk" {
         assert saved
     }
 }
+
+/// Whether saving `data` works. Fails the test if the checksum is wrong, because no fault may cause that.
+fn try_save(id: str, data: str) -> bool needs { std.sim.Disk } fails { DigestMismatch } {
+    provide { std.sys.SimFs } {
+        try {
+            let _ = save_bytes("/data", id, data)?
+            true
+        } catch { std.sys.IoError { .. } => false, DigestMismatch { want, got } => fail DigestMismatch { want, got } }
+    }
+}
+
+test "a finished save survives power loss" {
+    for seed in 0..64 {
+        provide { std.sim.SimDisk } {
+            let d = provide { std.sys.SimFs } { save_bytes("/data", "u1", "hello")? }
+            std.sim.Disk.crash(seed)
+            provide { std.sys.SimFs } { assert std.sys.Fs.read_text(blob_path("/data", d))? == "hello" }
+        }
+    }
+}
+
+test "power loss at any write never shows damaged data" {
+    let d = Digest.of("hello")
+    let failed: u64 = 0
+    for eio_at in 1..=20 {
+        for seed in 0..16 {
+            provide { std.sim.SimDisk } {
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                let saved = try_save("u1", "hello")?
+                if !saved { failed += 1 }
+                std.sim.Disk.crash(seed)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                provide { std.sys.SimFs } {
+                    let present = has_blob("/data", d)?
+                    assert present || !saved
+                    if present { assert std.sys.Fs.read_text(blob_path("/data", d))? == "hello" }
+                }
+            }
+        }
+    }
+    // Shows that the faults hit some saves and spared others.
+    assert failed > 0 && failed < 320
+}
+
+test "full disk gives an error and shows nothing" {
+    provide { std.sim.SimDisk } {
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 4 })
+        assert !try_save("u1", "hello")?
+        provide { std.sys.SimFs } {
+            assert !has_blob("/data", Digest.of("hello"))?
+            assert count_files("/data/uploads")? == 0
+        }
+    }
+}
+
+test "full disk keeps older data" {
+    provide { std.sim.SimDisk } {
+        assert try_save("u1", "hello")?
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 9 })
+        assert !try_save("u2", "world")?
+        provide { std.sys.SimFs } {
+            assert !has_blob("/data", Digest.of("world"))?
+            assert std.sys.Fs.read_text(blob_path("/data", Digest.of("hello")))? == "hello"
+        }
+    }
+}
