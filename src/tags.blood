@@ -1,0 +1,87 @@
+namespace tinctura
+
+/// The image `name` has no tag `tag`.
+@derive(std.Eq)
+pub struct TagNotFound { name: str, tag: str }
+
+/// Lets `tag` of the image `name` point to `d`, which must be in the store. After a failure or
+/// power loss, the tag points to the old or the new data, never to nothing.
+pub fn set_tag(root: str, name: str, tag: str, d: Digest) needs { std.sys.Fs } fails { std.sys.IoError, InvalidName, NotStored } {
+    check_image_name(name)?
+    check_tag(tag)?
+    if !has_blob(root, d)? { fail NotStored { digest: d.clone() } }
+    let (upload, fd) = open_tag_upload(root, name, tag)?
+    errdefer remove_quiet(upload)
+    write_and_close(move fd, "${d.to_text()}\n")?
+    let folder = tag_folder(root, name)
+    make_tag_folder(root, name)?
+    std.sys.Fs.rename(upload, "$folder/$tag")?
+    flush_folder(folder)?
+}
+
+/// The checksum that `tag` of the image `name` points to. Fails with `InvalidDigest` when the tag
+/// file is damaged.
+pub fn read_tag(root: str, name: str, tag: str) -> Digest needs { std.sys.Fs } fails { std.sys.IoError, InvalidName, TagNotFound, InvalidDigest } {
+    check_image_name(name)?
+    check_tag(tag)?
+    let text = try { std.sys.Fs.read_text("${tag_folder(root, name)}/$tag")? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail TagNotFound { name: name.clone(), tag: tag.clone() },
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.Malformed { .. } => fail InvalidDigest { text: "" },
+    }
+    if !text.ends_with("\n") { fail InvalidDigest { text } }
+    Digest.parse(text[0..text.len() - 1].clone())?
+}
+
+/// The tags of the image `name` in byte order, or an empty list for an unknown image.
+pub fn list_tags(root: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, InvalidName } {
+    check_image_name(name)?
+    let folder = tag_folder(root, name)
+    let tags: Vec<str> = []
+    if !std.sys.Fs.exists(folder)? { return tags }
+    for entry in std.sys.Fs.list(folder)? { tags.push(entry.name.clone()) }
+    tags.sort()
+    tags
+}
+
+fn tag_folder(root: str, name: str) -> str {
+    "$root/tags/$name/_tags"
+}
+
+/// Makes the folder for the tags of `name` and flushes every folder above it, up to `root`.
+fn make_tag_folder(root: str, name: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(tag_folder(root, name))?
+    let above = "$root/tags"
+    flush_folder(root)?
+    flush_folder(above)?
+    for part in name.split("/") {
+        above.push("/$part")
+        flush_folder(above)?
+    }
+}
+
+/// The unfinished file for a tag. `attempt` keeps two saves of the same tag apart.
+fn tag_upload(root: str, name: str, tag: str, attempt: u64) -> str {
+    "$root/uploads/tag-${Digest.of("$name:$tag").hex()}-$attempt"
+}
+
+/// Opens a new unfinished file, skipping any that are in use or left over from a crash.
+fn open_tag_upload(root: str, name: str, tag: str) -> (str, std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let attempt: u64 = 0
+    loop {
+        let upload = tag_upload(root, name, tag, attempt)
+        try {
+            let fd = std.sys.Fs.open(upload, .CreateNew)?
+            return (upload, fd)
+        } catch {
+            std.sys.IoError { kind: .Exists, .. } => { attempt += 1 }
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        }
+    }
+}
+
+fn write_and_close(move fd: std.os.Fd, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.write_all(fd, text)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
