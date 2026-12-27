@@ -8,7 +8,7 @@
 
 **Architecture:** image data lives in plain files named by checksum. Every file is written elsewhere first, flushed and then moved into place, so a half-written image is never visible. All file access goes through Blood’s `std.sys.Fs`, so tests can run on a simulated disk that loses power.
 
-**Tech stack:** Blood 0.0.24 and its standard library. The throwaway test also uses Blood’s `http` package.
+**Tech stack:** Blood 0.0.25 and its standard library. The throwaway test also uses Blood’s `http` package.
 
 **Spec:** [Tinctura design](../design.md), and the [rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md).
 
@@ -24,8 +24,8 @@ This is the first of five plans. Each later plan is written when the one before 
 
 ## Global constraints
 
-- Blood is pinned to 0.0.24, with the skill from that same release (BL1).
-- The `tinctura` package may use files and standard output only. Network access arrives in plan 2 (BL2).
+- Blood is pinned to 0.0.25, with the skill from that same release (BL1).
+- The `tinctura` package may use files, standard output and its command arguments only. Blood calls the last one `.Env`, which also covers environment variables. Network access arrives in plan 2 (BL2).
 - No C code and no `unsafe`.
 - Linux on x86-64 and arm64.
 - Only `sha256` checksums, written as `sha256:` plus 64 lowercase hex characters.
@@ -94,19 +94,19 @@ The data folder looks like this:
 
 **Later tasks use:** `tools/check.sh`, which exits 0 only when everything passes.
 
-- [ ] **Step 1: Create the repository** `numinosumworks/tinctura` with this `package.blood`:
+- [x] **Step 1: Create the repository** `numinosumworks/tinctura` with this `package.blood`:
 
 ```
 Package {
     name: "tinctura"
     src: "src"
     entry: "tinctura.main"
-    toolchain: "0.0.24"
-    caps: [.Fs, .Stdio]
+    toolchain: "0.0.25"
+    caps: [.Env, .Fs, .Stdio]
 }
 ```
 
-- [ ] **Step 2: Write the failing test** in `src/main_tests.blood`:
+- [x] **Step 2: Write the failing test** in `src/main_tests.blood`:
 
 ```
 namespace tinctura
@@ -116,13 +116,13 @@ test "version is valid json" {
 }
 ```
 
-- [ ] **Step 3: Run** `blood test src/main_tests.blood`. Expected: it fails because `version_json` does not exist.
-- [ ] **Step 4: Add** `pub fn version_json() -> str` and a `main` that prints it for `tinctura version`.
-- [ ] **Step 5: Run the test again.** Expected: 1 test passes.
-- [ ] **Step 6: Write `tools/check.sh`.** It stops at the first failure and runs, in this order: `blood check`, `blood lint`, `blood test`, `blood build tinctura.main -o target/tinctura`.
-- [ ] **Step 7: Write the workflow.** It installs Blood 0.0.24, compares the download with a checksum stored in the workflow and runs `tools/check.sh` on x86-64 and arm64.
-- [ ] **Step 8: Write the text files.** The README states: homelab use only, not for production, encryption not audited. `AGENTS.md` holds the check command, the inner loop (`blood test`), the rule that no test may be removed or loosened without the owner’s approval, and guardrails G1 to G4 and G7 to G9.
-- [ ] **Step 9: Commit** with `git commit -m "Set up project and check command"`.
+- [x] **Step 3: Run** `blood test src/main_tests.blood`. Expected: it fails because `version_json` does not exist.
+- [x] **Step 4: Add** `pub fn version_json() -> str` and a `main` that prints it for `tinctura version`.
+- [x] **Step 5: Run the test again.** Expected: 1 test passes.
+- [x] **Step 6: Write `tools/check.sh`.** It stops at the first failure and runs, in this order: `blood check`, `blood lint`, `blood test`, `blood build tinctura.main -o target/tinctura`.
+- [x] **Step 7: Write the workflow.** It installs Blood 0.0.25, compares the download with a checksum stored in the workflow and runs `tools/check.sh` on x86-64 and arm64.
+- [x] **Step 8: Write the text files.** The README states: homelab use only, not for production, encryption not audited. `AGENTS.md` holds the check command, the inner loop (`blood test`), the rule that no test may be removed or loosened without the owner’s approval, and guardrails G1 to G4 and G7 to G9.
+- [x] **Step 9: Commit** with `git commit -m "Set up project and check command"`.
 
 ## Task 2: Throwaway test
 
