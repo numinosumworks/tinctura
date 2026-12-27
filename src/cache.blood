@@ -108,8 +108,10 @@ fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fill
             image_reply(root, state, fills, name, key, d)?
         }
         .Err(error) => {
-            if error is .Upstream { error: .Unreachable { .. } } || error is .Upstream { error: .RateLimited } {
-                std.sync.Shared.with_mutex<CacheState, ()>(state) { mut s => s.quiet.insert(name.upstream, std.sys.Clock.now() + MINUTE) }
+            if error is .Upstream { error: upstream } {
+                if is_down(upstream) {
+                    std.sync.Shared.with_mutex<CacheState, ()>(state) { mut s => s.quiet.insert(name.upstream, std.sys.Clock.now() + MINUTE) }
+                }
             }
             let .Some(d) = saved else {
                 let reply = report(key, error)

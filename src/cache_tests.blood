@@ -499,3 +499,44 @@ test "errors without a saved image are logged" {
         }
     }
 }
+
+test "an unusable image does not hold back others" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { std.sys.Clock.Test } {
+            provide { Registry.False(fake.share()), Downloads.Live(root), Site.Cache(root) } {
+                let results = with_cache() { =>
+                    let first = pull("1", "v1", "amd64") == "" && wait_for_tag(root, "1", "v1")
+                    std.sys.Clock.Test.advance(std.time.seconds(7200))
+                    publish(fake, "1", "v2")
+                    let odd = "{\"schemaVersion\":1}"
+                    std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f =>
+                        f.tags.insert("odd", Digest.of(odd))
+                        f.layers.insert(Digest.of(odd).to_text(), odd.clone())
+                    }
+                    (first, get("manifests/odd").0, get("manifests/1") == (200, index_of("v2")))
+                }
+                assert results == (true, 502, true)
+            }
+        }
+    }
+}
+
+test "only a registry that is down is left alone" {
+    for (error, down) in [(UpstreamError.RateLimited, true), (UpstreamError.NotFound, false), (UpstreamError.Refused { status: 500 }, false), (UpstreamError.Unreachable { cause: "the answer has no checksum" }, false)] {
+        assert is_down(error) == down
+    }
+    // Nothing listens on this port, so this is what a registry that is down really gives.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let port = free_port()?
+        provide { http.DnsLookup, Registry.Live(false_upstreams(port)) } {
+            let asked = ask_tag("app", "1")
+            assert asked is .Err(e) && is_down(e)
+        }
+    }
+}

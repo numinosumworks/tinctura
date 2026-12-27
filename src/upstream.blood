@@ -196,6 +196,19 @@ fn read_all(mut s: http.HttpStream) -> Vec<u8> needs { http.Tls, std.sys.Net, st
     try { s.read_all_bytes()? } catch { e => fail unreachable(e) }
 }
 
+/// Whether the whole registry should be left alone for a moment. An answer that cannot be used says
+/// something about one image only.
+pub fn is_down(error: UpstreamError) -> bool {
+    match error {
+        .RateLimited => true,
+        .Unreachable { cause } => match cause {
+            "no connection" | "no answer in time" | "the name was not found" | "no safe connection" | "the connection broke" => true,
+            _ => false,
+        },
+        .NotFound | .Refused { .. } => false,
+    }
+}
+
 fn unreachable(e: http.ClientError) -> UpstreamError {
     let cause = match e {
         .Response { kind, .. } => match kind {
