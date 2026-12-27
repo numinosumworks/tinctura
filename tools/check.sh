@@ -3,6 +3,8 @@
 set -eu
 cd "$(dirname "$0")/.."
 
+# Downloads the packages in package.lock when this computer does not have them yet.
+blood pkg fetch --frozen
 blood check
 blood lint
 blood test
