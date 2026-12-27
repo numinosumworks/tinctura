@@ -52,6 +52,7 @@ test "a missing data folder is an error" {
     provide { std.sys.MemFs } {
         let refused = try { scan("/typo")?.is_empty() && false } catch { std.sys.IoError { kind, .. } => kind == .NotFound }
         assert refused
+        assert (try repair("/typo", [])).is_err()
     }
 }
 
@@ -135,5 +136,88 @@ test "repaired data stays repaired after power loss" {
                 assert std.sys.Fs.read_text("/data/quarantine/${d.hex()}")? == "Hello"
             }
         }
+    }
+}
+
+/// A disk on which image data can be opened but not read.
+layer BadDisk: std.sim.Disk needs { std.sim.Disk } {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        if op is .ReadAt { .. } { fail std.sys.IoError { kind: .Invalid, path: "bad disk" } }
+        std.sim.Disk.run(op)?
+    }
+    fn crash(seed: u64) { std.sim.Disk.crash(seed) }
+    fn crash_from(mut t: std.Tape) { std.sim.Disk.crash_from(mut t) }
+    fn faults(f: std.sim.SimFsFaults) { std.sim.Disk.faults(f) }
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) { std.sim.Disk.faults_from(mut t, max_eio_op, max_space) }
+}
+
+test "data on a bad disk is reported and left alone" {
+    provide { std.sim.SimDisk, BadDisk, std.sys.SimFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        std.sys.write_text("/data/uploads/u2", "half")?
+        let faults = scan("/data")?
+        assert faults == [.UnreadableBlob { digest: d.clone() }, .LeftoverUpload { id: "u2" }]
+        assert repair("/data", faults)? == 1
+        assert repair("/data", [.DamagedBlob { digest: d.clone() }])? == 0
+        assert has_blob("/data", d)?
+    }
+}
+
+test "folders in place of files do not hide other faults" {
+    provide { std.sys.MemFs } {
+        let planted = plant_faults()?
+        let d = Digest.of("folder")
+        std.sys.Fs.make_dir_all(blob_path("/data", d))?
+        std.sys.Fs.make_dir_all("/data/tags/library/nginx/_tags/folder")?
+        let found = scan("/data")?
+        assert found.len() == planted.len() + 2
+        for fault in planted { assert found.contains(fault) }
+        assert found.contains(.UnreadableBlob { digest: d })
+        assert found.contains(.DamagedTag { name: "library/nginx", tag: "folder" })
+    }
+}
+
+test "a tag that links to nothing is found" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        set_tag("/data", "nginx", "latest", d)?
+        std.sys.Fs.symlink("/gone", "/data/tags/nginx/_tags/link")?
+        assert scan("/data")? == [.DamagedTag { name: "nginx", tag: "link" }]
+    }
+}
+
+test "one failed repair does not stop the others" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        std.sys.write_text(blob_path("/data", d), "Hello")?
+        // Data cannot be moved to a file, and a folder that holds something cannot be removed.
+        std.sys.write_text("/data/quarantine", "")?
+        std.sys.Fs.make_dir_all("/data/uploads/a/b")?
+        std.sys.write_text("/data/uploads/c", "half")?
+        assert repair("/data", scan("/data")?)? == 1
+        assert scan("/data")? == [.DamagedBlob { digest: d }, .LeftoverUpload { id: "a" }]
+    }
+}
+
+test "quarantine keeps every damaged copy" {
+    provide { std.sys.MemFs } {
+        let d = Digest.of("hello")
+        for text in ["one", "two", "three"] {
+            let _ = save_bytes("/data", "u1", "hello")?
+            std.sys.write_text(blob_path("/data", d), text)?
+            assert repair("/data", scan("/data")?)? == 1
+        }
+        let kept = "/data/quarantine/${d.hex()}"
+        assert std.sys.Fs.read_text(kept)? == "one"
+        assert std.sys.Fs.read_text("$kept-2")? == "two"
+        assert std.sys.Fs.read_text("$kept-3")? == "three"
+    }
+}
+
+test "repair only accepts plain upload names" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/uploads")?
+        for id in ["", ".", "..", "/", "a/b"] { assert repair("/data", [.LeftoverUpload { id: id.clone() }])? == 0 }
+        assert std.sys.Fs.exists("/data/uploads")?
     }
 }

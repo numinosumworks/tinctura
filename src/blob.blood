@@ -54,6 +54,11 @@ pub fn Save.commit(move s: Save, want: Digest) -> u64 needs { std.sys.Fs } fails
         std.sys.Fs.close_quiet(move fd)
         fail DigestMismatch { want: want.clone(), got }
     }
+    // A failed append can leave part of a piece in the file that the checksum does not cover.
+    if (std.sys.Fs.size(fd) ?? std.u64.MAX) != size {
+        std.sys.Fs.close_quiet(move fd)
+        fail std.sys.IoError { kind: .Invalid, path: upload.clone() }
+    }
     flush_and_close(move fd)?
     let folder = blob_folder(root, want)
     std.sys.Fs.make_dir_all(folder)?

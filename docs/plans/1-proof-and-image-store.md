@@ -82,6 +82,7 @@ The data folder looks like this:
 <data>/uploads/<id>                           unfinished saves
 <data>/tags/<image name>/_tags/<tag>          one line: the checksum
 <data>/quarantine/<64 hex>                    damaged data, kept for inspection
+<data>/quarantine/<64 hex>-2                  a later damaged copy of the same data, then -3 and so on
 ```
 
 `_tags` can never clash with an image name, because every part of a name must start with a letter or digit.
@@ -332,6 +333,7 @@ pub fn list_tags(root: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { 
 ```
 pub enum Fault {
     DamagedBlob { digest: Digest }
+    UnreadableBlob { digest: Digest }
     MissingBlob { name: str, tag: str, digest: Digest }
     DamagedTag { name: str, tag: str }
     LeftoverUpload { id: str }
@@ -341,7 +343,7 @@ pub fn scan(root: str) -> Vec<Fault> needs { std.sys.Fs } fails { std.sys.IoErro
 pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError }
 ```
 
-`repair` returns how many faults it fixed. It moves damaged data to `quarantine` and removes unfinished saves. It never removes a tag, because only a new pull or the owner can decide what a tag should point to.
+`repair` returns how many faults it fixed. It moves damaged data to `quarantine` and removes unfinished saves. It never removes a tag, because only a new pull or the owner can decide what a tag should point to. It also leaves data alone that cannot be read, because a disk error can be temporary. A repair that fails does not stop the others.
 
 - [x] **Step 1: Write the failing tests.**
 
@@ -362,7 +364,7 @@ pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { st
 {"ok":false,"faults":[{"code":"CHECKSUM_MISMATCH","cause":"Stored data is damaged","digest":"<digest>","next":[{"action":"doctor --repair","needs":"operate"}]}]}
 ```
 
-The other faults use the codes `BLOB_MISSING`, `TAG_DAMAGED` and `UPLOAD_LEFTOVER`.
+The other faults use the codes `BLOB_UNREADABLE`, `BLOB_MISSING`, `TAG_DAMAGED` and `UPLOAD_LEFTOVER`.
 
 - [x] **Step 6: Keep `blood-lint.json` until plan 2.** It switches off the rule `unwired_export`, because nothing saves images or sets tags before then. Plan 2 deletes the file as soon as pulling uses these functions.
 - [x] **Step 7: Run** `tools/check.sh`. Expected: everything passes.

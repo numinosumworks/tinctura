@@ -87,20 +87,23 @@ fn report_fault(fault: Fault) -> FaultReport {
     let restore_step = Step { action: "pull or push the image again", needs: "operate" }
     match fault {
         .DamagedBlob { digest } => FaultReport { code: "CHECKSUM_MISMATCH", cause: "Stored data is damaged", digest: digest.to_text(), next: [repair_step] },
+        .UnreadableBlob { digest } => FaultReport { code: "BLOB_UNREADABLE", cause: "Stored data cannot be read", digest: digest.to_text(), next: [Step { action: "check the disk", needs: "owner" }] },
         .MissingBlob { name, tag, digest } => FaultReport { code: "BLOB_MISSING", cause: "A tag points to data that is not stored", name: name.clone(), tag: tag.clone(), digest: digest.to_text(), next: [restore_step] },
         .DamagedTag { name, tag } => FaultReport { code: "TAG_DAMAGED", cause: "A tag cannot be read", name: name.clone(), tag: tag.clone(), next: [restore_step] },
         .LeftoverUpload { id } => FaultReport { code: "UPLOAD_LEFTOVER", cause: "A save never finished", id: id.clone(), next: [repair_step] },
     }
 }
 
-/// The report for people. File names are quoted as JSON, so they cannot control the terminal.
+/// The report for people. File names are quoted and escaped, so they cannot control the terminal.
 fn report_text(report: DoctorReport) -> str {
     let lines: Vec<str> = []
     if report.repaired is .Some(count) { lines.push("Repaired: $count") }
     if report.faults.is_empty() { lines.push("No faults found") }
     for f in report.faults {
         let place = if !f.name.is_empty() { "${f.name}:${f.tag}" } else if !f.id.is_empty() { f.id.clone() } else { f.digest.clone() }
-        lines.push("${f.code} ${std.json.encode(place)}: ${f.cause}. Next: ${f.next[0].action}")
+        let quoted = std.bytes.Bytes.new()
+        std.json.push_str_with(mut quoted, place, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+        lines.push("${f.code} ${std.text.from_utf8_lossy(quoted.view_of())}: ${f.cause}. Next: ${f.next[0].action}")
     }
     std.text.join(lines, "\n")
 }

@@ -52,3 +52,21 @@ test "doctor refuses wrong use" {
         assert !std.sys.Fs.exists("/typo")?
     }
 }
+
+test "doctor reports data that cannot be read" {
+    provide { std.sys.MemFs } {
+        let d = Digest.of("folder")
+        std.sys.Fs.make_dir_all(blob_path("/data", d))?
+        assert doctor(["--data", "/data", "--repair", "--json"]) == (1, "{\"ok\":false,\"repaired\":0,\"faults\":[{\"code\":\"BLOB_UNREADABLE\",\"cause\":\"Stored data cannot be read\",\"digest\":\"${d.to_text()}\",\"next\":[{\"action\":\"check the disk\",\"needs\":\"owner\"}]}]}")
+    }
+}
+
+test "text output holds no control characters" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/uploads")?
+        std.sys.write_text("/data/uploads/a\u{1b}b\u{7f}c\u{9b}d", "half")?
+        let (status, text) = doctor(["--data", "/data"])
+        assert status == 1
+        for c in text.chars() { assert c >= 32 && c < 127 }
+    }
+}
