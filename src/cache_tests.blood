@@ -573,3 +573,16 @@ test "only a registry that is down is left alone" {
         }
     }
 }
+
+test "an image waits only once to be looked at" {
+    let state = new_state()
+    defer free_state(move state)
+    let fills = new_fills()
+    defer free_fills(move fills)
+    for _ in 0..200 {
+        for text in ["a", "b"] { add_fill(state, fills, Fill { name: hub("app"), image: Digest.of(text), parts: [] }) }
+    }
+    assert fills.try_recv()?.image == Digest.of("a")
+    assert fills.try_recv()?.image == Digest.of("b")
+    assert fills.try_recv().is_err()
+}

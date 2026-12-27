@@ -19,6 +19,8 @@ struct CacheState {
     tags: Map<str, TagState>,
     /// Until when a registry is left alone after it could not be reached.
     quiet: Map<Upstream, u64>,
+    /// Images that wait to be looked at, so that many requests for one image cause one check.
+    waiting: Set<str>,
 }
 
 /// An image for one processor that a machine pulls. Machines skip layers that they have, so all of
@@ -62,7 +64,7 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Log, std.sys.
 }
 
 fn new_state() -> std.sync.Shared<std.sync.Mutex<CacheState>> {
-    std.sync.Shared.new_mutex<CacheState>(CacheState { tags: Map.new(), quiet: Map.new() })
+    std.sync.Shared.new_mutex<CacheState>(CacheState { tags: Map.new(), quiet: Map.new(), waiting: Set.new() })
 }
 
 fn free_state(move state: std.sync.Shared<std.sync.Mutex<CacheState>>) { std.sync.Shared.release_mutex<CacheState>(move state) }
@@ -207,12 +209,20 @@ fn image_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fi
         if manifest is .Ok(.Image { parts }) {
             let has_newer = std.sync.Shared.with_mutex<CacheState, bool>(state) { mut s => newer_tags(s, name).len() > 0 }
             if has_newer || !has_all(root, parts)? {
-                let _ = fills.send(Fill { name: name.clone(), image: d.clone(), parts: parts.map { p => p.digest.clone() } })
+                add_fill(state, fills, Fill { name: name.clone(), image: d.clone(), parts: parts.map { p => p.digest.clone() } })
             }
         }
     }
     reply
 }
+
+/// Adds an image to the work, unless it is already waiting there.
+fn add_fill(state: std.sync.Shared<std.sync.Mutex<CacheState>>, fills: std.sync.Channel<Fill>, move fill: Fill) {
+    let is_new = std.sync.Shared.with_mutex<CacheState, bool>(state) { mut s => s.waiting.insert(fill.key()) }
+    if is_new { let _ = fills.send(fill) }
+}
+
+fn Fill.key(fill: Fill) -> str { "${fill.name.stored()}@${fill.image.to_text()}" }
 
 fn has_all(root: str, parts: [Part]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     for part in parts { if !has_blob(root, part.digest)? { return false } }
@@ -247,16 +257,11 @@ fn stored_images(root: str, d: Digest) -> Vec<StoredImage> needs { std.sys.Fs } 
     while at < listed.len() && read < MAX_LOOKED_AT && !std.tasks.scope_cancelled() {
         let next = listed[at].clone()
         at += 1
-        if !seen.insert(next.to_text()) { continue }
+        if !seen.insert(next.to_text()) || !has_blob(root, next)? { continue }
+        read += 1
         match stored_manifest(root, next)? {
-            .Some(.Image { parts }) => {
-                read += 1
-                found.push(StoredImage { digest: next, parts: parts.clone() })
-            }
-            .Some(.Index { images }) => {
-                read += 1
-                for image in images { listed.push(image.digest.clone()) }
-            }
+            .Some(.Image { parts }) => found.push(StoredImage { digest: next, parts: parts.clone() }),
+            .Some(.Index { images }) => { for image in images { listed.push(image.digest.clone()) } }
             .None => {}
         }
     }
@@ -292,6 +297,8 @@ fn fill_images(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fi
         // Without running downloads, it sleeps until there is work.
         let next = if running.is_empty() { (try fills.recv()).ok() } else { fills.try_recv().ok() }
         if next is .Some(fill) {
+            // From here on, a new request can bring news, so it may wait again.
+            std.sync.Shared.with_mutex<CacheState, ()>(state) { mut s => { let _ = s.waiting.remove(fill.key()) } }
             if !running.any({ r => r.fill.image == fill.image && r.fill.name == fill.name }) {
                 let downloads: Vec<u64> = []
                 for part in fill.parts {
