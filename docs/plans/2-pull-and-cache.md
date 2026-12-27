@@ -307,7 +307,7 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
 
 **Uses:** everything above
 
-- [ ] **Step 1: Write the failing tests** with a false `Registry` and `std.sys.Clock.Test`.
+- [x] **Step 1: Write the failing tests** with a false `Registry` and `std.sys.Clock.Test`.
 
 | Test name | Must be true |
 |---|---|
@@ -320,8 +320,8 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
 | `offline is fast` | After one failed attempt, a saved image is served without waiting for upstream for one minute |
 | `memory of tags is limited` | After 10,000 different tags, at most 1,000 are remembered |
 
-- [ ] **Step 2: Write the code.** Before a tag moves, check that the image is complete, then use `set_tag`.
-- [ ] **Step 3: Run the tests and commit** as `feat: keep pulled images available offline`.
+- [x] **Step 2: Write the code.** Before a tag moves, check that the image is complete, then use `set_tag`.
+- [x] **Step 3: Run the tests and commit** as `feat: keep pulled images available offline`.
 
 ## Task 8: `tinctura serve`, with real Docker and k3s
 

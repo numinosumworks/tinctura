@@ -25,6 +25,8 @@ pub struct Reply { status: u16, headers: str = "", body: Body }
 /// Answers the requests that the server itself does not know.
 pub shareable service Site {
     fn answer(req: Request) -> Reply;
+    /// Work between requests, until the surrounding scope is cancelled.
+    fn work();
 }
 
 @derive(std.Json)

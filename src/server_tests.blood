@@ -6,6 +6,7 @@ layer Site.OneFile(file: str, len: u64): Site {
         if req.path == "/v2/file" { return Reply { status: 200, body: .File { path: file.clone(), from: 0, len } } }
         error_reply(404, "NAME_UNKNOWN", "IMAGE_NOT_FOUND", req.path, Step { action: "check the name", needs: "read" })
     }
+    fn work() {}
 }
 
 /// For tests that download nothing.

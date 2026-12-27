@@ -27,26 +27,6 @@ pub fn read_target(path: str) -> Target fails { InvalidName } {
     if is_layer { .Layer { name, digest } } else { .Manifest { name, digest } }
 }
 
-/// Answers a request from the store in `root` alone.
-pub fn answer_stored(root: str, req: Request) -> Reply needs { std.sys.Fs } {
-    let target = try { read_target(req.path)? } catch { InvalidName { .. } => return bad_request() }
-    try {
-        match target {
-            .Tag { name, tag } => {
-                let digest = try { read_tag(root, name, tag)? } catch {
-                    TagNotFound { .. } => return not_found("MANIFEST_UNKNOWN", "$name:$tag"),
-                    InvalidDigest { .. } => return damaged("$name:$tag"),
-                    InvalidName { .. } => return bad_request(),
-                    std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
-                }
-                manifest_reply(root, "$name:$tag", digest)?
-            }
-            .Manifest { name, digest } => manifest_reply(root, "$name@${digest.to_text()}", digest)?,
-            .Layer { name, digest } => layer_reply(root, "$name@${digest.to_text()}", digest, req.range)?,
-        }
-    } catch { std.sys.IoError { .. } => store_failed() }
-}
-
 /// Manifests are small and decide what is downloaded next, so their checksum is checked each time.
 fn manifest_reply(root: str, what: str, d: Digest) -> Reply needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = blob_path(root, d)
