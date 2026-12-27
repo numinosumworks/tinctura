@@ -1,0 +1,101 @@
+namespace tinctura
+
+test "serve reads its options" {
+    assert serve_options(["--data", "/d"])? == ServeOptions { data: "/d", listen: std.sys.SocketAddr.parse("127.0.0.1:5000")? }
+    assert serve_options(["--listen", "0.0.0.0:80", "--data", "/d"])? == ServeOptions { data: "/d", listen: std.sys.SocketAddr.parse("0.0.0.0:80")? }
+    for args in ["", "--data", "--listen 0.0.0.0:80", "--data /d --listen", "--data /d --listen home", "--data /d --listen 0.0.0.0", "--data /d --data /e", "--data /d --fast 1"] {
+        assert (try serve_options(args.split(" "))) == .Err(WrongUse {})
+    }
+}
+
+/// A port that was free a moment ago.
+fn free_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
+}
+
+/// Asks until there is an answer, or none any more, for at most ten seconds.
+fn wait_for_answer(port: u16, wanted: str) -> bool needs { std.sys.Net } {
+    for _ in 0..1000 {
+        let answer = (try ask(port, request("GET", "/v2/"))).ok() ?? ""
+        if (answer == "") == (wanted == "none") { return true }
+        pause()
+    }
+    false
+}
+
+/// Stops the server while a layer is on its way, and returns everything that arrived. It is empty
+/// when the server did not start, or still took new machines after the signal.
+fn stop_during_download(port: u16, layer: str, fake: std.sync.Shared<std.sync.Mutex<Fake>>) -> str needs { std.sys.Net, std.sys.Signals.TestControl } fails { std.sys.IoError } {
+    if !wait_for_answer(port, "some") { return "" }
+    let (running, start) = start_layer(port, layer)?
+    defer std.sys.Net.close_quiet(move running)
+    std.sys.Signals.Test.inject(.Term)
+    let is_closed = wait_for_answer(port, "none")
+    tell(fake, false, "")
+    let rest = read_rest(running)?
+    if is_closed { "$start$rest" } else { "" }
+}
+
+test "serve stops in an orderly way" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = "${dir.path()}/new"
+        let layer = sample_layer()
+        let fake = new_fake([layer.clone()])
+        defer free_fake(move fake)
+        tell(fake, true, "")
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let port = free_port()?
+            let (result, stopped) = scope {
+                let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port) }) }
+                let stopped = try stop_during_download(port, layer, fake)
+                std.sys.Signals.Test.inject(.Term)
+                (server.join_ok(), stopped)
+            }
+            let answer = stopped?
+            assert body_of(answer) == layer
+            assert result == (0, "{\"ok\":true}")
+            let log = log_of(fake)
+            assert log.contains("\"event\":\"start\"") && log.contains("\"event\":\"downloaded\"") && log.contains("\"event\":\"stop\"")
+            assert !is_locked(root)?
+        }
+    }
+}
+
+test "serve needs the store for itself" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        std.sys.Fs.make_dir_all("$root/uploads")?
+        std.sys.write_text("$root/uploads/running", "half")?
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        let .Some(lock) = try_lock(root)? else { return }
+        defer lock.release()
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let (status, text) = serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(0) })
+            assert status == 2 && text.contains("\"code\":\"STORE_IN_USE\"")
+        }
+        // What the other one is saving is not touched.
+        assert count_files("$root/uploads")? == 1
+        remove_unfinished(root)?
+        assert count_files("$root/uploads")? == 0
+    }
+}
+
+test "text from outside stays on one log line" {
+    provide { std.sys.Host } {
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()) } {
+            log_event(Event { event: "download failed", about: "a\"b\nc\u{1b}[31m", code: "X", cause: "y\r\nz" })
+        }
+        let log = log_of(fake)
+        assert !log.contains("\n") && !log.contains("\r") && !log.contains("\u{1b}")
+        assert log.contains("a\\\"b\\nc")
+    }
+}

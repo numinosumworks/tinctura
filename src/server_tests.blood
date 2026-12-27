@@ -45,7 +45,8 @@ fn with_server<R>(limits: Limits, body: |u16| -> Result<R, std.sys.IoError>) -> 
     let port = std.sys.Net.local_port(listener)?
     scope {
         let stop = std.tasks.scope_token()
-        let server = fork { serve_on(listener, limits) }
+        let state = ServerState.new()
+        let server = fork { serve_on(listener, limits, state) }
         defer {
             stop.cancel()
             server.join_ok()

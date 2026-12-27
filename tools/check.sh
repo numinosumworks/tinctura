@@ -10,3 +10,4 @@ blood check
 blood lint
 blood test
 blood build tinctura.main -o target/tinctura
+tools/check-errors.sh

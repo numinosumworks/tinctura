@@ -79,7 +79,10 @@ pub layer Downloads.Live(root: str): Downloads needs { Registry, Log, std.sys.Fs
         while !std.tasks.scope_cancelled() {
             let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
             let result = try download(root, list, job)
-            if result is .Err(error) { log_failure(job, error) }
+            match result {
+                .Ok(_) => log_event(Event { event: "downloaded", about: "${job.name.stored()}@${job.digest.to_text()}" }),
+                .Err(error) => log_failure(job, error),
+            }
             std.sync.Shared.with_mutex<DownloadList, ()>(list) { mut l => finish(mut l, job.id, result) }
         }
     }
