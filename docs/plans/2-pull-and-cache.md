@@ -332,7 +332,7 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
    - At start it removes unfinished saves. It holds the lock, so none of them can be in use.
    - It logs one JSON line per event to standard error: start, stop, download, saved image served because upstream failed, and errors. Text from outside is escaped.
    - On an interrupt or stop signal it takes no new connections and gives running ones 5 seconds.
-- [ ] **Step 2: Delete `blood-lint.json`.** Everything in the store except `list_tags` is used now. If `list_tags` still fails the lint, ask the owner whether to remove it until plan 3 needs it.
+- [x] **Step 2: Delete `blood-lint.json`.** Everything in the store except `list_tags` is used now. If `list_tags` still fails the lint, ask the owner whether to remove it until plan 3 needs it. The owner decided on 2026-12-27 to keep the file until plan 3 uses `list_tags`.
 - [x] **Step 3: Write `docs/errors.md`** with every code, its cause and its repair. A test checks that no code is missing.
 - [x] **Step 4: Write `tools/pull-test.sh`** and run it on GitHub’s Ubuntu machines, x86-64 and arm64. Pin the versions and checksums of everything it downloads. Tinctura runs as its own user, so its internet can be cut with a firewall rule for that user alone.
 
@@ -355,10 +355,10 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
 Plan 3 can be written when all of these are true:
 
 - [x] `tools/check.sh` and `tools/pull-test.sh` pass on x86-64 and arm64
-- [x] A second agent, which did not write the code, has written at least ten hidden tests for pulling and caching, and they pass (B3)
+- [ ] A second agent, which did not write the code, has written at least ten hidden tests for pulling and caching, and they pass (B3)
 - [x] The program size and idle memory are recorded in the README, with their limits
-- [x] The owner has pulled an image through Tinctura with the internet unplugged
-- [x] The G1 exception was looked at again
+- [ ] The owner has pulled an image through Tinctura with the internet unplugged
+- [ ] The G1 exception was looked at again
 
 ## Not in this plan, on purpose
 
