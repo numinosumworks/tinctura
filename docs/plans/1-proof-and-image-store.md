@@ -336,6 +336,7 @@ pub enum Fault {
     UnreadableBlob { digest: Digest }
     MissingBlob { name: str, tag: str, digest: Digest }
     DamagedTag { name: str, tag: str }
+    UnreadableFolder { path: str }
     LeftoverUpload { id: str }
 }
 
@@ -343,7 +344,7 @@ pub fn scan(root: str) -> Vec<Fault> needs { std.sys.Fs } fails { std.sys.IoErro
 pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError }
 ```
 
-`repair` returns how many faults it fixed. It moves damaged data to `quarantine` and removes unfinished saves. It never removes a tag, because only a new pull or the owner can decide what a tag should point to. It also leaves data alone that cannot be read, because a disk error can be temporary. A repair that fails does not stop the others.
+`repair` returns how many faults it fixed. It moves damaged data to `quarantine` and removes unfinished saves. It never removes a tag, because only a new pull or the owner can decide what a tag should point to. It also leaves data alone that cannot be read, because a disk error can be temporary. A repair that fails does not stop the others, and a folder that Tinctura did not make is never removed.
 
 - [x] **Step 1: Write the failing tests.**
 
@@ -364,7 +365,7 @@ pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { st
 {"ok":false,"faults":[{"code":"CHECKSUM_MISMATCH","cause":"Stored data is damaged","digest":"<digest>","next":[{"action":"doctor --repair","needs":"operate"}]}]}
 ```
 
-The other faults use the codes `BLOB_UNREADABLE`, `BLOB_MISSING`, `TAG_DAMAGED` and `UPLOAD_LEFTOVER`.
+The other faults use the codes `BLOB_UNREADABLE`, `FOLDER_UNREADABLE`, `BLOB_MISSING`, `TAG_DAMAGED` and `UPLOAD_LEFTOVER`.
 
 - [x] **Step 6: Keep `blood-lint.json` until plan 2.** It switches off the rule `unwired_export`, because nothing saves images or sets tags before then. Plan 2 deletes the file as soon as pulling uses these functions.
 - [x] **Step 7: Run** `tools/check.sh`. Expected: everything passes.

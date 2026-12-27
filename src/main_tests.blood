@@ -70,3 +70,20 @@ test "text output holds no control characters" {
         for c in text.chars() { assert c >= 32 && c < 127 }
     }
 }
+
+test "doctor offers another step when repair did not work" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/uploads/a/b")?
+        assert doctor(["--data", "/data", "--repair", "--json"]) == (1, "{\"ok\":false,\"repaired\":0,\"faults\":[{\"code\":\"UPLOAD_LEFTOVER\",\"cause\":\"A save never finished\",\"id\":\"a\",\"next\":[{\"action\":\"check the data folder\",\"needs\":\"owner\"}]}]}")
+        assert std.sys.Fs.exists("/data/uploads/a/b")?
+    }
+}
+
+test "doctor reports a folder that cannot be listed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.write_text("/data/tags", "")?
+        assert doctor(["--data", "/data", "--json"]) == (1, "{\"ok\":false,\"faults\":[{\"code\":\"FOLDER_UNREADABLE\",\"cause\":\"A folder cannot be read\",\"path\":\"tags\",\"next\":[{\"action\":\"check the disk\",\"needs\":\"owner\"}]}]}")
+        assert doctor(["--data", "/data"]).1.contains("\"tags\"")
+    }
+}

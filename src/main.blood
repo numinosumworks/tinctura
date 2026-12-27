@@ -21,6 +21,8 @@ struct FaultReport {
     digest: str = "",
     @std.Json(omit_empty)
     id: str = "",
+    @std.Json(omit_empty)
+    path: str = "",
     next: Vec<Step>,
 }
 
@@ -67,7 +69,7 @@ pub fn doctor(args: [str]) -> (u8, str) needs { std.sys.Fs } {
             faults = scan(data)?
         }
         let status: u8 = if faults.is_empty() { 0 } else { 1 }
-        let report = DoctorReport { ok: faults.is_empty(), repaired, faults: faults.map { f => report_fault(f) } }
+        let report = DoctorReport { ok: faults.is_empty(), repaired, faults: faults.map { f => report_fault(f, with_repair) } }
         (status, if json { std.json.encode(report) } else { report_text(report) })
     } catch {
         std.sys.IoError { path, .. } => (2, failure("DATA_UNREADABLE", "Cannot read or change $path", Step { action: "check the data folder", needs: "owner" })),
@@ -82,14 +84,20 @@ fn failure(code: str, cause: str, move next: Step) -> str {
     std.json.encode(Failure { ok: false, code: code.clone(), cause: cause.clone(), next: [next] })
 }
 
-fn report_fault(fault: Fault) -> FaultReport {
-    let repair_step = Step { action: "doctor --repair", needs: "operate" }
+/// `after_repair` means that a repair was just tried, so offering it again would not help.
+fn report_fault(fault: Fault, after_repair: bool) -> FaultReport {
+    let repair_step = if after_repair {
+        Step { action: "check the data folder", needs: "owner" }
+    } else {
+        Step { action: "doctor --repair", needs: "operate" }
+    }
     let restore_step = Step { action: "pull or push the image again", needs: "operate" }
     match fault {
         .DamagedBlob { digest } => FaultReport { code: "CHECKSUM_MISMATCH", cause: "Stored data is damaged", digest: digest.to_text(), next: [repair_step] },
         .UnreadableBlob { digest } => FaultReport { code: "BLOB_UNREADABLE", cause: "Stored data cannot be read", digest: digest.to_text(), next: [Step { action: "check the disk", needs: "owner" }] },
         .MissingBlob { name, tag, digest } => FaultReport { code: "BLOB_MISSING", cause: "A tag points to data that is not stored", name: name.clone(), tag: tag.clone(), digest: digest.to_text(), next: [restore_step] },
         .DamagedTag { name, tag } => FaultReport { code: "TAG_DAMAGED", cause: "A tag cannot be read", name: name.clone(), tag: tag.clone(), next: [restore_step] },
+        .UnreadableFolder { path } => FaultReport { code: "FOLDER_UNREADABLE", cause: "A folder cannot be read", path: path.clone(), next: [Step { action: "check the disk", needs: "owner" }] },
         .LeftoverUpload { id } => FaultReport { code: "UPLOAD_LEFTOVER", cause: "A save never finished", id: id.clone(), next: [repair_step] },
     }
 }
@@ -100,7 +108,7 @@ fn report_text(report: DoctorReport) -> str {
     if report.repaired is .Some(count) { lines.push("Repaired: $count") }
     if report.faults.is_empty() { lines.push("No faults found") }
     for f in report.faults {
-        let place = if !f.name.is_empty() { "${f.name}:${f.tag}" } else if !f.id.is_empty() { f.id.clone() } else { f.digest.clone() }
+        let place = if !f.name.is_empty() { "${f.name}:${f.tag}" } else if !f.id.is_empty() { f.id.clone() } else if !f.path.is_empty() { f.path.clone() } else { f.digest.clone() }
         let quoted = std.bytes.Bytes.new()
         std.json.push_str_with(mut quoted, place, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
         lines.push("${f.code} ${std.text.from_utf8_lossy(quoted.view_of())}: ${f.cause}. Next: ${f.next[0].action}")

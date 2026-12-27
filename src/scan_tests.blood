@@ -221,3 +221,59 @@ test "repair only accepts plain upload names" {
         assert std.sys.Fs.exists("/data/uploads")?
     }
 }
+
+/// A disk that cannot list the folders `bad` and `2c`, nor look up the image data in `2c`.
+layer PartlyBadDisk: std.sim.Disk needs { std.sim.Disk } {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        let is_bad = match op {
+            .List { path } => path.ends_with("/bad") || path.ends_with("/2c"),
+            .Exists { path } => path.contains("/2c/"),
+            .Stat { path } => path.contains("/2c/"),
+            _ => false,
+        }
+        if is_bad { fail std.sys.IoError { kind: .Invalid, path: "bad disk" } }
+        std.sim.Disk.run(op)?
+    }
+    fn crash(seed: u64) { std.sim.Disk.crash(seed) }
+    fn crash_from(mut t: std.Tape) { std.sim.Disk.crash_from(mut t) }
+    fn faults(f: std.sim.SimFsFaults) { std.sim.Disk.faults(f) }
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) { std.sim.Disk.faults_from(mut t, max_eio_op, max_space) }
+}
+
+test "folders that cannot be listed do not hide other faults" {
+    provide { std.sim.SimDisk } {
+        // The checksum of "hello" starts with 2c.
+        let d = Digest.of("hello")
+        provide { std.sys.SimFs } {
+            let _ = save_bytes("/data", "u1", "hello")?
+            set_tag("/data", "nginx", "latest", d)?
+            std.sys.Fs.make_dir_all("/data/tags/bad")?
+            std.sys.write_text("/data/uploads/u2", "half")?
+        }
+        provide { PartlyBadDisk, std.sys.SimFs } {
+            let found = scan("/data")?
+            assert found.len() == 4
+            assert found.contains(.UnreadableFolder { path: "blobs/sha256/2c" })
+            assert found.contains(.UnreadableFolder { path: "tags/bad" })
+            // The tag itself is fine, so only the data is reported.
+            assert found.contains(.UnreadableBlob { digest: d })
+            assert found.contains(.LeftoverUpload { id: "u2" })
+            assert repair("/data", found)? == 1
+        }
+    }
+}
+
+test "repair counts data that was moved although a flush failed" {
+    // The counts include the operations before the repair, so later numbers hit the repair itself.
+    for n in 1..=40 {
+        provide { std.sim.SimDisk, std.sys.SimFs } {
+            let d = save_bytes("/data", "u1", "hello")?
+            std.sys.write_text(blob_path("/data", d), "Hello")?
+            let faults = scan("/data")?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: n, space: 0 })
+            let fixed = repair("/data", faults)?
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            assert (fixed == 1) == !has_blob("/data", d)?
+        }
+    }
+}
