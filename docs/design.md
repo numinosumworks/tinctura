@@ -85,7 +85,7 @@ An image that was pulled once keeps working without internet until cleanup remov
 
 ## Agent interface
 
-The agent gets seven tools built around tasks, and each one is also a command with JSON output.
+The agent gets eight tools built around tasks, and each one is also a command with JSON output.
 
 | Tool | What the agent uses it for | Level |
 | --- | --- | --- |
@@ -95,6 +95,7 @@ The agent gets seven tools built around tasks, and each one is also a command wi
 | `doctor` | Find faults. With `--repair`, fix the safe ones | Read, repair is Operate |
 | `keep` | Set the goal: which images stay offline and how much disk to use | Operate |
 | `connect` | Point Docker or k3s on a machine to Tinctura | Operate |
+| `report` | Collect everything about a fault in one local file, without secrets | Read, sending it needs the owner |
 | `request` | Ask the owner for a delete, a login or an upgrade | Owner |
 
 ### Approvals
@@ -113,6 +114,25 @@ The owner sets the owner code on that page during installation. The agent never 
 
 An agent can make at most 10 changes an hour (G6). After that it gets `CHANGE_LIMIT_REACHED` with the time it may continue. The owner can change this number, and testing decides whether 10 is right.
 
+### Repairing itself
+
+Tinctura repairs a fault by itself only when no image can be lost (R1). Everything else waits for the owner.
+
+| Fault | What Tinctura does |
+| --- | --- |
+| It crashed | The system service restarts it, and stops after three crashes in an hour |
+| A download or push never finished | Removes the rest once nothing is using it |
+| The index is lost or damaged | Rebuilds it from the files |
+| A cached image is damaged | Sets it aside and downloads the same version again, recognised by its checksum |
+| An image the owner pushed is damaged | Sets it aside and tells the owner, because there is no other copy |
+| The disk itself gives errors | Changes nothing and tells the owner |
+
+Every repair is in the log. When the same fault returns for the third time in an hour, Tinctura stops repairing it and `status` shows `REPAIR_STOPPED`.
+
+### From fault to fix
+
+`tinctura report` writes one file with the error code, version, recent log and `doctor` result. Image names and addresses are hidden unless the owner wants them shown. The agent looks for an existing issue, shows the owner the exact text and sends it only after approval. The fix arrives as a normal signed release (R6 to R12).
+
 ### Errors
 
 Every error has a fixed code, a cause and next steps (A3). The registry side also returns the standard registry error codes, so Docker and k3s understand them.
@@ -125,6 +145,7 @@ Every error has a fixed code, a cause and next steps (A3). The registry side als
 | `CHECKSUM_MISMATCH` | Downloaded or stored data is damaged | Run `doctor --repair` |
 | `DISK_LIMIT_REACHED` | Kept and own images fill the limit | Raise the limit or keep fewer images |
 | `APPROVAL_NEEDED` | Only the owner may do this | Send a request |
+| `REPAIR_STOPPED` | The same fault keeps coming back | Run `report` |
 
 ## Installing, connecting and upgrading
 
@@ -159,6 +180,9 @@ The first version is done when all of these pass in one run:
 
 * [ ] During an emergency stop, k3s still pulls images while every change is refused
 * [ ] An agent that goes over the change limit is refused
+- [ ] Each fault that can be repaired safely is repaired while images are being pulled and pushed, and no pushed image is lost
+- [ ] A fault that keeps coming back stops being repaired and is reported
+- [ ] A report contains no planted password, image name or address
 
 The conformance tests’ delete category is left out on purpose. Deleting needs the owner’s approval, which the standard does not have.
 
