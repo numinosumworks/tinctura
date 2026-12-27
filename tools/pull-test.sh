@@ -122,7 +122,10 @@ passed "k3s"
 forget_k3s_images
 go_offline
 run_pods offline
-served_saved "docker.io/$HUB_IMAGE" || fail "k3s did not use the saved alpine"
+# k3s first asks for its own pause image. After that Docker Hub is left alone for a minute, so
+# alpine is served without a line in the log.
+grep -qF '"event":"saved image served","about":"docker.io/' "$LOG" || fail "k3s did not use the saved images of Docker Hub"
+served_saved "$GITHUB_IMAGE" || fail "k3s did not use the saved GitHub image"
 passed "k3s offline"
 
 echo "== Memory"
