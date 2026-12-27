@@ -8,3 +8,4 @@ The important choices in this project, and why they were made. How and when to w
 | [0002](0002-run-outside-the-cluster.md) | Run outside the cluster it serves | Accepted |
 | [0003](0003-keep-management-off-the-network.md) | Keep management off the network | Accepted |
 | [0004](0004-handle-uploads-below-the-web-server.md) | Handle uploads below Blood's web server | Accepted |
+| [0005](0005-pass-data-on-while-downloading.md) | Pass image data on while it is downloading | Proposed |

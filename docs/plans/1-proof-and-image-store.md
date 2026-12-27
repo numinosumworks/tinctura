@@ -375,10 +375,10 @@ The other faults use the codes `BLOB_UNREADABLE`, `FOLDER_UNREADABLE`, `BLOB_MIS
 
 Plan 2 can be written when all of these are true:
 
-- [ ] All five checks in `docs/proof.md` pass
-- [ ] `tools/check.sh` passes on x86-64 and arm64
-- [ ] A second agent, which did not write the code, has written at least ten hidden tests for the store, and they pass (B3)
-- [ ] The program size is recorded in the README, with the 20 MB limit beside it
-- [ ] The owner has seen `tinctura doctor` find and repair a file that was damaged on purpose
+- [x] All five checks in `docs/proof.md` pass
+- [x] `tools/check.sh` passes on x86-64 and arm64
+- [x] A second agent, which did not write the code, has written at least ten hidden tests for the store, and they pass (B3). It wrote 42, which found faults in `doctor` that are fixed now
+- [x] The program size is recorded in the README, with the 20 MB limit beside it
+- [x] The owner has seen `tinctura doctor` find and repair a file that was damaged on purpose
 
 Not in this plan, on purpose: the SQLite index, the disk limit and permission checks. The index comes in plan 3, because nothing needs it before cleanup. Until plan 4, only the owner should run `doctor --repair`.

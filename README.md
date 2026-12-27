@@ -40,7 +40,7 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 
 | | x86-64 | arm64 | Limit |
 |---|---|---|---|
-| Program on Linux | 0.30 MB | 0.25 MB | 20 MB |
+| Program on Linux | 0.33 MB | 0.27 MB | 20 MB |
 
 Measured on 2026-12-27, after build plan 1. Every check on GitHub prints the current size.
 
@@ -49,7 +49,8 @@ Measured on 2026-12-27, after build plan 1. Every check on GitHub prints the cur
 | Document | What it holds |
 |---|---|
 | [Design](docs/design.md) | The goal, the choices made and what was left out |
-| [Build plan 1](docs/plans/1-proof-and-image-store.md) | The first of five plans: the test and the image store |
+| [Build plan 1](docs/plans/1-proof-and-image-store.md) | The first of five plans, done: the test and the image store |
+| [Build plan 2](docs/plans/2-pull-and-cache.md) | The second: pull images through Tinctura, also offline |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |
 | [Rules](RULES.md) | The rules this project follows, and its exceptions |
 | [AGENTS.md](AGENTS.md) | Instructions for agents working on the code |
