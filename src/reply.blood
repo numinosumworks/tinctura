@@ -1,0 +1,75 @@
+namespace tinctura
+
+/// A request for the registry, already checked for its form. `path` and `ns` are untrusted text.
+pub struct Request {
+    method: http.Method,
+    path: str,
+    /// The registry a mirror stands in for, from `?ns=`. Only containerd sends it.
+    ns: Option<str>,
+    range: Option<str>,
+}
+
+/// What follows the headers of an answer.
+pub enum Body {
+    Bytes { data: Vec<u8> },
+    /// `len` bytes of the file `path`, starting at `from`.
+    File { path: str, from: u64, len: u64 },
+}
+
+/// An answer. `headers` holds whole lines that each end in `\r\n`.
+pub struct Reply { status: u16, headers: str = "", body: Body }
+
+/// Answers the requests that the server itself does not know.
+pub shareable service Site {
+    fn answer(req: Request) -> Reply;
+}
+
+@derive(std.Json)
+struct RegistryDetail { code: str, next: Vec<Step> }
+
+@derive(std.Json)
+struct RegistryError { code: str, message: str, detail: RegistryDetail }
+
+@derive(std.Json)
+struct RegistryErrors { errors: Vec<RegistryError> }
+
+/// An error in the form that Docker and k3s understand. `standard` is the registry's own code and
+/// `code` is ours.
+pub fn error_reply(status: u16, standard: str, code: str, message: str, move next: Step) -> Reply {
+    let detail = RegistryDetail { code: code.clone(), next: [next] }
+    let error = RegistryError { code: standard.clone(), message: message.clone(), detail }
+    json_reply(status, std.json.encode(RegistryErrors { errors: [error] }))
+}
+
+pub fn json_reply(status: u16, text: str) -> Reply {
+    Reply { status, headers: "Content-Type: application/json\r\n", body: .Bytes { data: std.bytes.of_str(text) } }
+}
+
+fn Body.len(b: Body) -> u64 {
+    match b {
+        .Bytes { data } => data.len(),
+        .File { len, .. } => len,
+    }
+}
+
+/// The status line and the headers of an answer, up to and with the empty line.
+fn head_text(reply: Reply, keep_alive: bool) -> str {
+    let connection = if keep_alive { "keep-alive" } else { "close" }
+    "HTTP/1.1 ${reply.status} ${reason(reply.status)}\r\nDocker-Distribution-Api-Version: registry/2.0\r\n${reply.headers}Content-Length: ${reply.body.len()}\r\nConnection: $connection\r\n\r\n"
+}
+
+fn reason(status: u16) -> str {
+    match status {
+        200 => "OK",
+        206 => "Partial Content",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        416 => "Range Not Satisfiable",
+        429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        503 => "Service Unavailable",
+        _ => "Error",
+    }
+}

@@ -1,0 +1,208 @@
+namespace tinctura
+
+/// How many machines are served at once, and how long a silent one is waited for.
+@derive(Copy)
+pub struct Limits {
+    connections: u64 = 64,
+    /// Time to send a whole request.
+    request_ms: u64 = 30_000,
+    /// Time in which a machine must take some data.
+    idle_ms: u64 = 60_000,
+}
+
+const MAX_HEAD: u64 = 16384
+
+/// An open connection and what is needed to wait for it.
+linear struct Conn {
+    fd: std.os.Fd,
+    poll: std.sys.Poller,
+    events: Vec<std.sys.PollEvent>,
+    idle_ns: u64,
+    /// Whether another request may follow the current one.
+    keep_alive: bool,
+}
+
+/// Answers requests on `listener` until the surrounding scope is cancelled.
+pub fn serve_on(listener: std.os.Fd, limits: Limits) needs { Site, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    let active = std.sync.Atomic.new<u64>(0)
+    // One worker more than there are places, so that there is always one to turn machines away.
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..=limits.connections { workers.push_linear(fork { work(listener, limits, active) }) }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move w => w.join_ok() }
+    }
+}
+
+fn work(listener: std.os.Fd, limits: Limits, active: std.sync.Atomic<u64>) needs { Site, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while !std.tasks.scope_cancelled() {
+        let accepted = try std.sys.Net.accept(listener)
+        match move accepted {
+            .Ok(fd) => {
+                let has_place = active.fetch_add(1, .AcqRel) < limits.connections
+                // A machine that is turned away must not take a place while it is being told.
+                if !has_place { let _ = active.fetch_sub(1, .AcqRel) }
+                // A broken connection only ends itself.
+                serve_connection(move fd, limits, has_place) ?? ()
+                if has_place { let _ = active.fetch_sub(1, .AcqRel) }
+            }
+            // Too many open files, for example. Wait a moment instead of trying again at once.
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(50)),
+        }
+    }
+}
+
+fn serve_connection(move fd: std.os.Fd, limits: Limits, has_place: bool) needs { Site, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let conn = open_conn(move fd, limits.idle_ms * 1_000_000)?
+    defer close_conn(move conn)
+    if !has_place {
+        let busy = error_reply(503, "UNKNOWN", "TOO_MANY_CONNECTIONS", "Too many machines are connected", Step { action: "try again", needs: "read" })
+        send_reply(mut conn, busy, false)?
+        return
+    }
+    let rx = std.bytes.Bytes.new()
+    loop {
+        let deadline = std.sys.Clock.now() + limits.request_ms * 1_000_000
+        let .Some((head, end)) = read_head(mut conn, mut rx, deadline)? else { return }
+        conn.keep_alive = head.keep_alive && head.content_length == 0 && !head.chunked
+        let reply = answer(rx.view_of(), head)
+        send_reply(mut conn, reply, head.method == .Head)?
+        if !conn.keep_alive { return }
+        let rest = std.bytes.Bytes.new()
+        rest.push_bytes(rx.view_of()[end..rx.len()])
+        rx = rest
+    }
+}
+
+/// Reads until a whole request has arrived, or `.None` when the machine left, sent something else
+/// or took too long.
+fn read_head(mut conn: Conn, mut rx: std.bytes.Bytes, deadline: u64) -> Option<(http.RequestHead, u64)> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let scanned: u64 = 0
+    loop {
+        match http.next_head(rx.view_of(), mut scanned, http.ConnLimits { max_head: MAX_HEAD, max_headers: 64, max_body: 0 }) {
+            .Whole { head, end } => return .Some((head, end)),
+            .Refused { .. } => {
+                conn.keep_alive = false
+                send_reply(mut conn, bad_request(), false)?
+                return .None
+            }
+            .More => {}
+        }
+        if !wait(mut conn, .Readable, deadline)? { return .None }
+        let n = try { std.sys.Net.recv_upto(conn.fd, mut rx, MAX_HEAD)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            _ => ?,
+        }
+        if n == 0 { return .None }
+    }
+}
+
+fn answer(rx: [u8], head: http.RequestHead) -> Reply needs { Site } {
+    if head.method != .Get && head.method != .Head {
+        return error_reply(405, "UNSUPPORTED", "NOT_SUPPORTED", "Tinctura can only be pulled from, for now", Step { action: "pull only", needs: "read" })
+    }
+    let req = try { read_request(rx, head)? } catch { std.Malformed { .. } | InvalidName { .. } => return bad_request() }
+    if req.path == "/v2/" || req.path == "/v2" { return json_reply(200, "{}") }
+    Site.answer(req)
+}
+
+fn bad_request() -> Reply {
+    error_reply(400, "NAME_INVALID", "INVALID_NAME", "This is not a valid registry request", Step { action: "check the name", needs: "read" })
+}
+
+/// Takes the parts that matter out of a request.
+fn read_request(rx: [u8], head: http.RequestHead) -> Request fails { std.Malformed, InvalidName } {
+    let target = std.text.from_utf8_slice(rx[head.target.off..head.target.off + head.target.len])?
+    let path_len = head.path_len.to_u64()
+    // Only the colon in a checksum is ever sent encoded. Names have no other characters to encode.
+    let path = target[0..path_len].clone().replace("%3A", ":").replace("%3a", ":")
+    if path.contains("%") { fail InvalidName { text: path } }
+    let ns: Option<str> = .None
+    if path_len < target.len() {
+        let pairs = try { http.parse_query_pairs(target[path_len + 1..target.len()].clone())? } catch { _ => fail InvalidName { text: target } }
+        for (key, value) in pairs { if key == "ns" { ns = .Some(value.clone()) } }
+    }
+    Request { method: head.method, path, ns, range: header_text(rx, head, "range") }
+}
+
+fn header_text(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
+    let span = try { http.header(rx, head, name)? } catch { std.NotFound { .. } => return .None }
+    match try std.text.from_utf8_slice(rx[span.off..span.off + span.len]) {
+        .Ok(text) => .Some(text),
+        .Err(_) => .None,
+    }
+}
+
+fn send_reply(mut conn: Conn, reply: Reply, head_only: bool) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let tx = std.bytes.Bytes.new()
+    tx.push_str(head_text(reply, conn.keep_alive))
+    if head_only {
+        send_all(mut conn, tx)?
+    } else {
+        match reply.body {
+            .Bytes { data } => {
+                tx.push_bytes(data)
+                send_all(mut conn, tx)?
+            }
+            .File { path, from, len } => {
+                let file = std.sys.Fs.open(path, .Read)?
+                defer std.sys.Fs.close_quiet(move file)
+                send_all(mut conn, tx)?
+                let at = from
+                while at < from + len {
+                    tx.clear()
+                    let n = std.sys.Fs.read_at(file, at, std.num.min(PIECE, from + len - at), mut tx)?
+                    // The file is shorter than promised. Closing tells the machine that data is missing.
+                    if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: path.clone() } }
+                    send_all(mut conn, tx)?
+                    at += n
+                }
+            }
+        }
+    }
+    if !conn.keep_alive { std.sys.Net.shutdown_write(conn.fd)? }
+}
+
+/// Sends everything, as long as the machine keeps taking some.
+fn send_all(mut conn: Conn, tx: std.bytes.Bytes) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let sent: u64 = 0
+    while sent < tx.len() {
+        let n = try { std.sys.Net.send_from(conn.fd, tx, sent)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => 0,
+            _ => ?,
+        }
+        sent += n
+        if n == 0 && !wait(mut conn, .Writable, std.sys.Clock.now() + conn.idle_ns)? {
+            fail std.sys.IoError { kind: .TimedOut, path: "" }
+        }
+    }
+}
+
+/// Waits until `conn` is ready, or returns false when `deadline` passes or the server stops.
+fn wait(mut conn: Conn, want: std.sys.InterestFlag, deadline: u64) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Poll.modify_fd(mut conn.poll, conn.fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(want))?
+    http.poll.wait_until(mut conn.poll, mut conn.events, .Some(deadline))? == .Ready
+}
+
+fn open_conn(move fd: std.os.Fd, idle_ns: u64) -> Conn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.set_nonblocking(fd, true)?
+    let poll = std.sys.Poll.open()?
+    errdefer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    Conn { fd, poll, events: [], idle_ns, keep_alive: false }
+}
+
+/// Closes a connection. It first takes in what the machine still sends, for at most a second,
+/// because closing earlier could destroy an answer that is still on its way.
+fn close_conn(move conn: Conn) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 1_000_000_000
+    let rest = std.bytes.Bytes.new()
+    std.sys.Net.shutdown_write(conn.fd) ?? ()
+    while wait(mut conn, .Readable, deadline) ?? false {
+        rest.clear()
+        if (std.sys.Net.recv_upto(conn.fd, mut rest, 65536) ?? 0) == 0 { break }
+    }
+    let Conn { fd, poll, .. } = move conn
+    std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
