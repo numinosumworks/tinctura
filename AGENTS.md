@@ -30,6 +30,7 @@ Tinctura is a container registry for homelabs, written in Blood. [Build plan 1](
 ## Limits
 
 - Work on a branch and open a pull request. Never commit to `main` (G2).
+- Name commits, branches and versions as the [shared conventions](https://github.com/numinosumworks/.github/blob/main/CONTRIBUTING.md) say, such as `fix: refuse a tag with a space`.
 - Do not review or approve your own work (B8).
 - Do not remove, skip or loosen a test without the owner's approval (B4). If a test from the plan does not compile, correct the spelling but keep its name, values and meaning.
 - Do not add a dependency without the owner's approval (G4). No C code and no `unsafe`.
