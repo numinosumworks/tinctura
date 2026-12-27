@@ -170,7 +170,11 @@ fn open(up: Upstreams, url: str, ask: Ask) -> http.HttpStream needs { http.Tls, 
         let local = if hop == 0 { up.local } else { up.local_redirects }
         let config = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: ask.max_bytes }
         let req = try { new_request(ask.method, to, token)? } catch { _ => fail .Unreachable { cause: "the token cannot be used" } }
-        let s = try { http.HttpStream.open(req.with_timeout(timeout), config)? } catch { e => fail unreachable(e) }
+        let s = try { http.HttpStream.open(req.with_timeout(timeout), config)? } catch { e => {
+            let error = unreachable(e)
+            // The registry itself did answer, so it is not down.
+            fail if hop > 0 && is_down(error) { UpstreamError.Unreachable { cause: "a redirect cannot be followed" } } else { error }
+        } }
         if !s.is_redirect() { return s }
         let location = s.header("location") ?? ""
         http.HttpStream.close(move s)
