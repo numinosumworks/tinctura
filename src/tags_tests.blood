@@ -1,0 +1,155 @@
+namespace tinctura
+
+/// Every file and folder below `dir`.
+fn all_paths(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let paths: Vec<str> = []
+    for entry in std.sys.Fs.list(dir)? {
+        let path = "$dir/${entry.name}"
+        if entry.kind == .Dir {
+            for below in all_paths(path)? { paths.push(below.clone()) }
+        }
+        paths.push(path)
+    }
+    paths.sort()
+    paths
+}
+
+/// Whether `set_tag` refuses `name` and `tag` with `InvalidName`.
+fn refuses_name(name: str, tag: str, d: Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        set_tag("/data", name, tag, d)?
+        false
+    } catch {
+        InvalidName { .. } => true,
+        NotStored { .. } => false,
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+}
+
+/// Whether `read_tag` answers `TagNotFound`.
+fn tag_is_missing(name: str, tag: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError, InvalidName, InvalidDigest } {
+    try {
+        let _ = read_tag("/data", name, tag)?
+        false
+    } catch { TagNotFound { name: n, tag: t } => n == name && t == tag, _ => ? }
+}
+
+test "tag reads back" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        set_tag("/data", "library/nginx", "latest", d)?
+        assert read_tag("/data", "library/nginx", "latest")? == d
+        assert std.sys.Fs.read_text("/data/tags/library/nginx/_tags/latest")? == "${d.to_text()}\n"
+        assert count_files("/data/uploads")? == 0
+    }
+}
+
+test "tag can move" {
+    provide { std.sys.MemFs } {
+        let old = save_bytes("/data", "u1", "old")?
+        let new = save_bytes("/data", "u2", "new")?
+        set_tag("/data", "nginx", "latest", old)?
+        set_tag("/data", "nginx", "latest", new)?
+        assert read_tag("/data", "nginx", "latest")? == new
+    }
+}
+
+test "tag needs stored data" {
+    provide { std.sys.MemFs } {
+        let _ = save_bytes("/data", "u1", "hello")?
+        let before = all_paths("/data")?
+        let unknown = Digest.of("unknown")
+        let refused = try {
+            set_tag("/data", "nginx", "latest", unknown)?
+            false
+        } catch { NotStored { digest } => digest == unknown, _ => ? }
+        assert refused
+        assert all_paths("/data")? == before
+    }
+}
+
+test "bad names touch no files" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        let before = all_paths("/")?
+        assert refuses_name("../../etc/passwd", "latest", d)?
+        assert refuses_name("nginx", "../x", d)?
+        assert all_paths("/")? == before
+    }
+}
+
+test "a missing tag is reported" {
+    provide { std.sys.MemFs } {
+        assert tag_is_missing("nginx", "latest")?
+        let d = save_bytes("/data", "u1", "hello")?
+        set_tag("/data", "nginx", "latest", d)?
+        assert tag_is_missing("nginx", "other")?
+    }
+}
+
+test "a damaged tag is reported" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        for bytes in ["", "sha256:abc\n", "${d.to_text()}\n\n", "\n${d.to_text()}"] {
+            set_tag("/data", "nginx", "latest", d)?
+            std.sys.write_text("/data/tags/nginx/_tags/latest", bytes)?
+            let damaged = try {
+                let _ = read_tag("/data", "nginx", "latest")?
+                false
+            } catch { InvalidDigest { .. } => true, _ => ? }
+            assert damaged
+        }
+    }
+}
+
+test "a leftover file does not block a tag" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        std.sys.write_text(tag_upload("/data", "nginx", "latest", 0), "half")?
+        set_tag("/data", "nginx", "latest", d)?
+        assert read_tag("/data", "nginx", "latest")? == d
+    }
+}
+
+test "tags are listed in order" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        for tag in ["b", "a", "10"] { set_tag("/data", "nginx", tag, d)? }
+        set_tag("/data", "nginx/extra", "other", d)?
+        assert list_tags("/data", "nginx")? == ["10", "a", "b"]
+        assert list_tags("/data", "unknown")?.is_empty()
+    }
+}
+
+test "power loss while a tag moves" {
+    let kept_old: u64 = 0
+    let has_new: u64 = 0
+    for eio_at in 1..=40 {
+        for seed in 0..64 {
+            provide { std.sim.SimDisk } {
+                let (old, new) = provide { std.sys.SimFs } {
+                    let old = save_bytes("/data", "u1", "old")?
+                    let new = save_bytes("/data", "u2", "new")?
+                    set_tag("/data", "nginx", "latest", old)?
+                    (old, new)
+                }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                let moved = provide { std.sys.SimFs } {
+                    try {
+                        set_tag("/data", "nginx", "latest", new)?
+                        true
+                    } catch { std.sys.IoError { .. } => false, _ => ? }
+                }
+                std.sim.Disk.crash(seed)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                provide { std.sys.SimFs } {
+                    let now = read_tag("/data", "nginx", "latest")?
+                    assert now == new || (now == old && !moved)
+                    if now == new { has_new += 1 } else { kept_old += 1 }
+                }
+            }
+        }
+    }
+    // Shows that the power loss hit both before and after the move.
+    assert kept_old > 0 && has_new > 0
+}

@@ -307,7 +307,7 @@ pub fn read_tag(root: str, name: str, tag: str) -> Digest needs { std.sys.Fs } f
 pub fn list_tags(root: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, InvalidName }
 ```
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -318,10 +318,10 @@ pub fn list_tags(root: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { 
 | `tags are listed in order` | Tags `b`, `a`, `10` are returned as `10`, `a`, `b`. An unknown name returns an empty list |
 | `power loss while a tag moves` | For seeds 0 to 63, `read_tag` returns the old or the new checksum and never fails |
 
-- [ ] **Step 2: Run** `blood test src/tags.blood`. Expected: fails, functions missing.
-- [ ] **Step 3: Write the functions.** Write the new tag file in `uploads`, flush it, move it over the old one and flush the folder, in that order.
-- [ ] **Step 4: Run the tests again.** Expected: all pass.
-- [ ] **Step 5: Commit** with `git commit -m "Add tags"`.
+- [x] **Step 2: Run** `blood test src/tags.blood`. Expected: fails, functions missing.
+- [x] **Step 3: Write the functions.** Write the new tag file in `uploads`, flush it, move it over the old one and flush the folder, in that order.
+- [x] **Step 4: Run the tests again.** Expected: all pass.
+- [x] **Step 5: Commit** with `git commit -m "Add tags"`.
 
 ## Task 7: Find and repair faults
 
