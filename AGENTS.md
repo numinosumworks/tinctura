@@ -5,7 +5,7 @@ Tinctura is a container registry for homelabs, written in Blood. There is no cod
 ## Before you change anything
 
 - Read the task you were given in the plan, and the parts of [the design](docs/design.md) it touches.
-- Rule numbers such as G2 refer to [docs/rules.md](docs/rules.md). Exceptions are in [RULES.md](RULES.md).
+- Rule numbers such as G2 refer to the [shared rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). Exceptions are in [RULES.md](RULES.md).
 - Use Blood 0.0.24 and the Blood skill from that same release (BL1). Do not write Blood from memory: the language is new and changes often.
 
 ## Checking your work

@@ -11,7 +11,7 @@ Tinctura is a small container registry for homelabs that an AI agent installs, r
 - **Success:** the owner says “set up Tinctura for my cluster and keep it healthy”, and is only asked for approvals after that.
 - **Failure, even if it works:** the agent needs a manual, a person has to edit files by hand, or an agent can delete images without approval.
 
-Tinctura is written in Blood and follows the [Numinosum Works rules for Blood projects](rules.md). Rule numbers such as S1 refer to that document. It is not meant for production or for large companies.
+Tinctura is written in Blood and follows the [Numinosum Works rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). Rule numbers such as S1 refer to that document. It is not meant for production or for large companies.
 
 ## What it does
 

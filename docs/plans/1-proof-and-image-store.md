@@ -10,7 +10,7 @@
 
 **Tech stack:** Blood 0.0.24 and its standard library. The throwaway test also uses Blood’s `http` package.
 
-**Spec:** [Tinctura design](../design.md), and the [rules for Blood projects](../rules.md).
+**Spec:** [Tinctura design](../design.md), and the [rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md).
 
 This is the first of five plans. Each later plan is written when the one before it is finished, because its details depend on the result.
 
