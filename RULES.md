@@ -10,4 +10,4 @@ Each one needs the rule number, the reason and when it will be looked at again.
 
 | Rule | Exception | Reason | Looked at again |
 |---|---|---|---|
-| G1 | Development for [build plan 1](docs/plans/1-proof-and-image-store.md) happens directly on the owner's Mac | Local development by the owner | When build plan 1 is done |
+| G1 | Development for build plans [1](docs/plans/1-proof-and-image-store.md) and [2](docs/plans/2-pull-and-cache.md) happens directly on the owner's Mac | Local development by the owner | When build plan 2 is done. Extended after plan 1 on 2026-12-27 |
