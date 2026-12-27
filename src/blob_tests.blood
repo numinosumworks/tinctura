@@ -1,0 +1,135 @@
+namespace tinctura
+
+/// Saves `data` in pieces of 3 bytes and returns its checksum.
+fn save_bytes(root: str, id: str, data: str) -> Digest needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch } {
+    let want = Digest.of(data)
+    let _ = save_as(root, id, data, want)?
+    want
+}
+
+/// Saves `data` in pieces of 3 bytes under the checksum `want` and returns its size.
+fn save_as(root: str, id: str, data: str, want: Digest) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch } {
+    let s = begin_save(root, id)?
+    let bytes = std.bytes.of_str(data)
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + 3, bytes.len())
+        try { s.append(bytes[at..end])? } catch {
+            std.sys.IoError { kind, path } => {
+                Save.abort(move s) ?? ()
+                fail std.sys.IoError { kind, path }
+            }
+        }
+        at = end
+    }
+    Save.commit(move s, want)?
+}
+
+/// How many files, not folders, are in `dir` and below it.
+fn count_files(dir: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(dir)? { return 0 }
+    let count: u64 = 0
+    for entry in std.sys.Fs.list(dir)? {
+        if entry.kind == .Dir { count += count_files("$dir/${entry.name}")? } else { count += 1 }
+    }
+    count
+}
+
+test "saved data reads back" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        assert has_blob("/data", d)?
+        assert blob_path("/data", d) == "/data/blobs/sha256/2c/2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        assert std.sys.Fs.read_text(blob_path("/data", d))? == "hello"
+        let fd = open_blob("/data", d)?
+        defer std.sys.Fs.close_quiet(move fd)
+        assert std.sys.Fs.size(fd)? == 5
+    }
+}
+
+test "empty data can be saved" {
+    provide { std.sys.MemFs } {
+        let d = Digest.of([])
+        assert save_as("/data", "u1", "", d)? == 0
+        assert has_blob("/data", d)?
+    }
+}
+
+test "saving twice is safe" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        assert save_as("/data", "u2", "hello", d)? == 5
+        assert std.sys.Fs.read_text(blob_path("/data", d))? == "hello"
+        assert count_files("/data/uploads")? == 0
+        assert count_files("/data/blobs")? == 1
+    }
+}
+
+test "wrong checksum saves nothing" {
+    provide { std.sys.MemFs } {
+        let got = Digest.of("hello")
+        let want = Digest.of("other")
+        let refused = try { save_as("/data", "u1", "hello", want)? == 0 } catch {
+            DigestMismatch { want: w, got: g } => w == want && g == got,
+            std.sys.IoError { .. } => false,
+        }
+        assert refused
+        assert !has_blob("/data", want)?
+        assert !has_blob("/data", got)?
+        assert count_files("/data/uploads")? == 0
+    }
+}
+
+test "abort leaves nothing" {
+    provide { std.sys.MemFs } {
+        let s = begin_save("/data", "u1")?
+        s.append("hello") ?? ()
+        let during = count_files("/data/uploads") ?? 0
+        Save.abort(move s)?
+        assert during == 1
+        assert count_files("/data/blobs")? == 0
+        assert count_files("/data/uploads")? == 0
+    }
+}
+
+test "missing data is reported" {
+    provide { std.sys.MemFs } {
+        let d = Digest.of("hello")
+        let missing = try {
+            let fd = open_blob("/data", d)?
+            std.sys.Fs.close_quiet(move fd)
+            false
+        } catch {
+            NotStored { digest } => digest == d,
+            std.sys.IoError { .. } => false,
+        }
+        assert missing
+        assert !has_blob("/data", d)?
+    }
+}
+
+test "an upload id in use is refused" {
+    provide { std.sys.MemFs } {
+        let first = begin_save("/data", "u1")?
+        let refused = try {
+            let second = begin_save("/data", "u1")?
+            Save.abort(move second) ?? ()
+            false
+        } catch { std.sys.IoError { kind, .. } => kind == .Exists }
+        Save.abort(move first)?
+        assert refused
+    }
+}
+
+test "saving works on a real disk" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        let root = dir.path().clone()
+        let saved = try {
+            let d = save_bytes(root, "u1", "hello")?
+            std.sys.Fs.read_text(blob_path(root, d))? == "hello" && count_files("$root/uploads")? == 0
+        } catch { DigestMismatch { .. } | std.sys.IoError { .. } | std.Malformed { .. } => false }
+        std.r#test.TempDir.close(move dir)?
+        assert saved
+    }
+}

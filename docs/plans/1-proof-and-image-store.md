@@ -238,7 +238,7 @@ pub fn open_blob(root: str, d: Digest) -> std.os.Fd needs { std.sys.Fs } fails {
 
 `commit` returns the size in bytes. The caller creates `id` from random data. It is never taken from a request.
 
-- [ ] **Step 1: Write the failing tests,** each inside `provide { std.sys.MemFs }`. `save_bytes(root, id, data)` is a test helper that begins, appends in pieces of 3 bytes and commits.
+- [x] **Step 1: Write the failing tests,** each inside `provide { std.sys.MemFs }`. `save_bytes(root, id, data)` is a test helper that begins, appends in pieces of 3 bytes and commits.
 
 | Test name | Must be true |
 |---|---|
@@ -249,15 +249,15 @@ pub fn open_blob(root: str, d: Digest) -> std.os.Fd needs { std.sys.Fs } fails {
 | `abort leaves nothing` | `blobs` and `uploads` hold no files |
 | `missing data is reported` | `open_blob` fails with `NotStored` |
 
-- [ ] **Step 2: Run** `blood test src/blob.blood`. Expected: fails, functions missing.
-- [ ] **Step 3: Write the functions.** The order in `commit` matters and must be exactly:
+- [x] **Step 2: Run** `blood test src/blob.blood`. Expected: fails, functions missing.
+- [x] **Step 3: Write the functions.** The order in `commit` matters and must be exactly:
    1. Finish the checksum. If it differs from `want`, remove the upload and fail.
    2. Flush the upload with `std.sys.Fs.sync(fd, .Stable)` and close it.
    3. Create the target folder and flush its parent folder.
    4. Move the upload to `blob_path` with `std.sys.Fs.rename`.
    5. Open the target folder with `.Read` and flush it with `.Stable`.
-- [ ] **Step 4: Run the tests again.** Expected: all pass.
-- [ ] **Step 5: Commit** with `git commit -m "Save image data by checksum"`.
+- [x] **Step 4: Run the tests again.** Expected: all pass.
+- [x] **Step 5: Commit** with `git commit -m "Save image data by checksum"`.
 
 ## Task 5: Survive crashes and full disks
 

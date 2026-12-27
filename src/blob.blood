@@ -1,0 +1,101 @@
+namespace tinctura
+
+/// A save in progress. End it with `Save.commit` or `Save.abort`.
+pub linear struct Save {
+    priv root: str,
+    priv upload: str,
+    priv fd: std.os.Fd,
+    priv hash: std.crypto.Sha256,
+    priv size: u64,
+}
+
+/// No data with this checksum is in the store.
+@derive(std.Eq)
+pub struct NotStored { digest: Digest }
+
+/// The saved data has the checksum `got`, but the caller expected `want`.
+@derive(std.Eq)
+pub struct DigestMismatch { want: Digest, got: Digest }
+
+/// Where finished data with the checksum `d` is stored.
+pub fn blob_path(root: str, d: Digest) -> str {
+    "${blob_folder(root, d)}/${d.hex}"
+}
+
+/// Starts a save in `<root>/uploads/<id>`. The caller makes `id` from random data and never takes
+/// it from a request. Fails if `id` is in use.
+pub fn begin_save(root: str, id: str) -> Save needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/uploads")?
+    std.sys.Fs.make_dir_all("$root/blobs/sha256")?
+    // Without these, power loss could remove the folders that hold finished data.
+    flush_folder("$root/blobs")?
+    flush_folder(root)?
+    flush_folder("$root/..")?
+    let upload = "$root/uploads/$id"
+    let fd = std.sys.Fs.open(upload, .CreateNew)?
+    Save { root: root.clone(), upload, fd, hash: std.crypto.Sha256.new(), size: 0 }
+}
+
+/// Adds `piece` to the end. After a failure, call `Save.abort`.
+pub fn Save.append(mut s: Save, piece: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(s.fd, piece)?
+    s.hash.update(piece)
+    s.size += piece.len()
+}
+
+/// Makes the data visible under `want` and returns its size in bytes. When this returns, the data
+/// survives power loss. When it fails, the unfinished file is removed.
+pub fn Save.commit(move s: Save, want: Digest) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch } {
+    let Save { root, upload, fd, hash, size } = move s
+    errdefer remove_quiet(upload)
+    let got = Digest.from_raw(hash.finish())
+    if got != want {
+        std.sys.Fs.close_quiet(move fd)
+        fail DigestMismatch { want: want.clone(), got }
+    }
+    flush_and_close(move fd)?
+    let folder = blob_folder(root, want)
+    std.sys.Fs.make_dir_all(folder)?
+    flush_folder("$root/blobs/sha256")?
+    std.sys.Fs.rename(upload, blob_path(root, want))?
+    flush_folder(folder)?
+    size
+}
+
+/// Ends the save and removes the unfinished file.
+pub fn Save.abort(move s: Save) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let Save { upload, fd, .. } = move s
+    std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.remove(upload)?
+}
+
+/// Whether finished data with the checksum `d` is in the store.
+pub fn has_blob(root: str, d: Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists(blob_path(root, d))?
+}
+
+/// Opens finished data for reading.
+pub fn open_blob(root: str, d: Digest) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError, NotStored } {
+    if !has_blob(root, d)? { fail NotStored { digest: d.clone() } }
+    std.sys.Fs.open(blob_path(root, d), .Read)?
+}
+
+/// Data is spread over 256 folders, named after the first two characters of the checksum.
+fn blob_folder(root: str, d: Digest) -> str {
+    "$root/blobs/sha256/${d.hex[0..2]}"
+}
+
+fn flush_and_close(move fd: std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    defer std.sys.Fs.close(move fd)?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// Makes the names in the folder `path` survive power loss.
+fn flush_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    flush_and_close(std.sys.Fs.open(path, .Read)?)?
+}
+
+/// Cleans up after another error, which is the one worth reporting.
+fn remove_quiet(path: str) needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) ?? ()
+}
