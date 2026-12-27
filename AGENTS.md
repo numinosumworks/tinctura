@@ -1,16 +1,16 @@
 # Instructions for agents
 
-Tinctura is a container registry for homelabs, written in Blood. There is no code yet. Start with [build plan 1](docs/plans/1-proof-and-image-store.md) and do its tasks in order.
+Tinctura is a container registry for homelabs, written in Blood. Start with [build plan 1](docs/plans/1-proof-and-image-store.md) and do its tasks in order.
 
 ## Before you change anything
 
 - Read the task you were given in the plan, and the parts of [the design](docs/design.md) it touches.
 - Rule numbers such as G2 refer to the [shared rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). Exceptions are in [RULES.md](RULES.md).
-- Use Blood 0.0.24 and the Blood skill from that same release (BL1). Do not write Blood from memory: the language is new and changes often.
+- Use Blood 0.0.25 and the Blood skill from that same release (BL1). Do not write Blood from memory: the language is new and changes often.
 
 ## Checking your work
 
-- `tools/check.sh` runs every check and exits 0 only when all of them pass. Task 1 of the plan creates it.
+- `tools/check.sh` runs every check and exits 0 only when all of them pass.
 - While working, run `blood test <file>` on the files you changed.
 - Report a result only after you ran the command and read its output.
 

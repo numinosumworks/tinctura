@@ -1,0 +1,5 @@
+namespace tinctura
+
+test "version is valid json" {
+    assert version_json() == "{\"ok\":true,\"name\":\"tinctura\",\"version\":\"0.1.0\"}"
+}
