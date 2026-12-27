@@ -14,6 +14,11 @@ Tinctura is a container registry for homelabs, written in Blood. Start with [bui
 - While working, run `blood test <file>` on the files you changed.
 - Report a result only after you ran the command and read its output.
 
+## Decisions
+
+- Read [docs/adr/](docs/adr/README.md) before you change something it covers.
+- Propose a new ADR in your pull request when a choice is hard to undo or affects other parts. Only the owner accepts one.
+
 ## Limits
 
 - Work on a branch and open a pull request. Never commit to `main` (G2).

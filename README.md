@@ -38,6 +38,7 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 |---|---|
 | [Design](docs/design.md) | The goal, the choices made and what was left out |
 | [Build plan 1](docs/plans/1-proof-and-image-store.md) | The first of five plans: the test and the image store |
+| [Decisions](docs/adr/README.md) | Important choices and why they were made |
 | [Rules](RULES.md) | The rules this project follows, and its exceptions |
 | [AGENTS.md](AGENTS.md) | Instructions for agents working on the code |
 

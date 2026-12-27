@@ -1,0 +1,10 @@
+# Architecture decision records
+
+The important choices in this project, and why they were made. How and when to write one, with a template, is in the [shared ADR instructions](https://github.com/numinosumworks/.github/blob/main/adr/README.md). Decisions that apply to every project are there too.
+
+| Number | Decision | Status |
+|---|---|---|
+| [0001](0001-store-images-as-files-with-a-small-index.md) | Store images as files with a small index | Accepted |
+| [0002](0002-run-outside-the-cluster.md) | Run outside the cluster it serves | Accepted |
+| [0003](0003-keep-management-off-the-network.md) | Keep management off the network | Accepted |
+| [0004](0004-handle-uploads-below-the-web-server.md) | Handle uploads below Blood's web server | Accepted |
