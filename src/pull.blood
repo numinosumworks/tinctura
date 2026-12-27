@@ -1,0 +1,89 @@
+namespace tinctura
+
+/// What a request asks for. The name and the tag follow the registry's rules, so they are safe to
+/// use as paths.
+pub enum Target {
+    Tag { name: str, tag: str },
+    Manifest { name: str, digest: Digest },
+    Layer { name: str, digest: Digest },
+}
+
+/// Reads `/v2/<name>/manifests/<tag or checksum>` or `/v2/<name>/blobs/<checksum>`.
+pub fn read_target(path: str) -> Target fails { InvalidName } {
+    let parts = path.split("/")
+    let n = parts.len()
+    // An empty part, "v2", the name, the kind and the reference.
+    if n < 5 || parts[0] != "" || parts[1] != "v2" { fail InvalidName { text: path.clone() } }
+    let name = std.text.join(parts.slice(2, n - 2), "/")
+    check_image_name(name)?
+    let reference = parts[n - 1].clone()
+    let is_layer = parts[n - 2] == "blobs"
+    if !is_layer && parts[n - 2] != "manifests" { fail InvalidName { text: path.clone() } }
+    if !is_layer && !reference.contains(":") {
+        check_tag(reference)?
+        return .Tag { name, tag: reference }
+    }
+    let digest = try { Digest.parse(reference)? } catch { InvalidDigest { text } => fail InvalidName { text } }
+    if is_layer { .Layer { name, digest } } else { .Manifest { name, digest } }
+}
+
+/// Answers a request from the store in `root` alone.
+pub fn answer_stored(root: str, req: Request) -> Reply needs { std.sys.Fs } {
+    let target = try { read_target(req.path)? } catch { InvalidName { .. } => return bad_request() }
+    try {
+        match target {
+            .Tag { name, tag } => {
+                let digest = try { read_tag(root, name, tag)? } catch {
+                    TagNotFound { .. } => return not_found("MANIFEST_UNKNOWN", "$name:$tag"),
+                    InvalidDigest { .. } => return damaged("$name:$tag"),
+                    InvalidName { .. } => return bad_request(),
+                    std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+                }
+                manifest_reply(root, "$name:$tag", digest)?
+            }
+            .Manifest { name, digest } => manifest_reply(root, "$name@${digest.to_text()}", digest)?,
+            .Layer { name, digest } => layer_reply(root, "$name@${digest.to_text()}", digest, req.range)?,
+        }
+    } catch { std.sys.IoError { .. } => store_failed() }
+}
+
+/// Manifests are small and decide what is downloaded next, so their checksum is checked each time.
+fn manifest_reply(root: str, what: str, d: Digest) -> Reply needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = blob_path(root, d)
+    if !has_blob(root, d)? || std.sys.Fs.stat(path)?.len > MAX_MANIFEST { return not_found("MANIFEST_UNKNOWN", what) }
+    let data = std.sys.Fs.read(path)?
+    if Digest.of(data) != d { return damaged(what) }
+    let kind = try { media_type(data)? } catch { BadManifest { .. } => return not_found("MANIFEST_UNKNOWN", what) }
+    Reply { status: 200, headers: "Content-Type: $kind\r\nDocker-Content-Digest: ${d.to_text()}\r\n", body: .Bytes { data } }
+}
+
+/// Docker and k3s check layers themselves, so a layer is sent without reading it first.
+fn layer_reply(root: str, what: str, d: Digest, range: Option<str>) -> Reply needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !has_blob(root, d)? { return not_found("BLOB_UNKNOWN", what) }
+    let path = blob_path(root, d)
+    let size = std.sys.Fs.stat(path)?.len
+    let headers = "Content-Type: application/octet-stream\r\nDocker-Content-Digest: ${d.to_text()}\r\nAccept-Ranges: bytes\r\n"
+    let .Some((from, end)) = read_range(range ?? "", size) else {
+        return Reply { status: 200, headers, body: .File { path, from: 0, len: size } }
+    }
+    if from >= size {
+        let reply = error_reply(416, "UNKNOWN", "INVALID_RANGE", "$what has only $size bytes", Step { action: "ask without a range", needs: "read" })
+        reply.headers.push("Content-Range: bytes */$size\r\n")
+        return reply
+    }
+    headers.push("Content-Range: bytes $from-${end - 1}/$size\r\n")
+    Reply { status: 206, headers, body: .File { path, from, len: end - from } }
+}
+
+/// The first byte, and the byte after the last, that `bytes=5-` or `bytes=2-4` asks for. Other
+/// forms are allowed to be ignored, and give `.None`.
+fn read_range(text: str, size: u64) -> Option<(u64, u64)> {
+    if !text.starts_with("bytes=") { return .None }
+    let ends = text[6..text.len()].clone().split("-")
+    if ends.len() != 2 { return .None }
+    let from = try { std.num.parse_u64(ends[0])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if ends[1] == "" { return .Some((from, size)) }
+    let last = try { std.num.parse_u64(ends[1])? } catch { std.Malformed { .. } | std.Overflow { .. } => return .None }
+    if last < from { return .None }
+    .Some((from, if last < size { last + 1 } else { size }))
+}

@@ -105,10 +105,6 @@ fn answer(rx: [u8], head: http.RequestHead) -> Reply needs { Site } {
     Site.answer(req)
 }
 
-fn bad_request() -> Reply {
-    error_reply(400, "NAME_INVALID", "INVALID_NAME", "This is not a valid registry request", Step { action: "check the name", needs: "read" })
-}
-
 /// Takes the parts that matter out of a request.
 fn read_request(rx: [u8], head: http.RequestHead) -> Request fails { std.Malformed, InvalidName } {
     let target = std.text.from_utf8_slice(rx[head.target.off..head.target.off + head.target.len])?
@@ -144,7 +140,9 @@ fn send_reply(mut conn: Conn, reply: Reply, head_only: bool) needs { std.sys.Fs,
                 send_all(mut conn, tx)?
             }
             .File { path, from, len } => {
-                let file = std.sys.Fs.open(path, .Read)?
+                let file = try { std.sys.Fs.open(path, .Read)? } catch {
+                    std.sys.IoError { .. } => return send_reply(mut conn, store_failed(), false)?,
+                }
                 defer std.sys.Fs.close_quiet(move file)
                 send_all(mut conn, tx)?
                 let at = from

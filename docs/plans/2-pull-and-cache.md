@@ -90,6 +90,7 @@ The registry side returns the standard form, with our own code in `detail` (A3):
 | `UPSTREAM_UNREACHABLE` | 502 | `UNKNOWN` | Try again when there is a connection |
 | `CHECKSUM_MISMATCH` | 502 | `UNKNOWN` | Run `doctor --repair` |
 | `STORE_FAILED` | 500 | `UNKNOWN` | Run `doctor`, and check the free disk space |
+| `INVALID_RANGE` | 416 | `UNKNOWN` | Ask without a range |
 | `NOT_SUPPORTED` | 405 | `UNSUPPORTED` | Pull only, for now |
 | `TOO_MANY_CONNECTIONS` | 503 | `UNKNOWN` | Try again |
 
@@ -185,23 +186,23 @@ The riskiest part of this plan: the proof handled one connection at a time. Ther
 
 ## Task 3: Serve stored images
 
-**Creates:** `src/pull.blood`, `src/pull_tests.blood`
+**Creates:** `src/pull.blood`, `src/pull_tests.blood`, and `media_type` in `src/image.blood`
 
 **Uses:** `read_tag`, `open_blob`, `has_blob`, `Request`, `error_reply`
 
-- [ ] **Step 1: Write the failing tests,** with a store that holds one image.
+- [x] **Step 1: Write the failing tests,** with a store that holds one image.
 
 | Test name | Must be true |
 |---|---|
 | `manifest by tag and by checksum` | Both return the same bytes, with `Docker-Content-Digest`, `Content-Type` and `Content-Length` |
 | `head has no body` | `HEAD` returns the same headers as `GET` for manifests and layers |
 | `part of a layer` | `Range: bytes=5-` and `bytes=2-4` return 206 with the right bytes and `Content-Range`. A start past the end returns 416. Anything else is ignored and returns 200 |
-| `missing data is reported` | An unknown tag gives `MANIFEST_UNKNOWN` and an unknown checksum `BLOB_UNKNOWN`, both 404 |
-| `bad names touch no files` | `/v2/../../etc/passwd/manifests/x` and its encoded forms return 400, and no file is opened |
+| `missing data is reported in a pull` | An unknown tag gives `MANIFEST_UNKNOWN` and an unknown checksum `BLOB_UNKNOWN`, both 404 |
+| `bad names touch no files in a pull` | `/v2/../../etc/passwd/manifests/x` and its encoded forms return 400, and no file is opened |
 | `damaged manifest is not served` | A changed byte in a stored manifest gives `CHECKSUM_MISMATCH` |
 
-- [ ] **Step 2: Write the code.** Layers are read in pieces of at most 256 KiB, or sent with `std.sys.Net.sendfile`. Layers are not checked again while serving, because Docker and k3s check them. Manifests are.
-- [ ] **Step 3: Run the tests and commit** as `feat: serve stored images`.
+- [x] **Step 2: Write the code.** Layers are read in pieces of at most 256 KiB, or sent with `std.sys.Net.sendfile`. Layers are not checked again while serving, because Docker and k3s check them. Manifests are.
+- [x] **Step 3: Run the tests and commit** as `feat: serve stored images`.
 
 ## Task 4: Names and manifests
 

@@ -176,3 +176,11 @@ test "files are sent whole" {
         }
     }
 }
+
+test "a file that cannot be read is reported" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Site.OneFile("/does/not/exist", 5) } {
+        let answer = with_server(Limits {}, { port => try { ask(port, request("GET", "/v2/file"))? } })?
+        assert answer.starts_with("HTTP/1.1 500 ")
+        assert answer.contains("\"code\":\"STORE_FAILED\"")
+    }
+}
