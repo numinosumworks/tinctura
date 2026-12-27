@@ -1,0 +1,26 @@
+namespace tinctura
+
+/// Whether `Digest.parse` accepts `text`.
+fn accepts_digest(text: str) -> bool {
+    (try Digest.parse(text)).is_ok()
+}
+
+test "digest of empty data is the known value" {
+    assert Digest.of([]).to_text() == "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}
+
+test "digest parse refuses wrong forms" {
+    let good = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    assert accepts_digest("sha256:$good")
+    for bad in ["", good, "sha512:$good", "sha256:abc", "sha256:${good}0", "sha256:E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"] {
+        assert !accepts_digest(bad)
+    }
+}
+
+test "digest forms agree" {
+    let d = Digest.of("hello")
+    assert d.hex() == "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+    assert d.to_text() == "sha256:${d.hex()}"
+    assert Digest.parse(d.to_text())? == d
+    assert Digest.from_raw(std.crypto.sha256("hello")) == d
+}

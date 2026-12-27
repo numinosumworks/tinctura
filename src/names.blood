@@ -1,0 +1,48 @@
+namespace tinctura
+
+/// `text` is not allowed as an image name or tag.
+@derive(std.Eq)
+pub struct InvalidName { text: str }
+
+/// Refuses an image name that does not follow the registry standard. An accepted name is safe to
+/// use as a path below the data folder.
+pub fn check_image_name(name: str) fails { InvalidName } {
+    if name.len() > 255 { fail InvalidName { text: name.clone() } }
+    for part in name.split("/") {
+        if !is_name_part(part) { fail InvalidName { text: name.clone() } }
+    }
+}
+
+/// Refuses a tag that does not match `[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}`.
+pub fn check_tag(tag: str) fails { InvalidName } {
+    let ok = tag.len() >= 1 && tag.len() <= 128 && !tag.starts_with(".") && !tag.starts_with("-")
+    for b in std.bytes.of_str(tag) {
+        if !(is_lower_or_digit(b) || (b >= 'A' && b <= 'Z') || b == '_' || b == '.' || b == '-') { ok = false }
+    }
+    if !ok { fail InvalidName { text: tag.clone() } }
+}
+
+/// Whether `part` matches `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`.
+fn is_name_part(part: str) -> bool {
+    // The separator just before the current byte: which one, and how many in a row.
+    let separator: u8 = 0
+    let count: u64 = 0
+    let started = false
+    for b in std.bytes.of_str(part) {
+        if is_lower_or_digit(b) {
+            started = true
+            count = 0
+        } else if started && (b == '.' || b == '_' || b == '-') && (count == 0 || b == separator) {
+            separator = b
+            count += 1
+            if (b == '.' && count > 1) || (b == '_' && count > 2) { return false }
+        } else {
+            return false
+        }
+    }
+    started && count == 0
+}
+
+fn is_lower_or_digit(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9')
+}

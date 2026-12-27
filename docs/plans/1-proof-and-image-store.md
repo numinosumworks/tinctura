@@ -181,7 +181,7 @@ pub fn check_image_name(name: str) fails { InvalidName }
 pub fn check_tag(tag: str) fails { InvalidName }
 ```
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 ```
 test "digest of empty data is the known value" {
@@ -209,10 +209,10 @@ test "tags follow the registry standard" {
 
 `accepts_digest`, `accepts_name` and `accepts_tag` are small test helpers that return `false` when the function fails. Add a test that a tag of 128 characters is accepted and one of 129 refused, and the same for a name of 255 and 256.
 
-- [ ] **Step 2: Run** `blood test src/digest.blood src/names.blood`. Expected: fails, functions missing.
-- [ ] **Step 3: Write the functions.** Name parts match `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`, joined by `/`. Tags match `[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}`.
-- [ ] **Step 4: Run the tests again.** Expected: all pass.
-- [ ] **Step 5: Commit** with `git commit -m "Add checksums and name rules"`.
+- [x] **Step 2: Run** `blood test src/digest.blood src/names.blood`. Expected: fails, functions missing.
+- [x] **Step 3: Write the functions.** Name parts match `[a-z0-9]+((\.|_|__|-+)[a-z0-9]+)*`, joined by `/`. Tags match `[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}`.
+- [x] **Step 4: Run the tests again.** Expected: all pass.
+- [x] **Step 5: Commit** with `git commit -m "Add checksums and name rules"`.
 
 ## Task 4: Save and read image data
 
@@ -364,8 +364,9 @@ pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { st
 
 The other faults use the codes `BLOB_MISSING`, `TAG_DAMAGED` and `UPLOAD_LEFTOVER`.
 
-- [ ] **Step 6: Run** `tools/check.sh`. Expected: everything passes.
-- [ ] **Step 7: Commit** with `git commit -m "Add doctor for the image store"`.
+- [ ] **Step 6: Delete `blood-lint.json`.** It switches off the rule `unwired_export` while Tasks 3 to 6 add functions that nothing uses yet.
+- [ ] **Step 7: Run** `tools/check.sh`. Expected: everything passes.
+- [ ] **Step 8: Commit** with `git commit -m "Add doctor for the image store"`.
 
 ## When this plan is done
 

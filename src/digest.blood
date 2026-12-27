@@ -1,0 +1,37 @@
+namespace tinctura
+
+/// The `sha256` checksum of some image data, which is also its name in the store.
+@derive(std.Eq)
+pub struct Digest { priv hex: str }
+
+/// `text` is not `sha256:` plus 64 lowercase hex characters.
+@derive(std.Eq)
+pub struct InvalidDigest { text: str }
+
+/// Reads a checksum written as `sha256:` plus 64 lowercase hex characters.
+pub fn Digest.parse(text: str) -> Digest fails { InvalidDigest } {
+    if text.len() != 71 || !text.starts_with("sha256:") || !std.enc.is_lower_hex(text[7..71]) {
+        fail InvalidDigest { text: text.clone() }
+    }
+    Digest { hex: text[7..71].clone() }
+}
+
+/// Calculates the checksum of `data`.
+pub fn Digest.of(data: [u8]) -> Digest {
+    Digest.from_raw(std.crypto.sha256(data))
+}
+
+/// Wraps a checksum that was already calculated.
+pub fn Digest.from_raw(raw: [u8; 32]) -> Digest {
+    Digest { hex: std.enc.hex_32(raw) }
+}
+
+/// The 64 hex characters, without `sha256:`.
+pub fn Digest.hex(d: Digest) -> str {
+    d.hex.clone()
+}
+
+/// The full form, `sha256:` plus the 64 hex characters.
+pub fn Digest.to_text(d: Digest) -> str {
+    "sha256:${d.hex}"
+}

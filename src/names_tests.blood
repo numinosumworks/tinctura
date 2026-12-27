@@ -1,0 +1,40 @@
+namespace tinctura
+
+/// Whether `check_image_name` accepts `name`.
+fn accepts_name(name: str) -> bool {
+    (try check_image_name(name)).is_ok()
+}
+
+/// Whether `check_tag` accepts `tag`.
+fn accepts_tag(tag: str) -> bool {
+    (try check_tag(tag)).is_ok()
+}
+
+test "image names follow the registry standard" {
+    for good in ["nginx", "library/nginx", "docker.io/library/nginx", "a/b-c/d__e"] { assert accepts_name(good) }
+    for bad in ["", "/nginx", "nginx/", "a//b", "Nginx", "../../etc/passwd", "a/../b", "_tags", "a/_tags"] { assert !accepts_name(bad) }
+}
+
+test "separators in image names follow the registry standard" {
+    for good in ["a.b", "a_b", "a__b", "a-b", "a---b", "a.b_c__d--e/0"] { assert accepts_name(good) }
+    for bad in ["a..b", "a___b", "a._b", "a-.b", "a-", "a.", "-a", ".a", "a b", "a:b", "a\n", "a\0", "é"] { assert !accepts_name(bad) }
+}
+
+test "image names have at most 255 characters" {
+    assert accepts_name(std.text.repeat("a", 255))
+    assert !accepts_name(std.text.repeat("a", 256))
+}
+
+test "tags follow the registry standard" {
+    for good in ["latest", "1.29", "_x", "V1-a.b"] { assert accepts_tag(good) }
+    for bad in ["", ".hidden", "-x", "a/b", ".."] { assert !accepts_tag(bad) }
+}
+
+test "tags refuse characters outside the standard" {
+    for bad in ["a b", "a:b", "a\n", "a\0", "é"] { assert !accepts_tag(bad) }
+}
+
+test "tags have at most 128 characters" {
+    assert accepts_tag(std.text.repeat("a", 128))
+    assert !accepts_tag(std.text.repeat("a", 129))
+}
