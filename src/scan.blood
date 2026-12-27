@@ -5,6 +5,8 @@ namespace tinctura
 pub enum Fault {
     /// The data does not match its checksum.
     DamagedBlob { digest: Digest },
+    /// The data cannot be read, for example because of a disk error. It may still be fine.
+    UnreadableBlob { digest: Digest },
     /// A tag points to data that is not in the store.
     MissingBlob { name: str, tag: str, digest: Digest },
     /// A tag file, or its name, cannot be read.
@@ -26,7 +28,11 @@ pub fn scan(root: str) -> Vec<Fault> needs { std.sys.Fs } fails { std.sys.IoErro
         if folder.kind != .Dir { continue }
         for file in std.sys.Fs.list("$blobs/${folder.name}")? {
             let digest = try { Digest.parse("sha256:${file.name}")? } catch { InvalidDigest { .. } => continue }
-            if is_damaged(root, digest)? { faults.push(.DamagedBlob { digest }) }
+            try {
+                if is_damaged(root, digest)? { faults.push(.DamagedBlob { digest: digest.clone() }) }
+            } catch {
+                std.sys.IoError { .. } => faults.push(.UnreadableBlob { digest: digest.clone() }),
+            }
         }
     }
     scan_tags(root, "", mut faults)?
@@ -35,37 +41,50 @@ pub fn scan(root: str) -> Vec<Fault> needs { std.sys.Fs } fails { std.sys.IoErro
 }
 
 /// Moves damaged data to `quarantine`, removes unfinished saves and returns how many faults it
-/// fixed. It checks each fault again first, and never removes a tag.
+/// fixed. It checks each fault again first, and never removes a tag. A fault that it cannot fix
+/// does not stop the others: it is not counted, and the next `scan` finds it again.
+/// Fails when the folder `root` does not exist.
 /// shortcut: a save in progress is removed too, so stop saving first; upgrade when plan 2 adds a server.
 pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.list(root)?
     let fixed: u64 = 0
     for fault in faults {
-        match fault {
-            .DamagedBlob { digest } => {
-                if is_damaged(root, digest)? {
-                    quarantine(root, digest)?
-                    fixed += 1
-                }
-            }
-            .LeftoverUpload { id } => {
-                // Only a plain file name may be removed, whoever made the list of faults.
-                if !id.contains("/") && std.sys.Fs.exists("$root/uploads/$id")? {
-                    std.sys.Fs.remove("$root/uploads/$id")?
-                    fixed += 1
-                }
-            }
-            .MissingBlob { .. } | .DamagedTag { .. } => {}
-        }
+        let is_fixed = try { repair_one(root, fault)? } catch { std.sys.IoError { .. } => false }
+        if is_fixed { fixed += 1 }
     }
     fixed
 }
 
-/// Moves the data out of the store and keeps it for inspection.
+fn repair_one(root: str, fault: Fault) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match fault {
+        .DamagedBlob { digest } => {
+            if !is_damaged(root, digest)? { return false }
+            quarantine(root, digest)?
+            true
+        }
+        .LeftoverUpload { id } => {
+            // Only a plain file name may be removed, whoever made the list of faults.
+            if id.is_empty() || id == "." || id == ".." || id.contains("/") { return false }
+            if !std.sys.Fs.exists("$root/uploads/$id")? { return false }
+            std.sys.Fs.remove("$root/uploads/$id")?
+            true
+        }
+        .UnreadableBlob { .. } | .MissingBlob { .. } | .DamagedTag { .. } => false,
+    }
+}
+
+/// Moves the data out of the store and keeps it for inspection, beside any earlier copy.
 fn quarantine(root: str, d: Digest) needs { std.sys.Fs } fails { std.sys.IoError } {
     let folder = "$root/quarantine"
     std.sys.Fs.make_dir_all(folder)?
     flush_folder(root)?
-    std.sys.Fs.rename(blob_path(root, d), "$folder/${d.hex}")?
+    let kept = "$folder/${d.hex}"
+    let copy: u64 = 1
+    while std.sys.Fs.exists(kept)? {
+        copy += 1
+        kept = "$folder/${d.hex}-$copy"
+    }
+    std.sys.Fs.rename(blob_path(root, d), kept)?
     flush_folder(folder)?
     flush_folder(blob_folder(root, d))?
 }
@@ -106,9 +125,13 @@ fn scan_tags(root: str, name: str, mut faults: Vec<Fault>) needs { std.sys.Fs } 
                 if !has_blob(root, digest)? { faults.push(.MissingBlob { name: name.clone(), tag, digest }) }
             } catch {
                 InvalidDigest { .. } | InvalidName { .. } => faults.push(.DamagedTag { name: name.clone(), tag: file.name.clone() }),
-                // Removed since the folder was listed.
-                TagNotFound { .. } => continue,
-                std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+                TagNotFound { .. } => {
+                    // A link to nothing is still there. Otherwise the tag was removed since the folder was listed.
+                    if std.sys.Fs.exists("${tag_folder(root, name)}/${file.name}") ?? true {
+                        faults.push(.DamagedTag { name: name.clone(), tag: file.name.clone() })
+                    }
+                }
+                std.sys.IoError { .. } => faults.push(.DamagedTag { name: name.clone(), tag: file.name.clone() }),
             }
         }
     }
