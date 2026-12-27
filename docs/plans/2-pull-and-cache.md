@@ -250,13 +250,13 @@ pub enum UpstreamError { NotFound, RateLimited, Unreachable { cause: str }, Refu
 pub shareable service Registry {
     fn digest_of(name: ImageName, tag: str) -> Digest fails { UpstreamError };
     fn manifest(name: ImageName, d: Digest) -> Vec<u8> fails { UpstreamError };
-    fn blob(name: ImageName, d: Digest, piece: |[u8]| -> bool) -> u64 fails { UpstreamError };
+    fn blob(name: ImageName, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 fails { UpstreamError };
 }
 ```
 
-`blob` calls `piece` for each part and stops when that returns `false`.
+`blob` calls `piece` for each part, with the size of the whole layer if upstream said it, and stops when that returns `false`.
 
-- [ ] **Step 1: Write the failing tests** against a small false registry on `127.0.0.1`. The setting that allows plain HTTP and private addresses exists only in tests.
+- [x] **Step 1: Write the failing tests** against a small false registry on `127.0.0.1`. The setting that allows plain HTTP and private addresses exists only in tests.
 
 | Test name | Must be true |
 |---|---|
@@ -264,15 +264,16 @@ pub shareable service Registry {
 | `token server is fixed` | The address in `www-authenticate` is ignored. Only `auth.docker.io` and `ghcr.io` are used |
 | `redirect loses the token` | The second server receives no `Authorization` header |
 | `bad redirects are refused` | To plain HTTP, to a private address, and more than 5 in a row |
-| `missing image` | 404, and 401 with a fresh token, both give `NotFound` |
+| `missing image` | 404, 401 with a fresh token, and 403 from the token server (GitHub) all give `NotFound` |
+| `endless redirects are refused` | After 5 redirects it stops |
 | `rate limit` | 429 gives `RateLimited` |
-| `no connection` | A refused connection, and no answer within 5 seconds, give `Unreachable` |
+| `no connection`, `a closed port is no connection` | A refused connection, and no answer within 5 seconds, give `Unreachable` |
 | `a stalled download ends` | No data for 30 seconds gives `Unreachable`, but a slow download of any length continues. The test shortens this time |
 | `large manifest is refused` | Reading stops at 4 MiB |
 | `tokens stay secret` | The token appears in no error and no log |
 
-- [ ] **Step 2: Write the code.** Send an `Accept` header with all four manifest kinds.
-- [ ] **Step 3: Run the tests and commit** as `feat: download from docker hub and github`.
+- [x] **Step 2: Write the code.** Send an `Accept` header with all four manifest kinds.
+- [x] **Step 3: Run the tests and commit** as `feat: download from docker hub and github`.
 
 ## Task 6: Download once, pass it on
 

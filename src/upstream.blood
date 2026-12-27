@@ -1,0 +1,215 @@
+namespace tinctura
+
+/// Why upstream did not give what was asked. `cause` is our own text, so no token or address can
+/// end up in a log.
+@derive(std.Eq)
+pub enum UpstreamError { NotFound, RateLimited, Unreachable { cause: str }, Refused { status: u16 } }
+
+/// Fetches from the registry that an image comes from.
+pub shareable service Registry {
+    /// The checksum that `tag` points to now.
+    fn digest_of(name: ImageName, tag: str) -> Digest fails { UpstreamError };
+    /// A manifest of at most 4 MiB. Its checksum is not checked yet.
+    fn manifest(name: ImageName, d: Digest) -> Vec<u8> fails { UpstreamError };
+    /// Passes a layer to `piece` part by part until that returns false, and returns the number of
+    /// bytes passed. Each part comes with the size of the whole layer, if upstream said it. The
+    /// checksum is not checked yet.
+    fn blob(name: ImageName, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 fails { UpstreamError };
+}
+
+/// Where the registries are. Only tests use other values than these.
+pub struct Upstreams {
+    hub: str = "https://registry-1.docker.io",
+    hub_token: str = "https://auth.docker.io/token?service=registry.docker.io",
+    github: str = "https://ghcr.io",
+    github_token: str = "https://ghcr.io/token?service=ghcr.io",
+    /// Allows plain HTTP and addresses on the home network.
+    local: bool = false,
+    /// The same, for the address that a registry sends us on to.
+    local_redirects: bool = false,
+    /// Time to connect, and time until an answer starts.
+    answer_ms: u64 = 5_000,
+    /// Longest time without any data.
+    idle_ms: u64 = 30_000,
+}
+
+/// The public token for one image. It is never logged or shown.
+struct Token { text: str, until: u64 }
+
+@derive(std.Json)
+struct TokenText { token: Option<str>, access_token: Option<str>, expires_in: Option<u64> }
+
+const MAX_TOKENS: u64 = 1000
+const MAX_TOKEN_REPLY: u64 = 65536
+const MAX_REDIRECTS: u64 = 5
+const ACCEPT: str = "application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json"
+
+/// What a single request to upstream needs besides its address.
+struct Ask { method: http.Method, token: str, max_bytes: Option<u64>, total_ms: u64 }
+
+pub layer Registry.Live(up: Upstreams): Registry needs { http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let tokens: std.sync.Shared<std.sync.Mutex<Map<str, Token>>> = new_tokens()
+    defer release_tokens(move tokens)
+
+    // Encrypted connections cannot be shared between tasks, so each request brings its own.
+    fn digest_of(name: ImageName, tag: str) -> Digest fails { UpstreamError } {
+        provide { http.tls.Live } { ask_digest(up, tokens, name, tag)? }
+    }
+    fn manifest(name: ImageName, d: Digest) -> Vec<u8> fails { UpstreamError } {
+        provide { http.tls.Live } { ask_manifest(up, tokens, name, d)? }
+    }
+    fn blob(name: ImageName, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 fails { UpstreamError } {
+        provide { http.tls.Live } { ask_blob(up, tokens, name, d, piece)? }
+    }
+}
+
+fn ask_digest(up: Upstreams, tokens: std.sync.Shared<std.sync.Mutex<Map<str, Token>>>, name: ImageName, tag: str) -> Digest needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpstreamError } {
+    let s = ask_upstream(up, tokens, name, "manifests/$tag", .Head, .None, 60_000)?
+    defer http.HttpStream.close(move s)
+    let text = s.header("docker-content-digest") ?? ""
+    try { Digest.parse(text)? } catch { InvalidDigest { .. } => fail .Unreachable { cause: "the answer has no checksum" } }
+}
+
+fn ask_manifest(up: Upstreams, tokens: std.sync.Shared<std.sync.Mutex<Map<str, Token>>>, name: ImageName, d: Digest) -> Vec<u8> needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpstreamError } {
+    let s = ask_upstream(up, tokens, name, "manifests/${d.to_text()}", .Get, .Some(MAX_MANIFEST), 60_000)?
+    defer http.HttpStream.close(move s)
+    read_all(mut s)?
+}
+
+fn ask_blob(up: Upstreams, tokens: std.sync.Shared<std.sync.Mutex<Map<str, Token>>>, name: ImageName, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpstreamError } {
+    // No limit on the total time: a large layer may take hours on a slow connection.
+    let s = ask_upstream(up, tokens, name, "blobs/${d.to_text()}", .Get, .None, 0)?
+    defer http.HttpStream.close(move s)
+    let whole = try { Option.Some(std.num.parse_u64(s.header("content-length") ?? "")?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+    let size: u64 = 0
+    loop {
+        let next = try { s.next_chunk()? } catch { e => fail unreachable(e) }
+        let .Some(data) = next else { return size }
+        size += data.len()
+        if !piece(data, whole) { return size }
+    }
+}
+
+fn new_tokens() -> std.sync.Shared<std.sync.Mutex<Map<str, Token>>> { std.sync.Shared.new_mutex<Map<str, Token>>(Map.new()) }
+
+fn release_tokens(move tokens: std.sync.Shared<std.sync.Mutex<Map<str, Token>>>) { std.sync.Shared.release_mutex<Map<str, Token>>(move tokens) }
+
+/// Asks for `what` of the image and returns the answer when its status is 200.
+fn ask_upstream(up: Upstreams, tokens: std.sync.Shared<std.sync.Mutex<Map<str, Token>>>, name: ImageName, what: str, method: http.Method, max_bytes: Option<u64>, total_ms: u64) -> http.HttpStream needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpstreamError } {
+    let base = match name.upstream { .DockerHub => up.hub.clone(), .GitHub => up.github.clone() }
+    let url = "$base/v2/${name.path}/$what"
+    if saved_token(tokens, name) is .Some(token) {
+        let s = open(up, url, Ask { method, token, max_bytes, total_ms })?
+        if s.status() != 401 { return checked(move s)? }
+        // The token no longer works, so the request is repeated with a new one.
+        http.HttpStream.close(move s)
+    }
+    let token = fetch_token(up, tokens, name)?
+    checked(open(up, url, Ask { method, token, max_bytes, total_ms })?)?
+}
+
+/// Turns every status except 200 into an error.
+fn checked(move s: http.HttpStream) -> http.HttpStream needs { http.Tls, std.sys.Net, std.sys.Poll } fails { UpstreamError } {
+    let status = s.status()
+    if status == 200 { return s }
+    http.HttpStream.close(move s)
+    match status {
+        // Docker Hub answers 401 for an image that does not exist.
+        404 | 401 => fail .NotFound,
+        429 => fail .RateLimited,
+        _ => fail .Refused { status },
+    }
+}
+
+fn saved_token(tokens: std.sync.Shared<std.sync.Mutex<Map<str, Token>>>, name: ImageName) -> Option<str> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let key = name.stored()
+    std.sync.Shared.with_mutex<Map<str, Token>, Option<str>>(tokens) { mut saved =>
+        match saved.get_view(key) {
+            .Some(t) => if now < t.until { .Some(t.text.clone()) } else { .None },
+            .None => .None,
+        }
+    }
+}
+
+/// Gets the token that upstream gives to everyone. The address is ours: the one that a registry
+/// names in its answer is ignored.
+fn fetch_token(up: Upstreams, tokens: std.sync.Shared<std.sync.Mutex<Map<str, Token>>>, name: ImageName) -> str needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpstreamError } {
+    let base = match name.upstream { .DockerHub => up.hub_token.clone(), .GitHub => up.github_token.clone() }
+    let asked = std.sys.Clock.now()
+    let s = open(up, "$base&scope=repository:${name.path}:pull", Ask { method: .Get, token: "", max_bytes: .Some(MAX_TOKEN_REPLY), total_ms: 60_000 })?
+    // GitHub answers 403 here for an image that does not exist.
+    if s.status() == 403 {
+        http.HttpStream.close(move s)
+        fail .NotFound
+    }
+    let good = checked(move s)?
+    defer http.HttpStream.close(move good)
+    let reply = try { std.json.decode_bytes<TokenText>(read_all(mut good)?)? } catch {
+        std.json.Bad { .. } => fail .Unreachable { cause: "the token cannot be read" },
+        e => fail e,
+    }
+    let text = reply.token ?? reply.access_token ?? ""
+    let seconds = std.num.min(reply.expires_in ?? 60, 3600)
+    // Renewed a little early, so that it does not expire on the way.
+    let until = asked + seconds * 900_000_000
+    let key = name.stored()
+    std.sync.Shared.with_mutex<Map<str, Token>, ()>(tokens) { mut saved =>
+        if saved.len() >= MAX_TOKENS { saved = Map.new() }
+        saved.insert(key.clone(), Token { text: text.clone(), until })
+    }
+    text
+}
+
+/// Sends a request and follows redirects. Only the first server ever receives the token.
+fn open(up: Upstreams, url: str, ask: Ask) -> http.HttpStream needs { http.Tls, http.HostLookup, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpstreamError } {
+    let timeout = http.ClientTimeout { connect_ms: up.answer_ms, headers_ms: up.answer_ms, total_ms: ask.total_ms, idle_ms: up.idle_ms }
+    let to = url.clone()
+    let token = ask.token.clone()
+    for hop in 0..=MAX_REDIRECTS {
+        let local = if hop == 0 { up.local } else { up.local_redirects }
+        let config = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: ask.max_bytes }
+        let req = try { new_request(ask.method, to, token)? } catch { _ => fail .Unreachable { cause: "the token cannot be used" } }
+        let s = try { http.HttpStream.open(req.with_timeout(timeout), config)? } catch { e => fail unreachable(e) }
+        if !s.is_redirect() { return s }
+        let location = s.header("location") ?? ""
+        http.HttpStream.close(move s)
+        to = next_address(to, location)?
+        token = ""
+    }
+    fail .Unreachable { cause: "too many redirects" }
+}
+
+fn new_request(method: http.Method, url: str, token: str) -> http.ClientRequest fails { http.InvalidHeader } {
+    let req = http.ClientRequest.new(method, url).with_header("Accept", ACCEPT)?
+    if token == "" { req } else { req.with_bearer(token)? }
+}
+
+fn next_address(from: str, location: str) -> str fails { UpstreamError } {
+    try {
+        let base = http.parse_url(from)?
+        http.url_text(http.resolve_location(base, location)?)
+    } catch { _ => fail .Unreachable { cause: "a redirect cannot be followed" } }
+}
+
+fn read_all(mut s: http.HttpStream) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpstreamError } {
+    try { s.read_all_bytes()? } catch { e => fail unreachable(e) }
+}
+
+fn unreachable(e: http.ClientError) -> UpstreamError {
+    let cause = match e {
+        .Response { kind, .. } => match kind {
+            .BodyTooLarge { .. } => "the answer is too large",
+            _ => "the answer cannot be read",
+        },
+        .Request { kind, .. } => match kind {
+            .Insecure | .PrivateAddress { .. } => "the address is not allowed",
+            .Timeout { .. } => "no answer in time",
+            .Dns { .. } => "the name was not found",
+            .Tls { .. } => "no safe connection",
+            .Connect { .. } => "no connection",
+            _ => "the connection broke",
+        },
+    }
+    .Unreachable { cause }
+}
