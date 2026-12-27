@@ -1,0 +1,139 @@
+namespace tinctura
+
+/// Refuses to read image data in one go or in pieces above 256 KiB.
+layer SmallReads: std.sim.Disk needs { std.sim.Disk } {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        let too_large = match op {
+            .Read { path } => path.contains("/blobs/"),
+            .ReadSome { .. } => true,
+            .ReadSomeMax { max_bytes, .. } => max_bytes > 262144,
+            .ReadAt { len, .. } => len > 262144,
+            _ => false,
+        }
+        if too_large { fail std.sys.IoError { kind: .Invalid, path: "read too large" } }
+        std.sim.Disk.run(op)?
+    }
+    fn crash(seed: u64) { std.sim.Disk.crash(seed) }
+    fn crash_from(mut t: std.Tape) { std.sim.Disk.crash_from(mut t) }
+    fn faults(f: std.sim.SimFsFaults) { std.sim.Disk.faults(f) }
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) { std.sim.Disk.faults_from(mut t, max_eio_op, max_space) }
+}
+
+/// A store with one healthy image and one of each fault, which are returned.
+fn plant_faults() -> Vec<Fault> needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch, InvalidName, NotStored } {
+    let good = save_bytes("/data", "u1", "good")?
+    let damaged = save_bytes("/data", "u2", "damaged")?
+    let missing = save_bytes("/data", "u3", "missing")?
+    set_tag("/data", "library/nginx", "good", good)?
+    set_tag("/data", "library/nginx", "gone", missing)?
+    set_tag("/data", "library/nginx", "torn", good)?
+    std.sys.write_text(blob_path("/data", damaged), "Damaged")?
+    std.sys.Fs.remove(blob_path("/data", missing))?
+    std.sys.write_text("/data/tags/library/nginx/_tags/torn", "sha256:")?
+    std.sys.write_text("/data/uploads/u4", "half")?
+    [
+        .DamagedBlob { digest: damaged },
+        .MissingBlob { name: "library/nginx", tag: "gone", digest: missing },
+        .DamagedTag { name: "library/nginx", tag: "torn" },
+        .LeftoverUpload { id: "u4" },
+    ]
+}
+
+test "healthy store has no faults" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        set_tag("/data", "nginx", "latest", d)?
+        assert scan("/data")?.is_empty()
+        assert repair("/data", [])? == 0
+    }
+}
+
+test "a missing data folder is an error" {
+    provide { std.sys.MemFs } {
+        let refused = try { scan("/typo")?.is_empty() && false } catch { std.sys.IoError { kind, .. } => kind == .NotFound }
+        assert refused
+    }
+}
+
+test "each fault is found" {
+    provide { std.sys.MemFs } {
+        let planted = plant_faults()?
+        let found = scan("/data")?
+        assert found.len() == 4
+        for fault in planted { assert found.contains(fault) }
+    }
+}
+
+test "a tag with a bad name is found" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        std.sys.Fs.make_dir_all("/data/tags/Nginx/_tags")?
+        std.sys.write_text("/data/tags/Nginx/_tags/latest", "${d.to_text()}\n")?
+        assert scan("/data")? == [.DamagedTag { name: "Nginx", tag: "latest" }]
+    }
+}
+
+test "large files are read in pieces" {
+    provide { std.sim.SimDisk, SmallReads, std.sys.SimFs } {
+        let bytes = Vec.filled<u8>(10485760, 'x')
+        let s = begin_save("/data", "u1")?
+        let appended = (try s.append(bytes)).is_ok()
+        let size = Save.commit(move s, Digest.of(bytes))?
+        assert appended && size == 10485760
+        assert scan("/data")?.is_empty()
+    }
+}
+
+test "repair keeps evidence" {
+    provide { std.sys.MemFs } {
+        let _ = plant_faults()?
+        let damaged = Digest.of("damaged")
+        set_tag("/data", "library/nginx", "bad", damaged)?
+        assert repair("/data", scan("/data")?)? == 2
+        assert std.sys.Fs.read_text("/data/quarantine/${damaged.hex()}")? == "Damaged"
+        assert !has_blob("/data", damaged)?
+        assert read_tag("/data", "library/nginx", "bad")? == damaged
+        assert std.sys.Fs.exists("/data/tags/library/nginx/_tags/torn")?
+        assert count_files("/data/uploads")? == 0
+        assert std.sys.Fs.read_text(blob_path("/data", Digest.of("good")))? == "good"
+    }
+}
+
+test "repair twice is safe" {
+    provide { std.sys.MemFs } {
+        let _ = plant_faults()?
+        let faults = scan("/data")?
+        assert repair("/data", faults)? == 2
+        assert repair("/data", scan("/data")?)? == 0
+        // An old list of faults changes nothing either.
+        assert repair("/data", faults)? == 0
+    }
+}
+
+test "repair leaves healthy data alone" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        std.sys.write_text("/data/keep", "mine")?
+        assert repair("/data", [.DamagedBlob { digest: d.clone() }, .LeftoverUpload { id: "../keep" }])? == 0
+        assert has_blob("/data", d)?
+        assert std.sys.Fs.read_text("/data/keep")? == "mine"
+    }
+}
+
+test "repaired data stays repaired after power loss" {
+    for seed in 0..64 {
+        provide { std.sim.SimDisk } {
+            let d = Digest.of("hello")
+            provide { std.sys.SimFs } {
+                let _ = save_bytes("/data", "u1", "hello")?
+                std.sys.write_text(blob_path("/data", d), "Hello")?
+                assert repair("/data", scan("/data")?)? == 1
+            }
+            std.sim.Disk.crash(seed)
+            provide { std.sys.SimFs } {
+                assert !has_blob("/data", d)?
+                assert std.sys.Fs.read_text("/data/quarantine/${d.hex()}")? == "Hello"
+            }
+        }
+    }
+}

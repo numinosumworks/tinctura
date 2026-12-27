@@ -343,7 +343,7 @@ pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { st
 
 `repair` returns how many faults it fixed. It moves damaged data to `quarantine` and removes unfinished saves. It never removes a tag, because only a new pull or the owner can decide what a tag should point to.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -353,10 +353,10 @@ pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { st
 | `repair keeps evidence` | Damaged data is in `quarantine`, no longer in `blobs`, and the tag still exists |
 | `repair twice is safe` | The second `scan` and `repair` fix 0 faults |
 
-- [ ] **Step 2: Run** `blood test src/scan.blood`. Expected: fails, functions missing.
-- [ ] **Step 3: Write `scan` and `repair`.** Read files with `std.sys.Fs.read_at` and calculate the checksum piece by piece.
-- [ ] **Step 4: Run the tests again.** Expected: all pass.
-- [ ] **Step 5: Add the command** `tinctura doctor --data DIR [--repair] [--json]`. Exit code 0 means healthy, 1 means faults were found and 2 means wrong use. Test this exact output for one damaged file, where `<digest>` is its checksum:
+- [x] **Step 2: Run** `blood test src/scan.blood`. Expected: fails, functions missing.
+- [x] **Step 3: Write `scan` and `repair`.** Read files with `std.sys.Fs.read_at` and calculate the checksum piece by piece.
+- [x] **Step 4: Run the tests again.** Expected: all pass.
+- [x] **Step 5: Add the command** `tinctura doctor --data DIR [--repair] [--json]`. Exit code 0 means healthy, 1 means faults were found and 2 means wrong use. Test this exact output for one damaged file, where `<digest>` is its checksum:
 
 ```json
 {"ok":false,"faults":[{"code":"CHECKSUM_MISMATCH","cause":"Stored data is damaged","digest":"<digest>","next":[{"action":"doctor --repair","needs":"operate"}]}]}
@@ -364,9 +364,9 @@ pub fn repair(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } fails { st
 
 The other faults use the codes `BLOB_MISSING`, `TAG_DAMAGED` and `UPLOAD_LEFTOVER`.
 
-- [ ] **Step 6: Delete `blood-lint.json`.** It switches off the rule `unwired_export` while Tasks 3 to 6 add functions that nothing uses yet.
-- [ ] **Step 7: Run** `tools/check.sh`. Expected: everything passes.
-- [ ] **Step 8: Commit** with `git commit -m "Add doctor for the image store"`.
+- [x] **Step 6: Keep `blood-lint.json` until plan 2.** It switches off the rule `unwired_export`, because nothing saves images or sets tags before then. Plan 2 deletes the file as soon as pulling uses these functions.
+- [x] **Step 7: Run** `tools/check.sh`. Expected: everything passes.
+- [x] **Step 8: Commit** with `git commit -m "Add doctor for the image store"`.
 
 ## When this plan is done
 

@@ -3,3 +3,52 @@ namespace tinctura
 test "version is valid json" {
     assert version_json() == "{\"ok\":true,\"name\":\"tinctura\",\"version\":\"0.1.0\"}"
 }
+
+test "doctor reports a healthy store" {
+    provide { std.sys.MemFs } {
+        let _ = save_bytes("/data", "u1", "hello")?
+        assert doctor(["--data", "/data", "--json"]) == (0, "{\"ok\":true,\"faults\":[]}")
+        assert doctor(["--data", "/data"]) == (0, "No faults found")
+    }
+}
+
+test "doctor reports a damaged file" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        std.sys.write_text(blob_path("/data", d), "Hello")?
+        assert doctor(["--data", "/data", "--json"]) == (1, "{\"ok\":false,\"faults\":[{\"code\":\"CHECKSUM_MISMATCH\",\"cause\":\"Stored data is damaged\",\"digest\":\"${d.to_text()}\",\"next\":[{\"action\":\"doctor --repair\",\"needs\":\"operate\"}]}]}")
+        assert has_blob("/data", d)?
+    }
+}
+
+test "doctor uses a fixed code for each fault" {
+    provide { std.sys.MemFs } {
+        let _ = plant_faults()?
+        for args in ["--data /data --json", "--data /data"] {
+            let (status, text) = doctor(args.split(" "))
+            assert status == 1
+            for code in ["CHECKSUM_MISMATCH", "BLOB_MISSING", "TAG_DAMAGED", "UPLOAD_LEFTOVER"] { assert text.contains(code) }
+        }
+    }
+}
+
+test "doctor repairs a damaged file" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        std.sys.write_text(blob_path("/data", d), "Hello")?
+        assert doctor(["--repair", "--json", "--data", "/data"]) == (0, "{\"ok\":true,\"repaired\":1,\"faults\":[]}")
+        assert doctor(["--repair", "--json", "--data", "/data"]) == (0, "{\"ok\":true,\"repaired\":0,\"faults\":[]}")
+    }
+}
+
+test "doctor refuses wrong use" {
+    provide { std.sys.MemFs } {
+        for args in ["--json", "--data", "--data /data --fix", "--data ", "--data /a --data /b"] {
+            let (status, text) = doctor(args.split(" "))
+            assert status == 2 && text.contains("\"code\":\"WRONG_USE\"")
+        }
+        let (status, text) = doctor(["--data", "/typo", "--json"])
+        assert status == 2 && text.contains("\"code\":\"DATA_UNREADABLE\"")
+        assert !std.sys.Fs.exists("/typo")?
+    }
+}
