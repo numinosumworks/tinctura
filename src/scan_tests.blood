@@ -277,3 +277,21 @@ test "repair counts data that was moved although a flush failed" {
         }
     }
 }
+
+test "files in place of folders are found" {
+    for path in ["blobs", "blobs/sha256", "blobs/sha256/2c", "tags", "tags/nginx", "tags/nginx/_tags", "uploads"] {
+        provide { std.sys.MemFs } {
+            std.sys.Fs.make_dir_all("/data/${std.path.parent(path) ?? ""}")?
+            std.sys.write_text("/data/$path", "")?
+            assert scan("/data")? == [.UnreadableFolder { path: path.clone() }]
+        }
+    }
+}
+
+test "repair never removes a folder" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/data/uploads/empty")?
+        assert repair("/data", scan("/data")?)? == 0
+        assert std.sys.Fs.exists("/data/uploads/empty")?
+    }
+}
