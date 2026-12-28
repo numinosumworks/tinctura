@@ -20,7 +20,7 @@ Decided on 2026-12-28, before building started.
 
 | Question | Answer | Why |
 |---|---|---|
-| How are releases signed (S9)? | With an SSH key of type Ed25519 that only the owner has. The owner signs the list of checksums on their own computer with `ssh-keygen -Y sign` | `ssh-keygen` is on almost every Linux server, and Tinctura can check the same signature itself when upgrading. GitHub's own attestations need the program `gh` on every server. An agent can never publish a release that installs (G3). See [decision 0010](../adr/0010-the-owner-signs-releases.md) |
+| How are releases signed (S9)? | With an SSH key of type Ed25519 that only the owner has, and a spare one kept offline. Either is enough. The owner signs the list of checksums on their own computer with `ssh-keygen -Y sign` | `ssh-keygen` is on almost every Linux server, and Tinctura can check the same signature itself when upgrading. GitHub's own attestations need the program `gh` on every server. An agent can never publish a release that installs (G3). See [decision 0010](../adr/0010-the-owner-signs-releases.md) |
 | Who starts an upgrade? | The owner, with `sudo tinctura upgrade`. The agent sees in `status` that there is a new version, and asks | The service cannot replace its own program, which is safer (R12). Approving an upgrade on the page would need a second service with full rights. It can come later |
 | Does Tinctura look for new versions by itself? | No, only when the owner turns it on. `tinctura upgrade --check` looks once | Looking tells GitHub that this server exists (L5). U4 wants new versions announced, so the owner had to decide this |
 | May `connect` change other machines? | No. It runs on each machine that pulls, with `sudo tinctura connect k3s --server ADDRESS` or `docker`. There it needs the program, but no service | Tinctura then holds no passwords for other machines |
@@ -34,7 +34,7 @@ Decided on 2026-12-28, before building started.
 
 - Everything under “Global constraints” in plans 1 to 4 still applies.
 - **No agent publishes a release** (G3). GitHub builds a draft. The owner signs and publishes it.
-- **Nothing runs before its signature is checked.** The public key is in the script and in the program. A download that does not match is deleted, and nothing else changes.
+- **Nothing runs before its signature is checked.** Both public keys are in the script and in the program. A download that does not match is deleted, and nothing else changes.
 - **Twice is safe** (A4): each command can run again after it was interrupted at any point, and then ends in the same state.
 - **Undo is complete** (U6): `uninstall` leaves every file of other programs as it was before, unless somebody changed that file afterwards. Then it says so and leaves it.
 - **The owner's images are never removed** without `--delete-data`, which also asks for the name of the folder.
@@ -116,14 +116,14 @@ fn check_release(sums: [u8], signature: str, archive: str, name: str) -> Checked
 
 | Test name | Must be true |
 |---|---|
-| `a signed release is accepted` | A signature made by the real `ssh-keygen` is accepted |
+| `a signed release is accepted` | A signature made by the real `ssh-keygen` is accepted, from the first key and from the spare |
 | `a changed release is refused` | One changed bit in the list, the archive or the signature, another key, and another purpose than `tinctura-release` are all refused |
 | `the version is said once` | The tag, `tinctura version` and `CHANGELOG.md` agree, or the build fails |
 | `a release over budget` | More than 20 MB stops the build |
 
 - [ ] **Step 2: Write the code.**
 - [ ] **Step 3: Commit** as `feat: build releases that can be checked`.
-- [ ] **Step 4: Stop.** The owner makes the key, keeps it off the server and off GitHub, and gives the public half.
+- [ ] **Step 4: Stop.** The owner makes both keys, each with a passphrase, keeps them off the server and off GitHub, stores the spare offline in another place, and gives the public halves.
 
 ## Task 2: Install
 
