@@ -111,6 +111,16 @@ test "a leftover file does not block a tag" {
     }
 }
 
+test "a tag without the folder for unfinished files" {
+    provide { std.sys.MemFs } {
+        let d = save_bytes("/data", "u1", "hello")?
+        // A copy of the data folder can lack it, because it is empty.
+        std.sys.Fs.remove_tree("/data/uploads")?
+        set_tag("/data", "nginx", "latest", d)?
+        assert read_tag("/data", "nginx", "latest")? == d
+    }
+}
+
 test "tags are listed in order" {
     provide { std.sys.MemFs } {
         let d = save_bytes("/data", "u1", "hello")?

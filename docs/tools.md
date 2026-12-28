@@ -8,7 +8,7 @@ An answer with `"ok":false` has `code`, `cause` and `next`. The codes are in [er
 
 ## How commands reach the server
 
-`tinctura serve` listens on a Unix socket: `tinctura.sock` in the data folder, or the path given with `--socket`. Only its user and group may open it. Commands look at `/run/tinctura/tinctura.sock`, or at the path given with `--socket`.
+`tinctura serve` listens on a Unix socket: `tinctura.sock` in the data folder, or the path given with `--socket`. Only its user and group may open it. A data folder that Tinctura makes itself is closed to everyone but its user, so for an agent with another user, give a path outside of it. Commands look at `/run/tinctura/tinctura.sock`, or at the path given with `--socket`.
 
 A program can also use the socket itself. It sends one line of JSON, such as `{"tool":"status"}`, and gets one line back. A request can have the fields `tool`, `args` and `confirm`, has at most 64 KiB and must arrive within 10 seconds.
 

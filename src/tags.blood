@@ -80,6 +80,7 @@ fn tag_upload(root: str, name: str, tag: str, attempt: u64) -> str {
 
 /// Opens a new unfinished file, skipping any that are in use or left over from a crash.
 fn open_tag_upload(root: str, name: str, tag: str) -> (str, std.os.Fd) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/uploads")?
     let attempt: u64 = 0
     loop {
         let upload = tag_upload(root, name, tag, attempt)
