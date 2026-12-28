@@ -1,0 +1,380 @@
+namespace tinctura
+
+/// What a false upstream has, how it behaves and what happened to it.
+struct Fake {
+    /// Layers by checksum.
+    layers: Map<str, str>,
+    /// Waits in the middle of each layer while this is true.
+    hold: bool,
+    /// "" is good, "damaged" changes the last byte, and "halved" stops in the middle.
+    mode: str,
+    calls: u64,
+    now: u64,
+    most: u64,
+    log: Vec<str>,
+}
+
+fn new_fake(layers: [str]) -> std.sync.Shared<std.sync.Mutex<Fake>> {
+    let known: Map<str, str> = Map.new()
+    for layer in layers { known.insert(Digest.of(layer).to_text(), layer.clone()) }
+    std.sync.Shared.new_mutex<Fake>(Fake { layers: known, hold: false, mode: "", calls: 0, now: 0, most: 0, log: [] })
+}
+
+fn free_fake(move fake: std.sync.Shared<std.sync.Mutex<Fake>>) { std.sync.Shared.release_mutex<Fake>(move fake) }
+
+fn tell(fake: std.sync.Shared<std.sync.Mutex<Fake>>, hold: bool, mode: str) {
+    std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f =>
+        f.hold = hold
+        f.mode = mode.clone()
+    }
+}
+
+/// The number of downloads that were started, and the most at the same time.
+fn counts(fake: std.sync.Shared<std.sync.Mutex<Fake>>) -> (u64, u64) {
+    std.sync.Shared.with_mutex<Fake, (u64, u64)>(fake) { mut f => (f.calls, f.most) }
+}
+
+fn is_held(fake: std.sync.Shared<std.sync.Mutex<Fake>>) -> bool {
+    std.sync.Shared.with_mutex<Fake, bool>(fake) { mut f => f.hold }
+}
+
+fn log_of(fake: std.sync.Shared<std.sync.Mutex<Fake>>) -> str {
+    std.sync.Shared.with_mutex<Fake, str>(fake) { mut f => std.text.join(f.log, "\n") }
+}
+
+layer Registry.False(move fake: std.sync.Shared<std.sync.Mutex<Fake>>): Registry, Log {
+    defer free_fake(move fake)
+
+    fn digest_of(_name: ImageName, _tag: str) -> Digest fails { UpstreamError } { fail .NotFound }
+    fn manifest(_name: ImageName, _d: Digest) -> Vec<u8> fails { UpstreamError } { fail .NotFound }
+    fn blob(_name: ImageName, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 fails { UpstreamError } { false_blob(fake, d, piece)? }
+    fn line(text: str) { std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f => f.log.push(text.clone()) } }
+}
+
+fn false_blob(fake: std.sync.Shared<std.sync.Mutex<Fake>>, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 fails { UpstreamError } {
+    let (layer, mode) = std.sync.Shared.with_mutex<Fake, (Option<str>, str)>(fake) { mut f =>
+        f.calls += 1
+        f.now += 1
+        f.most = std.num.max(f.most, f.now)
+        (f.layers.lookup(d.to_text()), f.mode.clone())
+    }
+    defer std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f => f.now -= 1 }
+    let .Some(text) = layer else { fail .NotFound }
+    let data = std.bytes.of_str(text)
+    let size = data.len()
+    if size == 0 { return 0 }
+    if mode == "damaged" { data[size - 1] = '!' }
+    if !piece(data[0..size / 2], .Some(size)) { return size / 2 }
+    pause()
+    while is_held(fake) {
+        if std.tasks.scope_cancelled() { fail .Unreachable { cause: "stopped" } }
+        pause()
+    }
+    if mode == "halved" { fail .Unreachable { cause: "the connection broke" } }
+    let _ = piece(data[size / 2..size], .Some(size))
+    // Time in which a wrong server would send the last byte before the checksum is known.
+    for _ in 0..5 { pause() }
+    size
+}
+
+/// Answers requests for layers only.
+layer Site.Layers(root: str): Site needs { Downloads, std.sys.Fs } {
+    fn answer(req: Request) -> Reply {
+        try {
+            match read_target(req.path)? {
+                .Layer { name, digest } => layer_or_download(root, image_name(name, req.ns)?, digest, req.range)?,
+                _ => bad_request(),
+            }
+        } catch {
+            InvalidName { .. } | UpstreamNotAllowed { .. } => bad_request(),
+            std.sys.IoError { .. } => store_failed(),
+        }
+    }
+}
+
+fn layer_request(text: str) -> str { request("GET", "/v2/library/app/blobs/${Digest.of(text).to_text()}") }
+
+/// Asks for a layer and returns as soon as the first bytes of it arrive.
+fn start_layer(port: u16, text: str) -> (std.os.Fd, str) needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, layer_request(text))?
+    let got = std.bytes.Bytes.new()
+    while body_of(std.text.from_utf8_lossy(got.view_of())) == "" {
+        if std.sys.Net.recv_upto(fd, mut got, 65536)? == 0 { break }
+    }
+    (fd, std.text.from_utf8_lossy(got.view_of()))
+}
+
+/// Waits at most ten seconds until a layer is in the store.
+fn wait_until_stored(root: str, text: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    for _ in 0..1000 {
+        if has_blob(root, Digest.of(text))? { return true }
+        pause()
+    }
+    false
+}
+
+fn sample_layer() -> str { "${std.text.repeat("0123456789", 100)}." }
+
+test "five machines, one download" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let fake = new_fake([layer.clone()])
+        defer free_fake(move fake)
+        tell(fake, true, "")
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let answers = with_server(Limits {}, { port =>
+                let started = std.sync.Latch.new(5)
+                scope {
+                    let tasks = Vec.new_linear<std.tasks.Task<str, std.sys.IoError>>()
+                    for _ in 0u64..5 {
+                        tasks.push_linear(fork {
+                            let (fd, start) = start_layer(port, layer)?
+                            defer std.sys.Net.close_quiet(move fd)
+                            started.count_down()
+                            "$start${read_rest(fd)?}"
+                        })
+                    }
+                    let _ = started.wait_timeout(std.time.seconds(10))
+                    tell(fake, false, "")
+                    let answers: Vec<str> = []
+                    Vec.drain_with<std.tasks.Task<str, std.sys.IoError>>(move tasks) { move t => answers.push(t.join() catch { std.sys.IoError { .. } => "failed" }) }
+                    .Ok(answers)
+                }
+            })?
+            assert answers.len() == 5
+            for answer in answers {
+                assert status_of(answer) == "200"
+                assert body_of(answer) == layer
+            }
+            assert counts(fake).0 == 1
+            assert has_blob(root, Digest.of(layer))?
+        }
+    }
+}
+
+test "data arrives before the download ends" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let fake = new_fake([layer.clone()])
+        defer free_fake(move fake)
+        tell(fake, true, "")
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let (start, rest, held) = with_server(Limits {}, { port => try {
+                let (fd, start) = start_layer(port, layer)?
+                defer std.sys.Net.close_quiet(move fd)
+                let held = is_held(fake)
+                tell(fake, false, "")
+                (start, read_rest(fd)?, held)
+            } })?
+            assert held
+            assert start.contains("Content-Length: 1001\r\n")
+            assert body_of(start) == layer[0..500]
+            assert body_of("$start$rest") == layer
+        }
+    }
+}
+
+test "damaged download is never complete" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let fake = new_fake([layer.clone()])
+        defer free_fake(move fake)
+        tell(fake, false, "damaged")
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let (bad, stored, good) = with_server(Limits {}, { port => try {
+                let bad = ask(port, layer_request(layer))?
+                let stored = has_blob(root, Digest.of(layer))?
+                tell(fake, false, "")
+                (bad, stored, ask(port, layer_request(layer))?)
+            } })?
+            assert status_of(bad) == "200" && bad.contains("Content-Length: 1001\r\n")
+            assert body_of(bad).len() <= 1000
+            assert !stored
+            assert body_of(good) == layer
+            assert counts(fake).0 == 2
+            assert count_files("$root/uploads")? == 0
+            assert log_of(fake).contains("\"code\":\"CHECKSUM_MISMATCH\"")
+        }
+    }
+}
+
+test "first machine leaves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let fake = new_fake([layer.clone()])
+        defer free_fake(move fake)
+        tell(fake, true, "")
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let answer = with_server(Limits {}, { port => try {
+                let (first, _) = start_layer(port, layer)?
+                let (second, start) = {
+                    defer std.sys.Net.close_quiet(move first)
+                    start_layer(port, layer)?
+                }
+                defer std.sys.Net.close_quiet(move second)
+                tell(fake, false, "")
+                "$start${read_rest(second)?}"
+            } })?
+            assert body_of(answer) == layer
+            assert counts(fake).0 == 1
+            assert has_blob(root, Digest.of(layer))?
+        }
+    }
+}
+
+test "everyone leaves" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let fake = new_fake([layer.clone()])
+        defer free_fake(move fake)
+        tell(fake, true, "")
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let stored = with_server(Limits {}, { port => try {
+                let (fd, _) = start_layer(port, layer)?
+                std.sys.Net.close_quiet(move fd)
+                tell(fake, false, "")
+                wait_until_stored(root, layer)?
+            } })?
+            assert stored
+            assert counts(fake).0 == 1
+        }
+    }
+}
+
+test "upstream stops halfway" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let fake = new_fake([layer.clone()])
+        defer free_fake(move fake)
+        tell(fake, false, "halved")
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let (bad, left, good) = with_server(Limits {}, { port => try {
+                let bad = ask(port, layer_request(layer))?
+                let left = count_files("$root/uploads")?
+                tell(fake, false, "")
+                (bad, left, ask(port, layer_request(layer))?)
+            } })?
+            assert body_of(bad).len() <= 500
+            assert left == 0
+            assert body_of(good) == layer
+            assert log_of(fake).contains("\"code\":\"UPSTREAM_UNREACHABLE\"")
+        }
+    }
+}
+
+test "missing layer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let none: Vec<str> = []
+        let fake = new_fake(none)
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let answer = with_server(Limits {}, { port => try { ask(port, layer_request(layer))? } })?
+            assert status_of(answer) == "404"
+            assert answer.contains("\"code\":\"BLOB_UNKNOWN\"") && answer.contains("\"code\":\"IMAGE_NOT_FOUND\"")
+        }
+    }
+}
+
+test "empty layer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let fake = new_fake(["", layer])
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let (answer, stored) = with_server(Limits {}, { port => try { (ask(port, layer_request(""))?, has_blob(root, Digest.of(""))?) } })?
+            assert status_of(answer) == "200" && answer.contains("Content-Length: 0\r\n")
+            assert stored
+        }
+    }
+}
+
+test "at most four downloads" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layers: Vec<str> = []
+        for i in 0u64..10 { layers.push("layer number $i") }
+        let fake = new_fake(layers.clone())
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+            let answers = with_server(Limits {}, { port =>
+                scope {
+                    let tasks = Vec.new_linear<std.tasks.Task<str, std.sys.IoError>>()
+                    for i in 0u64..10 { tasks.push_linear(fork { ask(port, layer_request("layer number $i"))? }) }
+                    let answers: Vec<str> = []
+                    Vec.drain_with<std.tasks.Task<str, std.sys.IoError>>(move tasks) { move t => answers.push(t.join() catch { std.sys.IoError { .. } => "failed" }) }
+                    .Ok(answers)
+                }
+            })?
+            for i in 0u64..10 { assert body_of(answers[i]) == "layer number $i" }
+            assert counts(fake) == (10, 4)
+        }
+    }
+}
+
+/// A disk with room for small data only.
+layer FullDisk: std.sim.Disk needs { std.sim.Disk } {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        if op is .WriteFd { bytes, .. } {
+            if bytes.len() > 100 { fail std.sys.IoError { kind: .Other { code: std.os.ENOSPC }, path: "full" } }
+        }
+        std.sim.Disk.run(op)?
+    }
+    fn crash(seed: u64) { std.sim.Disk.crash(seed) }
+    fn crash_from(mut t: std.Tape) { std.sim.Disk.crash_from(mut t) }
+    fn faults(f: std.sim.SimFsFaults) { std.sim.Disk.faults(f) }
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) { std.sim.Disk.faults_from(mut t, max_eio_op, max_space) }
+}
+
+test "disk full" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        provide { std.sim.SimDisk, FullDisk, std.sys.SimFs } {
+            let layer = sample_layer()
+            let fake = new_fake([layer.clone()])
+            defer free_fake(move fake)
+            let saved = save_bytes("/data", "a", LAYER)?
+            provide { Registry.False(fake.share()), Downloads.Live("/data"), Site.Layers("/data") } {
+                let (bad, left, good, again) = with_server(Limits {}, { port => try {
+                    let bad = ask(port, layer_request(layer))?
+                    let left = count_files("/data/uploads")?
+                    (bad, left, ask(port, layer_request(LAYER))?, ask(port, layer_request(layer))?)
+                } })?
+                assert body_of(bad) != layer
+                assert left == 0
+                assert log_of(fake).contains("\"code\":\"STORE_FAILED\"")
+                assert body_of(good) == LAYER
+                assert body_of(again) != layer
+                assert counts(fake).0 == 2
+                assert has_blob("/data", saved)?
+            }
+        }
+    }
+}

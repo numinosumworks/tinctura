@@ -62,7 +62,7 @@ fn layer_reply(root: str, what: str, d: Digest, range: Option<str>) -> Reply nee
     if !has_blob(root, d)? { return not_found("BLOB_UNKNOWN", what) }
     let path = blob_path(root, d)
     let size = std.sys.Fs.stat(path)?.len
-    let headers = "Content-Type: application/octet-stream\r\nDocker-Content-Digest: ${d.to_text()}\r\nAccept-Ranges: bytes\r\n"
+    let headers = layer_headers(d)
     let .Some((from, end)) = read_range(range ?? "", size) else {
         return Reply { status: 200, headers, body: .File { path, from: 0, len: size } }
     }
@@ -73,6 +73,10 @@ fn layer_reply(root: str, what: str, d: Digest, range: Option<str>) -> Reply nee
     }
     headers.push("Content-Range: bytes $from-${end - 1}/$size\r\n")
     Reply { status: 206, headers, body: .File { path, from, len: end - from } }
+}
+
+fn layer_headers(d: Digest) -> str {
+    "Content-Type: application/octet-stream\r\nDocker-Content-Digest: ${d.to_text()}\r\nAccept-Ranges: bytes\r\n"
 }
 
 /// The first byte, and the byte after the last, that `bytes=5-` or `bytes=2-4` asks for. Other

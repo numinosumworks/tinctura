@@ -1,0 +1,231 @@
+namespace tinctura
+
+/// Why a layer could not be downloaded and saved.
+@derive(std.Eq)
+pub enum FetchError {
+    Upstream { error: UpstreamError },
+    /// The data did not have the checksum that was asked for.
+    Damaged,
+    /// The image store could not be written.
+    Store,
+}
+
+/// How far a download is.
+pub enum Progress {
+    /// Its size is not known yet.
+    Waiting,
+    /// The first `ready` of `size` bytes in the file `path` may be passed on.
+    Running { path: str, size: u64, ready: u64 },
+    /// The data is in the store.
+    Saved,
+    Failed { error: FetchError },
+}
+
+/// Downloads each layer once, for every machine that wants it at that moment.
+pub shareable service Downloads {
+    /// Joins the running download of this layer, or adds a new one. End with `leave`.
+    fn join(name: ImageName, d: Digest) -> u64;
+    fn progress(id: u64) -> Progress;
+    /// Says that the caller no longer follows the download. It continues without them.
+    fn leave(id: u64);
+    /// Works on downloads until the surrounding scope is cancelled.
+    fn work();
+}
+
+/// How many layers are downloaded at the same time.
+pub const MAX_DOWNLOADS: u64 = 4
+
+struct Job { id: u64, name: ImageName, digest: Digest }
+
+struct Download {
+    path: str,
+    size: Option<u64>,
+    have: u64,
+    readers: u64,
+    result: Option<Result<(), FetchError>>,
+}
+
+struct DownloadList {
+    next: u64,
+    /// The unfinished downloads, by image name and checksum.
+    running: Map<str, u64>,
+    all: Map<u64, Download>,
+}
+
+pub layer Downloads.Live(root: str): Downloads needs { Registry, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let list: std.sync.Shared<std.sync.Mutex<DownloadList>> = new_list()
+    defer free_list(move list)
+    let jobs: std.sync.Channel<Job> = new_jobs()
+    defer free_jobs(move jobs)
+
+    fn join(name: ImageName, d: Digest) -> u64 {
+        let key = "${name.stored()}@${d.to_text()}"
+        let (id, is_new) = std.sync.Shared.with_mutex<DownloadList, (u64, bool)>(list) { mut l => join_list(mut l, key) }
+        if is_new { let _ = jobs.send(Job { id, name: name.clone(), digest: d.clone() }) }
+        id
+    }
+
+    fn progress(id: u64) -> Progress {
+        std.sync.Shared.with_mutex<DownloadList, Progress>(list) { mut l => progress_of(l, id) }
+    }
+
+    fn leave(id: u64) {
+        std.sync.Shared.with_mutex<DownloadList, ()>(list) { mut l =>
+            change(mut l, id) { mut d => d.readers -= 1 }
+        }
+    }
+
+    fn work() {
+        while !std.tasks.scope_cancelled() {
+            let job = try { jobs.recv()? } catch { std.sync.ChannelClosed { .. } => return }
+            let result = try download(root, list, job)
+            if result is .Err(error) { log_failure(job, error) }
+            std.sync.Shared.with_mutex<DownloadList, ()>(list) { mut l => finish(mut l, job.id, result) }
+        }
+    }
+}
+
+fn new_list() -> std.sync.Shared<std.sync.Mutex<DownloadList>> {
+    std.sync.Shared.new_mutex<DownloadList>(DownloadList { next: 1, running: Map.new(), all: Map.new() })
+}
+
+fn free_list(move list: std.sync.Shared<std.sync.Mutex<DownloadList>>) { std.sync.Shared.release_mutex<DownloadList>(move list) }
+
+fn new_jobs() -> std.sync.Channel<Job> { std.sync.Channel.unbounded<Job>() }
+
+fn free_jobs(move jobs: std.sync.Channel<Job>) { std.sync.Channel.release<Job>(move jobs) }
+
+/// Returns the number of the download and whether it is new.
+fn join_list(mut l: DownloadList, key: str) -> (u64, bool) {
+    if l.running.lookup(key) is .Some(id) {
+        change(mut l, id) { mut d => d.readers += 1 }
+        return (id, false)
+    }
+    let id = l.next
+    l.next += 1
+    l.running.insert(key.clone(), id)
+    l.all.insert(id, Download { path: "", size: .None, have: 0, readers: 1, result: .None })
+    (id, true)
+}
+
+/// Changes one download, and forgets it once it is finished and nobody follows it.
+fn change(mut l: DownloadList, id: u64, how: |mut Download| -> ()) {
+    let .Some(d) = l.all.remove(id) else { return }
+    how(mut d)
+    if d.readers > 0 || d.result.is_none() { l.all.insert(id, d) }
+}
+
+/// Later requests start again, but those who follow this download still learn the result.
+fn finish(mut l: DownloadList, id: u64, result: Result<(), FetchError>) {
+    change(mut l, id) { mut d => d.result = .Some(result.clone()) }
+    l.running.retain { _, running => running != id }
+}
+
+fn progress_of(l: DownloadList, id: u64) -> Progress {
+    let .Some(d) = l.all.get_view(id) else { return .Waiting }
+    match d.result {
+        .Some(.Ok(_)) => .Saved,
+        .Some(.Err(error)) => .Failed { error: error.clone() },
+        .None => {
+            let .Some(size) = d.size else { return .Waiting }
+            // The last byte waits for the checksum, so nobody can complete a damaged layer.
+            .Running { path: d.path.clone(), size, ready: std.num.min(d.have, if size > 0 { size - 1 } else { 0 }) }
+        }
+    }
+}
+
+/// Downloads one layer and saves it. When this returns, it is in the store or no trace is left.
+fn download(root: str, list: std.sync.Shared<std.sync.Mutex<DownloadList>>, job: Job) needs { Registry, std.sys.Fs, std.sys.Random } fails { FetchError } {
+    try {
+        // It can have been saved between the request and now.
+        if has_blob(root, job.digest)? { return }
+        let id = std.enc.hex_str(std.sys.Random.bytes(16)?)
+        let save = begin_save(root, id)?
+        let written = try write_layer(mut save, "$root/uploads/$id", list, job)
+        if written is .Err(error) {
+            save.abort() ?? ()
+            fail error
+        }
+        let _ = save.commit(job.digest)?
+    } catch {
+        std.sys.IoError { .. } | std.os.Errno { .. } => fail .Store,
+        DigestMismatch { .. } => fail .Damaged,
+        FetchError.Upstream { error } => fail .Upstream { error },
+        FetchError.Damaged => fail .Damaged,
+        FetchError.Store => fail .Store,
+    }
+}
+
+fn write_layer(mut save: Save, path: str, list: std.sync.Shared<std.sync.Mutex<DownloadList>>, job: Job) needs { Registry, std.sys.Fs } fails { FetchError } {
+    let stored = true
+    let passed = try Registry.blob(job.name, job.digest, { piece, whole =>
+        stored = (try save.append(piece)).is_ok()
+        if stored {
+            std.sync.Shared.with_mutex<DownloadList, ()>(list) { mut l =>
+                change(mut l, job.id) { mut d =>
+                    d.path = path.clone()
+                    d.size = whole
+                    d.have += piece.len()
+                }
+            }
+        }
+        stored
+    })
+    if !stored { fail .Store }
+    if passed is .Err(error) { fail .Upstream { error } }
+}
+
+fn log_failure(job: Job, error: FetchError) needs { Log, std.sys.Clock } {
+    let (code, cause) = describe(error)
+    log_event(Event { event: "download failed", about: "${job.name.stored()}@${job.digest.to_text()}", code, cause })
+}
+
+/// Our code for the error, and its cause.
+fn describe(error: FetchError) -> (str, str) {
+    match error {
+        .Damaged => ("CHECKSUM_MISMATCH", "upstream sent other data"),
+        .Store => ("STORE_FAILED", "the data could not be written"),
+        .Upstream { error: upstream } => match upstream {
+            .NotFound => ("IMAGE_NOT_FOUND", "upstream does not have it"),
+            .RateLimited => ("UPSTREAM_RATE_LIMITED", "too many downloads"),
+            .Unreachable { cause } => ("UPSTREAM_UNREACHABLE", cause.clone()),
+            .Refused { status } => ("UPSTREAM_UNREACHABLE", "upstream answered with status $status"),
+        },
+    }
+}
+
+/// The answer for data that could not be fetched. `standard` is the registry's code for data that
+/// does not exist.
+fn failed_reply(what: str, standard: str, error: FetchError) -> Reply {
+    let (code, cause) = describe(error)
+    match code {
+        "IMAGE_NOT_FOUND" => not_found(standard, what),
+        "UPSTREAM_RATE_LIMITED" => error_reply(429, "TOOMANYREQUESTS", code, "Upstream allows no more downloads of $what for now", Step { action: "try again later", needs: "read" }),
+        "STORE_FAILED" => store_failed(),
+        "CHECKSUM_MISMATCH" => error_reply(502, "UNKNOWN", code, "The data of $what arrived damaged", Step { action: "try again", needs: "read" }),
+        _ => error_reply(502, "UNKNOWN", code, "Cannot fetch $what: $cause", Step { action: "try again when there is a connection", needs: "read" }),
+    }
+}
+
+/// Answers with a layer from the store, or passes it on while it is being downloaded.
+pub fn layer_or_download(root: str, name: ImageName, d: Digest, range: Option<str>) -> Reply needs { Downloads, std.sys.Fs } fails { std.sys.IoError } {
+    let what = "${name.stored()}@${d.to_text()}"
+    if has_blob(root, d)? { return layer_reply(root, what, d, range)? }
+    let id = Downloads.join(name, d)
+    let reply = loop {
+        match Downloads.progress(id) {
+            // The server sends it and then leaves the download.
+            .Running { path, size, .. } => return Reply { status: 200, headers: layer_headers(d), body: .Growing { download: id, path, stored: blob_path(root, d), len: size } },
+            .Saved => break try layer_reply(root, what, d, range),
+            .Failed { error } => break .Ok(failed_reply(what, "BLOB_UNKNOWN", error)),
+            .Waiting => if std.tasks.scope_cancelled() { break .Ok(store_failed()) },
+        }
+        pause()
+    }
+    Downloads.leave(id)
+    reply?
+}
+
+/// Waits a moment, or less when the server stops.
+// shortcut: looks 100 times a second instead of being woken, upgrade if hundreds of machines wait at once.
+fn pause() { let _ = std.sync.WaitFlag.new().wait_cancel(.Some(10_000_000)) }

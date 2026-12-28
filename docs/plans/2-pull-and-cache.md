@@ -277,13 +277,13 @@ pub shareable service Registry {
 
 ## Task 6: Download once, pass it on
 
-**Creates:** `src/fetch.blood`, `src/fetch_tests.blood`
+**Creates:** `src/fetch.blood`, `src/log.blood`, `src/fetch_tests.blood`
 
 **Uses:** `Registry`, `begin_save`, `Save.append`, `Save.commit`. Follows [decision 0005](../adr/0005-pass-data-on-while-downloading.md)
 
-A download runs as its own task and writes to the store. Every machine that asked reads from the growing file. The last byte is only sent after `commit` succeeded, so nobody can complete a damaged layer.
+Four tasks of the server do the downloads, one at a time each, and write to the store. Every machine that asked reads from the growing file. The last byte is only sent after `commit` succeeded, so nobody can complete a damaged layer.
 
-- [ ] **Step 1: Write the failing tests** with a false `Registry`.
+- [x] **Step 1: Write the failing tests** with a false `Registry`.
 
 | Test name | Must be true |
 |---|---|
@@ -297,9 +297,9 @@ A download runs as its own task and writes to the store. Every machine that aske
 | `empty layer` | A layer of 0 bytes is answered only after it is saved |
 | `at most four downloads` | The fifth waits, also when one machine asks for ten layers |
 
-- [ ] **Step 2: Write the code.** Upload names come from `std.sys.Random`.
-- [ ] **Step 3: Check that the tests can fail.** Send the last byte before `commit` and see `damaged download is never complete` fail. Put it back.
-- [ ] **Step 4: Run the tests and commit** as `feat: download each layer once`.
+- [x] **Step 2: Write the code.** Upload names come from `std.sys.Random`.
+- [x] **Step 3: Check that the tests can fail.** Send the last byte before `commit` and see `damaged download is never complete` fail. Put it back.
+- [x] **Step 4: Run the tests and commit** as `feat: download each layer once`.
 
 ## Task 7: Tags, and working offline
 
