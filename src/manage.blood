@@ -94,7 +94,7 @@ fn free_manage(move state: std.sync.Shared<std.sync.Mutex<ManageState>>) { std.s
 
 /// What a change will do, in the order it happens. This is what is shown, logged and compared.
 /// Without lines, it changes nothing.
-@derive(std.Json, std.Eq)
+@derive(std.Json, std.JsonSchema, std.Eq)
 pub struct Effects { action: str, target: str, lines: Vec<str> }
 
 /// Why a change does not happen. `until` is when it becomes possible, if that is known.
@@ -216,7 +216,7 @@ fn logged_changes(root: str) -> Vec<i64> needs { std.sys.Fs } fails { std.sys.Io
 }
 
 /// The answer to every tool that changes something. `code`, `cause` and `until` say why it did not.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct ChangeAnswer {
     v: u64,
     ok: bool,

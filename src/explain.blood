@@ -6,7 +6,7 @@ struct ExplainArgs { name: str }
 
 /// Something that went wrong with an image, or its removal. When the same thing happened more often,
 /// `time` is the last time.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct PastEvent {
     time: str,
     event: str,
@@ -21,7 +21,7 @@ struct PastEvent {
 }
 
 /// The answer to `explain`.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct Explanation {
     v: u64,
     ok: bool,

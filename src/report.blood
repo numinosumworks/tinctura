@@ -5,7 +5,7 @@ namespace tinctura
 struct CollectArgs { with_names: bool = false }
 
 /// One fault that the last check found. `part` is the data that is missing or damaged.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct CollectedFault {
     code: str,
     about: str,
@@ -14,7 +14,7 @@ struct CollectedFault {
 }
 
 /// One line of the log of events, without its cause.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct CollectedEvent {
     time: str,
     event: str,
@@ -26,7 +26,7 @@ struct CollectedEvent {
 
 /// The answer to `report`, and what its file holds. Everything in it is a number, a text of Tinctura
 /// itself or a word that stands for a name. Sizes are in bytes.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct Collected {
     v: u64,
     ok: bool,
