@@ -1,0 +1,467 @@
+namespace tinctura
+
+/// The image, tag, address, user and secret that no report may show. Each part between slashes is a
+/// name of its own.
+const HIDDEN_APP: str = "own/geheimprojekt/webshop"
+const HIDDEN_CACHED: str = "docker.io/kundenname/datenbank"
+const HIDDEN_TAG: str = "Fassung-77"
+const HIDDEN_ADDRESS: str = "192.168.77.41:5077"
+const HIDDEN_USER: str = "Mechthild"
+const HIDDEN_SECRET: str = "Losung-Zitronenfalter"
+
+/// How a name can be written: as it is, in lower case, and each of these in hexadecimal, base64 and
+/// percent encoding. In base64, it also depends on what stands before it.
+fn forms_of(name: str) -> Vec<str> {
+    let forms: Vec<str> = []
+    for text in [name.clone(), std.text.lower(name)] {
+        let hex = std.enc.hex_str(std.bytes.of_str(text))
+        let percent = ""
+        for i in 0..text.len() { percent.push("%${hex[2 * i..2 * i + 2]}") }
+        forms.push(hex)
+        forms.push(percent)
+        forms.push(text.replace("/", "%2F").replace(":", "%3A"))
+        for before in 0u64..3 {
+            let encoded = std.enc.base64_str(std.bytes.of_str("${std.text.repeat(" ", before)}$text"), .Standard)
+            // Only the digits that hold nothing but the name.
+            forms.push(encoded[(before * 8 + 5) / 6..(before + text.len()) * 8 / 6].clone())
+        }
+        forms.push(text.clone())
+    }
+    forms
+}
+
+/// The first form of a planted name, or of a part of one, that is in `text`. "" when there is none.
+fn first_leak(text: str, planted: [str]) -> str {
+    let low = std.text.lower(text)
+    for name in planted {
+        let parts: Vec<str> = [name.clone()]
+        for part in name.split("/") { parts.push(part.clone()) }
+        for part in parts {
+            // Shorter ones, such as `own`, are in words of Tinctura too.
+            if part.len() < 4 { continue }
+            for form in forms_of(part) { if low.contains(std.text.lower(form)) { return "$form of $name" } }
+        }
+    }
+    ""
+}
+
+fn plant_event(root: str, event: str, about: str, code: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    add_line(root, "events.log", std.json.encode(Event { time: "2026-12-28T10:00:00Z", event: event.clone(), about: about.clone(), code: code.clone(), cause: "$HIDDEN_SECRET $about $HIDDEN_USER" }), .Fast)?
+}
+
+/// Plants names in everything that a report could read, and returns the checksums in the store.
+fn plant_names(root: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch, InvalidName, NotStored } {
+    let good = save_version(root, "v1")?
+    let gone = save_bytes(root, "u1", "gone")?
+    let damaged = save_bytes(root, "u2", "damaged")?
+    std.sys.Fs.make_dir_all("$root/images/$HIDDEN_APP/_images")?
+    for d in [good.clone(), gone.clone()] { std.sys.write_text("$root/images/$HIDDEN_APP/_images/${d.hex()}", "")? }
+    set_tag(root, HIDDEN_APP, HIDDEN_TAG, good)?
+    set_tag(root, HIDDEN_CACHED, HIDDEN_TAG, gone)?
+    std.sys.write_text("$root/tags/$HIDDEN_APP/_tags/$HIDDEN_SECRET", "x")?
+    std.sys.write_text("$root/tags/$HIDDEN_APP/_tags/.$HIDDEN_USER $HIDDEN_SECRET", "x")?
+    std.sys.write_text("$root/tags/$HIDDEN_USER", "x")?
+    std.sys.write_text("$root/blobs/sha256/$HIDDEN_USER", "x")?
+    std.sys.write_text("$root/uploads/$HIDDEN_SECRET", "x")?
+    std.sys.Fs.remove(blob_path(root, gone))?
+    std.sys.write_text(blob_path(root, damaged), "Damaged")?
+    let layer = Digest.of(image_files("v1", "amd64")[2])
+    std.sys.write_text(blob_path(root, layer), "x")?
+    let d = good.to_text()
+    for about in [
+        HIDDEN_APP, "$HIDDEN_APP:$HIDDEN_TAG", "$HIDDEN_APP@$d", "$HIDDEN_APP:$HIDDEN_TAG@$d", "$HIDDEN_CACHED:$HIDDEN_TAG",
+        // Not quite an image.
+        "$HIDDEN_APP:$HIDDEN_TAG $HIDDEN_USER", "$HIDDEN_APP@$HIDDEN_SECRET", "$HIDDEN_APP@$d@$HIDDEN_SECRET", "own/$HIDDEN_USER", "$HIDDEN_APP:",
+        HIDDEN_ADDRESS, "[fd00:77::41]:5077", "192.168.77.41", "machine.$HIDDEN_USER.lan:5077",
+        "/v2/$HIDDEN_APP/manifests/$HIDDEN_TAG", blob_path(root, good), "$root/tags", "images/$HIDDEN_APP/_images",
+        HIDDEN_USER, HIDDEN_SECRET, d, "keep.json $HIDDEN_USER",
+    ] { plant_event(root, "download failed", about, "STORE_FAILED")? }
+    // Somebody else wrote these.
+    plant_event(root, HIDDEN_SECRET, "keep.json", "STORE_FAILED")?
+    plant_event(root, "start $HIDDEN_USER", "keep.json", "STORE_FAILED")?
+    plant_event(root, "start", "keep.json", "ZITRONENFALTER")?
+    add_line(root, "events.log", "{\"time\":\"$HIDDEN_SECRET\",\"event\":\"start\",\"about\":\"df\",\"$HIDDEN_USER\":\"$HIDDEN_SECRET\"}", .Fast)?
+    add_line(root, "events.log", "$HIDDEN_SECRET $HIDDEN_APP", .Fast)?
+    add_line(root, "events.log.1", "[\"$HIDDEN_SECRET\"]", .Fast)?
+    add_line(root, "changes.log", std.json.encode(Change { time: "2026-12-28T10:00:00Z", user: HIDDEN_USER, via: "socket", action: "keep add", target: "$HIDDEN_CACHED:$HIDDEN_TAG", lines: [HIDDEN_SECRET], result: "done" }), .Fast)?
+    set_limit(root, 30 * GB, ["$HIDDEN_CACHED:$HIDDEN_TAG"])?
+    std.sys.write_text("$root/paused.json", std.json.encode(Pause { time: "2026-12-28T10:00:00Z", user: HIDDEN_USER }))?
+    for file in ["requests.json", "owner.json", "owner-link", "wrong-codes", "change-limit.json"] { std.sys.write_text("$root/$file", "$HIDDEN_APP $HIDDEN_USER $HIDDEN_SECRET")? }
+    let sums: Vec<str> = []
+    for sum in [good, gone, damaged, layer] { for text in [sum.to_text(), sum.hex(), sum.hex()[0..12].clone()] { sums.push(text.clone()) } }
+    sums
+}
+
+fn mode_of(path: str) -> u32 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.lstat(path)?.mode.to_u32() & 0o777 }
+
+/// What a command printed, the file it named and the text in it.
+fn run_collect(folder: str, socket: str, options: [str]) -> (str, str, str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let args: Vec<str> = ["--socket", socket.clone()]
+    for option in options { args.push(option.clone()) }
+    let (code, printed) = collect_in(folder, args)
+    let files = std.sys.Fs.list(folder)?.filter { f => f.name.starts_with("tinctura-report-") }
+    if code != 0 || files.len() != 1 { return (printed, "", "") }
+    let file = files[0].name.clone()
+    (printed, file, text_of("$folder/$file"))
+}
+
+/// Runs `body` while the server checks its data, and stops the check after it.
+fn with_checks<R>(body: || -> R) -> R needs { Manage, std.tasks.Tasks } {
+    scope {
+        let stop = std.tasks.scope_token()
+        let checks = fork { Manage.heal({ _ => false }, { _ => () }) }
+        defer {
+            stop.cancel()
+            checks.join_ok()
+        }
+        body()
+    }
+}
+
+fn collected(args: str) -> Collected needs { Manage } fails { std.sys.IoError } {
+    try { std.json.decode<Collected>(call_tool("report", args))? } catch { std.json.Bad { .. } => fail std.sys.IoError { kind: .Invalid, path: "report" } }
+}
+
+/// The same as `with_tools`, after one check of the store. An `@inline` function cannot use the other.
+@inline
+fn with_checked_tools<R>(root: str, body: |str| -> Result<R, std.sys.IoError>) -> R needs { Log, std.sys.Random, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, NoSocket } {
+    let path = short_path()?
+    let listener = open_socket(path)?
+    defer {
+        std.sys.Fs.remove(path) ?? ()
+        std.sys.Net.close_quiet(move listener)
+    }
+    provide { Space.Endless, Disk.False(500 * GB), Catalog.Files(root), Manage.Server(root, std.sys.Clock.now()) } {
+        Catalog.load()
+        scope {
+            let stop = std.tasks.scope_token()
+            let checks = fork { Manage.heal({ _ => false }, { _ => () }) }
+            let server = fork { accept_tools(listener, CALL_MS) }
+            defer {
+                stop.cancel()
+                server.join_ok()
+                checks.join_ok()
+            }
+            let _ = health("")?
+            for _ in 0..1000 {
+                let report = collected("")?
+                if report.checked != "" && !report.checking { break }
+                pause()
+            }
+            body(path)?
+        }
+    }
+}
+
+/// The answer to `report` for a store that was checked just now.
+fn collect_checked(root: str, args: str) -> str needs { Catalog, Disk, Space, std.sys.Fs, std.sys.Clock } {
+    let heal = new_heal()
+    defer free_heal(move heal)
+    check_store(root, heal) { _ => false }
+    collect_answer(root, heal, ToolCall { tool: "report", args: args.clone() })
+}
+
+test "a report has no names" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = "${dir.path()}/Tresorraum/Ablage"
+        for folder in [root.clone(), "${dir.path()}/a", "${dir.path()}/b"] { std.sys.Fs.make_dir_all(folder)? }
+        let planted = plant_names(root)?
+        let (socket, text, json, tool) = with_checked_tools(root, { path => try {
+            plant_event(root, "start", path, "")?
+            (path.clone(), run_collect("${dir.path()}/a", path, [])?, run_collect("${dir.path()}/b", path, ["--json"])?, ask_socket(path, "{\"tool\":\"report\"}\n")?)
+        } })?
+        for name in [HIDDEN_APP, HIDDEN_CACHED, HIDDEN_TAG, HIDDEN_ADDRESS, "192.168.77.41", "fd00:77::41", HIDDEN_USER, HIDDEN_SECRET, "Zitronenfalter", root, "Tresorraum", dir.path(), socket] { planted.push(name.clone()) }
+        for shown in [text.0.clone(), text.1.clone(), text.2.clone(), json.0.clone(), json.1.clone(), json.2.clone(), tool.clone()] {
+            assert shown != "" && first_leak(shown, planted) == ""
+        }
+        // The file has exactly what the tool answers.
+        assert text.2 == json.2 && tool == "${text.2}\n" && differs_from_docs("report", text.2)? == ""
+        assert text.0 == "Saved: ${text.1}\n$SAVED_NOTE" && json.0 == "{\"v\":1,\"ok\":true,\"file\":\"${json.1}\",\"note\":\"$SAVED_NOTE\"}"
+        assert mode_of("${dir.path()}/a/${text.1}")? == 0o600
+        // Still, it says what is wrong.
+        let report = std.json.decode<Collected>(text.2)?
+        assert report.note == COLLECT_NOTE && !report.with_names && report.version == VERSION && report.faults_complete && report.events_complete
+        assert report.images.kept == 1 && report.events.len() == 29 && report.more_events == 0
+        let codes = report.faults.map { f => f.code.clone() }
+        for code in ["CHECKSUM_MISMATCH", "BLOB_MISSING", "TAG_DAMAGED", "FOLDER_UNREADABLE", "IMAGE_INCOMPLETE"] { assert codes.contains(code) }
+        assert !report.checking && when(report.checked) > 0
+        // Somebody may still be working on this one.
+        assert !codes.contains("UPLOAD_LEFTOVER")
+        assert report.events[0].event == "start" && report.events[0].about.starts_with("path-")
+        // What Tinctura did not write is unknown, and the rest of the line stays.
+        assert report.events[1].event == "unknown" && report.events[1].time == "unknown"
+        assert report.events[2].event == "start" && report.events[2].time == "unknown" && report.events[2].about == "df"
+        assert report.events[3].event == "start" && report.events[3].code == "unknown" && report.events[3].about == "keep.json"
+        assert report.events[4].event == "unknown" && report.events[5].event == "unknown" && report.events[5].code == "STORE_FAILED"
+        assert report.events[6].time == "2026-12-28T10:00:00Z" && report.events[6].event == "download failed" && report.events[6].about == "other-1"
+        let kinds = report.events.map { e => e.about.split("-")[0].clone() }
+        for kind in ["image", "address", "path", "other"] { assert kinds.contains(kind) }
+    }
+}
+
+test "the check for names finds them" {
+    let name = "own/geheim/Laden"
+    for text in ["x own/geheim/Laden", "own/geheim/laden", "geheim", "LADEN", "6f776e2f67656865696d", "%4c%61%64%65%6e", "own%2Fgeheim%2FLaden"] { assert first_leak(text, [name.clone()]) != "" }
+    for before in ["", "a", "ab", "abc"] { assert first_leak(std.enc.base64_str(std.bytes.of_str("${before}geheim$before"), .Standard), [name.clone()]) != "" }
+    assert first_leak("own/other", [name]) == ""
+}
+
+test "the same image has the same word" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Space.Endless, Catalog.Files("/data"), Disk.False(500 * GB) } {
+        add_app("/data", "own/other", "v2", "b")?
+        add_app("/data", "own/app", "v1", "a")?
+        set_tag("/data", "own/app", "latest", manifest_of("v1", "a"))?
+        let layer = Digest.of(image_files("v1", "a")[2])
+        std.sys.write_text(blob_path("/data", layer), "x")?
+        std.sys.write_text("/data/blobs/sha256/file", "x")?
+        // The newest one comes last.
+        for about in ["own/other:v1", "blobs/sha256/file", "own/other", "own/app@${layer.to_text()}", "own/app:latest", "own/app:v1@${manifest_of("v1", "a").to_text()}"] { plant_event("/data", "download failed", about, "STORE_FAILED")? }
+        let report = std.json.decode<Collected>(collect_checked("/data", ""))?
+        assert report.events.map { e => e.about.clone() } == ["image-1:tag-1@version-1", "image-1:tag-2", "image-1@version-2", "image-2", "path-1", "image-2:tag-1"]
+        let faults = report.faults.map { f => "${f.code} ${f.about} ${f.part}" }
+        faults.sort()
+        assert faults == ["CHECKSUM_MISMATCH version-2 ", "FOLDER_UNREADABLE path-1 ", "IMAGE_INCOMPLETE image-1:tag-1 version-2", "IMAGE_INCOMPLETE image-1:tag-2 version-2"]
+        // Each kind of fault says what it is about.
+        let words = Words { with_names: false, given: Map.new(), counts: Map.new() }
+        for (fault, about, part) in [
+            (Fault.MissingBlob { name: "own/app", tag: "v1", digest: layer.clone() }, "image-1:tag-1", "version-1"),
+            (Fault.DamagedTag { name: "own/app", tag: "v2" }, "image-1:tag-2", ""),
+            (Fault.UnreadableBlob { digest: layer.clone() }, "version-1", ""),
+            (Fault.UnreadableFolder { path: "tags" }, "tags", ""),
+            (Fault.LeftoverUpload { id: "own" }, "upload-1", ""),
+            (Fault.BrokenImage { image: "own/app@${layer.to_text()}", digest: layer.clone() }, "image-1@version-1", "version-1"),
+        ] {
+            let found = collect_fault(mut words, fault)
+            assert found.about == about && found.part == part
+        }
+    }
+}
+
+test "names when the owner wants them" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = "${dir.path()}/Tresorraum"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all("${dir.path()}/a")?
+        let sums = plant_names(root)?
+        // These are valid names, so they would be shown.
+        std.sys.Fs.remove("$root/tags/$HIDDEN_APP/_tags/$HIDDEN_SECRET")?
+        let (socket, saved) = with_checked_tools(root, { path => try {
+            plant_event(root, "start", path, "")?
+            (path.clone(), run_collect("${dir.path()}/a", path, ["--with-names"])?)
+        } })?
+        for name in ["\"with_names\":true", "\"$HIDDEN_APP:$HIDDEN_TAG@${sums[0]}\"", "\"$HIDDEN_CACHED:$HIDDEN_TAG\"", "\"$HIDDEN_APP\"", sums[3].clone(), sums[6].clone(), sums[9].clone()] { assert saved.2.contains(name) }
+        assert first_leak(saved.2, [HIDDEN_ADDRESS, "192.168.77.41", "fd00:77::41", HIDDEN_USER, HIDDEN_SECRET, "Zitronenfalter", "Tresorraum", root, socket]) == ""
+        // Nothing of a path is shown, also not the image in it.
+        assert !saved.2.contains("manifests") && !saved.2.contains("_images") && differs_from_docs("report", saved.2)? == ""
+        assert mode_of("${dir.path()}/a/${saved.1}")? == 0o600
+    }
+}
+
+test "an existing file stays" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let folder = dir.path().clone()
+        std.sys.Fs.make_dir_all("$folder/store")?
+        let now = std.sys.Clock.wall().ns
+        // The name has the time in seconds.
+        let names: Vec<str> = []
+        for i in 0u64..60 { names.push(report_name(std.time.Timestamp { ns: now + (i * 1_000_000_000).to_i64() })) }
+        for name in names { std.sys.write_text("$folder/$name", "mine")? }
+        let (refused, nowhere) = with_tools("$folder/store", CALL_MS, { path => .Ok((collect_in(folder, ["--socket", path.clone()]), collect_in("$folder/none", ["--socket", path.clone()]))) })?
+        assert has_error(refused, "REPORT_NOT_SAVED") && refused.1.contains("exists already")
+        assert has_error(nowhere, "REPORT_NOT_SAVED") && !std.sys.Fs.exists("$folder/none")?
+        for name in names { assert text_of("$folder/$name") == "mine" }
+        assert std.sys.Fs.list(folder)?.len() == 61
+        // A link is not followed, whether it leads to something or not.
+        std.sys.write_text("$folder/target", "mine")?
+        for target in ["target", "nothing"] {
+            std.sys.Fs.symlink("$folder/$target", "$folder/link-$target")?
+            assert (try save_new("$folder/link-$target", "text")).is_err()
+        }
+        assert text_of("$folder/target") == "mine" && !std.sys.Fs.exists("$folder/nothing")?
+        // Without a server there is no file.
+        assert has_error(collect_in(folder, ["--socket", "$folder/target"]), "SERVER_NOT_RUNNING")
+        for wrong in ["--names", "--with-names --with-names", "own/app", "--with-names x"] { assert has_error(collect_in(folder, wrong.split(" ")), "WRONG_USE") }
+        assert std.sys.Fs.list(folder)?.len() == 64
+    }
+}
+
+test "a report that does not fit leaves no file" {
+    provide { std.sim.SimDisk, FullDisk, std.sys.SimFs } {
+        std.sys.Fs.make_dir_all("/data/uploads")?
+        assert (try save_new("/data/uploads/report", std.text.repeat("x", 200))).is_err() && !std.sys.Fs.exists("/data/uploads/report")?
+    }
+}
+
+test "a report only reads" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert call_tool("pause", "").contains("\"changed\":true")
+        let (log, left) = (text_of("/data/changes.log"), left_now()?)
+        for args in ["", "{}", "{\"with_names\":true}"] {
+            let text = call_tool("report", args)
+            let report = std.json.decode<Collected>(text)?
+            assert report.ok && report.limit == .Some(50 * GB) && report.used == .Some(0) && report.with_names == args.contains("true")
+        }
+        assert text_of("/data/changes.log") == log && left_now()? == left && !std.sys.Fs.exists("/data/events.log")?
+        for wrong in ["{\"with_names\":1}", "{\"names\":true}", "x"] { assert call_tool("report", wrong).contains("\"code\":\"WRONG_USE\"") }
+        // What cannot be read is said, and does not stop the report.
+        std.sys.Fs.make_dir_all("/data/events.log")?
+        assert !std.json.decode<Collected>(call_tool("report", ""))?.events_complete
+        std.sys.Fs.remove_tree("/data")?
+        let report = std.json.decode<Collected>(collect_checked("/data", ""))?
+        assert !report.faults_complete && report.checked != "" && report.faults.len() == 1 && report.faults[0].about == "."
+    }
+}
+
+test "a report shows the last check" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Disk.False(500 * GB) } {
+        let heal = new_heal()
+        defer free_heal(move heal)
+        let call = ToolCall { tool: "report" }
+        let damaged = save_bytes("/data", "u1", "damaged")?
+        let later = save_bytes("/data", "u2", "later")?
+        damage("/data", damaged)?
+        std.sys.write_text("/data/uploads/$HIDDEN_SECRET", "half")?
+        // No check has ended, and the report starts none.
+        for _ in 0..2 {
+            let report = std.json.decode<Collected>(collect_answer("/data", heal, call))?
+            assert report.checked == "" && !report.checking && !report.faults_complete && report.faults.is_empty()
+        }
+        for (is_asked, is_running) in [(true, false), (false, true), (false, false)] {
+            std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h =>
+                h.is_asked = is_asked
+                h.is_running = is_running
+            }
+            assert std.json.decode<Collected>(collect_answer("/data", heal, call))?.checking == (is_asked || is_running)
+        }
+        watch_saves("/data", heal) { _ => false }
+        wait_minutes(61)
+        check_store("/data", heal) { _ => false }
+        let ended = std.time.format_rfc3339(std.sys.Clock.wall())
+        wait_minutes(5)
+        // The report does not look at the store itself.
+        damage("/data", later)?
+        let text = collect_answer("/data", heal, call)
+        let report = std.json.decode<Collected>(text)?
+        assert report.checked == ended && !report.checking && report.faults_complete && first_leak(text, [HIDDEN_SECRET]) == ""
+        assert report.faults.map { f => "${f.code} ${f.about}" } == ["CHECKSUM_MISMATCH version-1", "UPLOAD_LEFTOVER upload-1"]
+        // After two repairs in an hour, `doctor` has another code for it, and so has the report.
+        std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => for _ in 0..2 { h.repaired.push((damaged.to_text(), std.sys.Clock.now())) } }
+        assert std.json.decode<Collected>(collect_answer("/data", heal, call))?.faults.map { f => f.code.clone() } == ["REPAIR_STOPPED", "UPLOAD_LEFTOVER"]
+        // What was repaired is gone.
+        replace_fault(heal, .DamagedBlob { digest: damaged }, .None)
+        assert std.json.decode<Collected>(collect_answer("/data", heal, call))?.faults.len() == 1
+    }
+}
+
+test "a report does not wait for a check" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        // 3 GB take a minute at 50 MB a second. The file uses almost no space on the disk.
+        let d = Digest.of("large")
+        std.sys.Fs.make_dir_all(blob_folder(root, d))?
+        let fd = std.sys.Fs.open(blob_path(root, d), .ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, 3 * GB, std.bytes.of_str("x"))?
+        provide { Space.Endless, Catalog.Files(root), Disk.False(500 * GB), Manage.Server(root, 0) } {
+            let slowest = with_checks({ => try {
+                must(!collected("")?.checking, "a check that nobody asked for")?
+                let _ = health("")?
+                let slowest: u64 = 0
+                for _ in 0..50 {
+                    let asked = std.sys.Clock.now()
+                    let report = collected("")?
+                    must(report.checking && report.checked == "" && !report.faults_complete, "the answer")?
+                    slowest = std.num.max(slowest, std.sys.Clock.now() - asked)
+                    pause()
+                }
+                slowest
+            } })?
+            assert slowest < 1_000_000_000
+        }
+    }
+}
+
+test "a report says what it left out" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Space.Endless, Catalog.Files("/data"), Disk.False(500 * GB) } {
+        // The longest names that are possible.
+        let name = "own/${std.text.repeat("a", 251)}"
+        let tag = std.text.repeat("t", 124)
+        std.sys.Fs.make_dir_all(tag_folder("/data", name))?
+        for i in 100u64..350 { std.sys.write_text("${tag_folder("/data", name)}/$tag$i", "x")? }
+        for i in 100u64..750 { add_line("/data", if i < 200 { "events.log.1" } else { "events.log" }, std.json.encode(Event { time: "2026-12-28T10:00:00.${i}Z", event: "stored file cannot be read", about: "$name:$tag$i@${Digest.of("a").to_text()}", code: "UPSTREAM_RATE_LIMITED" }), .Fast)? }
+        for args in ["", "{\"with_names\":true}"] {
+            let text = collect_checked("/data", args)
+            let report = std.json.decode<Collected>(text)?
+            assert text.len() < MAX_TOOL_ANSWER / 2
+            assert report.faults.len() == 200 && report.more_faults == 50 && report.events.len() == 200 && report.more_events == 450
+            // The newest is the first.
+            assert report.events[0].time == "2026-12-28T10:00:00.749Z" && when(report.events[199].time) == when("2026-12-28T10:00:00.55Z")
+        }
+        // The older file counts when the newer one has only a few.
+        std.sys.write_text("/data/events.log", "")?
+        let report = std.json.decode<Collected>(collect_checked("/data", ""))?
+        assert report.events.len() == 100 && report.more_events == 0
+    }
+}
+
+test "only a whole image is one" {
+    let d = Digest.of("a").to_text()
+    for (text, name, tag, digest) in [
+        ("own/app", "own/app", "", ""),
+        ("own/app:1", "own/app", "1", ""),
+        ("ghcr.io/a/b@$d", "ghcr.io/a/b", "", d.clone()),
+        ("docker.io/library/a:1@$d", "docker.io/library/a", "1", d.clone()),
+    ] { assert read_about(text) == .Some((name.clone(), tag.clone(), digest.clone())) }
+    for text in ["", "app", "nginx:1", "quay.io/a/b", "own/", "own/App", "own/a b", "own/app:", "own/app:a b", "own/app@", "own/app@sha256:1", "own/app@$d@$d", "own/app@$d x"] { assert read_about(text).is_none() }
+}
+
+test "a time from the log is only a time" {
+    let words = Words { with_names: false, given: Map.new(), counts: Map.new() }
+    for (time, shown) in [
+        ("2026-12-28T10:00:00Z", "2026-12-28T10:00:00Z"),
+        ("2026-12-28T12:00:00+02:00", "2026-12-28T10:00:00Z"),
+        ("", "unknown"),
+        ("Zitronenfalter", "unknown"),
+        ("2026-12-28T10:00:00Z Zitronenfalter", "unknown"),
+        ("9999-12-31T23:59:59Z", "unknown"),
+    ] { assert collect_event(mut words, std.json.encode(Event { time: time.clone(), event: "start", about: "df" })).time == shown }
+}
+
+test "a report knows every event and every code" {
+    provide { std.sys.SystemFs } {
+        let events: u64 = 0
+        for file in std.sys.Fs.list("src")? {
+            if !file.name.ends_with(".blood") || file.name.ends_with("_tests.blood") { continue }
+            let parts = std.sys.Fs.read_text("src/${file.name}")?.split("Event { event: \"")
+            for i in 1..parts.len() {
+                let event = parts[i].split("\"")[0].clone()
+                // `Event { event: "", .. }` stands for a line that cannot be read.
+                if event == "" { continue }
+                events += 1
+                assert is_known_event(event)
+            }
+        }
+        let codes: u64 = 0
+        for line in std.sys.Fs.read_text("docs/errors.md")?.split("\n") {
+            if !line.starts_with("| `") { continue }
+            codes += 1
+            assert is_known_code(line.split("`")[1])
+        }
+        assert events > 30 && codes > 40
+    }
+    assert !is_known_event("") && !is_known_event("Start") && !is_known_code("") && !is_known_code("NAME_UNKNOWN")
+}
+
+test "a report names the processor" {
+    assert processor_name("x86_64\n") == "x86-64" && processor_name("aarch64\n") == "arm64" && processor_name("arm64\n") == "arm64" && processor_name("$HIDDEN_USER\n") == "unknown"
+    provide { std.sys.Host, Disk.Df(".") } { assert Disk.processor() != "unknown" }
+}

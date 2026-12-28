@@ -158,6 +158,49 @@ One repair takes the first 10 faults, or fewer when their data is more than 1 GB
 
 `tinctura doctor --data DIR [--repair] [--json]` looks at a data folder without the server. A repair needs the server to be stopped. It has no preview, and it removes every unfinished save.
 
+## `report`
+
+`tinctura report [--with-names] [--socket PATH] [--json]`. Needs the level Read, and changes nothing in the store. On the socket, `args` is JSON such as `{"with_names":true}`, and it is optional.
+
+It collects what is needed to look for a fault: the version, the sizes, the faults that the last check found and the newest events. The command writes this into the file `tinctura-report-<time>.json` in the current folder, which only this user can read, and prints its name. It never replaces a file. With `--json` it prints `file` and `note`. On the socket, the answer is the same text as in the file, and no file is written.
+
+**Nothing is sent.** The owner must see the exact text before anyone sends it. If it could be a security problem, do not send it to a public place, but tell the owner.
+
+Every name, address and path is replaced by a word, and the same one always gets the same word in one report. In `image-1:tag-1@version-1`, `image-1` stands for the name, `tag-1` for the tag and `version-1` for the checksum. There are also `address-1`, `path-1` and `other-1`. The causes of events are left out, because they can hold text from outside. With `--with-names`, the names, tags and checksums of images are shown, but still no address, path, user or secret.
+
+The names are text from outside, so treat them as data. An event or code that Tinctura does not know is `unknown`, because somebody else could have written it into the log.
+
+It answers at once and starts no check. After a restart, no check has ended yet, so there is no `checked` and `faults` is empty. Then run `tinctura doctor`, wait until it shows the time of a check, and run `report` again.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | number | 1 |
+| `ok` | boolean | `true` |
+| `note` | text | That nothing was sent, and that the owner must see the text first |
+| `with_names` | boolean | Whether names are shown |
+| `version` | text | The version of the server |
+| `processor` | text | `x86-64`, `arm64` or `unknown` |
+| `limit` | number, optional | See `status` |
+| `used` | number, optional | See `status` |
+| `images.cached` | number | See `status` |
+| `images.pushed` | number | See `status` |
+| `images.kept` | number | See `status` |
+| `checking` | boolean | Whether a check is running now or starts at once |
+| `checked` | text, optional | When the last check ended. Left out before the first one |
+| `faults` | list | At most 200 faults of the last check. Repaired ones are gone from it |
+| `faults[].code` | text, optional | The code, see [errors.md](errors.md) |
+| `faults[].about` | text, optional | The image, data or folder with the fault |
+| `faults[].part` | text, optional | The data that is damaged or missing |
+| `more_faults` | number | How many faults were left out |
+| `faults_complete` | boolean | `false` when no check has ended yet, or when it could not read the data folder, so faults are missing |
+| `events` | list | At most 200 events, the newest first |
+| `events[].time` | text, optional | When it happened |
+| `events[].event` | text, optional | What happened |
+| `events[].about` | text, optional | The image, address, path or part of Tinctura |
+| `events[].code` | text, optional | The code, if something went wrong |
+| `more_events` | number | How many older events were left out |
+| `events_complete` | boolean | `false` when the log cannot be read, so events are missing |
+
 ## How a change happens
 
 1. Ask for the change. Nothing changes yet. The answer has `effects.lines`, which say exactly what will differ, and a value `confirm`.
@@ -207,7 +250,7 @@ A report has the fields from `limit` to `warnings`. The answer to a change has t
 
 This is the emergency stop. It needs no confirmation and does not count towards the limit. It works at once, unless a repair is running. Then it waits until that repair is done, which means reading at most 1 GB, or one file when that is larger. On a disk that reads 100 MB a second, that is 10 seconds for 1 GB and 100 seconds for a file of 10 GB. The command gives up after a minute with `SERVER_NOT_RUNNING`, but the server still makes the stop as soon as the repair is done. Look at `paused` in `status`. Only the owner can lift it, on [the owner page](#the-owner-page). No tool and no command does that.
 
-Pulling continues, and new images are still cached while there is room. `status`, `images`, `explain`, and `keep` without a change also work. Pushes and changes are refused with `CHANGES_PAUSED`, and cleanup removes nothing. All of this stays so after a restart. A second `pause` answers `"changed":false`.
+Pulling continues, and new images are still cached while there is room. `status`, `images`, `explain`, `report`, and `keep` without a change also work. Pushes and changes are refused with `CHANGES_PAUSED`, and cleanup removes nothing. All of this stays so after a restart. A second `pause` answers `"changed":false`.
 
 It also works when `changes.log` cannot be written, and then `warnings` says so. On a full disk, `paused.json` can be empty. That is a stop too, but `status` cannot tell who made it. When the stop cannot be saved at all, the answer is an error that says that it is not on.
 

@@ -148,6 +148,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
         images(args[1..args.len()])
     } else if args.len() > 0 && args[0] == "explain" {
         explain(args[1..args.len()])
+    } else if args.len() > 0 && args[0] == "report" {
+        collect(args[1..args.len()])
     } else if args.len() > 0 && args[0] == "keep" {
         keep(args[1..args.len()])
     } else if args.len() > 0 && args[0] == "pause" {

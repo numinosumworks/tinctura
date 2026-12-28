@@ -68,6 +68,12 @@ target/tinctura images --socket ./data/tinctura.sock
 target/tinctura explain nginx:1.29 --socket ./data/tinctura.sock
 ```
 
+When something is wrong, collect it in one file. It has no names of images and no addresses, unless you add `--with-names`. Nothing is sent. Read the file before you or an agent sends it to anyone:
+
+```sh
+target/tinctura report --socket ./data/tinctura.sock
+```
+
 **The owner page** lifts the emergency stop and sets how many changes an hour are possible. It needs the owner code, which only you know. To set the code, print a link that works once, and open it in a browser on the same computer:
 
 ```sh
