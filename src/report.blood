@@ -63,11 +63,11 @@ const COLLECTED: u64 = 200
 /// Whether Tinctura logs this event. Any other text in the log file can come from somebody else.
 fn is_known_event(text: str) -> bool {
     match text {
-        "cleanup stopped" | "delete not finished" | "disk size not known" | "disk use not known" | "download failed"
+        "cleanup stopped" | "delete not finished" | "deleted entry damaged" | "disk size not known" | "disk use not known" | "download failed"
         | "downloaded" | "folder cannot be read" | "image pushed" | "image saved" | "last use not saved"
         | "machine turned away" | "owner code cannot be read" | "owner code not saved"
         | "owner code set" | "owner page" | "push failed" | "push refused" | "pushing allowed"
-        | "pushing is off" | "request failed" | "saved image served" | "start" | "stop"
+        | "pushing is off" | "request failed" | "restore not finished" | "saved image served" | "start" | "stop"
         | "stored data is damaged" | "stored file cannot be read" | "tag not saved"
         | "unused data removed" | "wrong owner code" => true,
         _ => false,
@@ -77,14 +77,14 @@ fn is_known_event(text: str) -> bool {
 /// Whether docs/errors.md explains this code.
 fn is_known_code(text: str) -> bool {
     match text {
-        "APPROVAL_NEEDED" | "BLOB_MISSING" | "BLOB_UNREADABLE" | "CANNOT_LISTEN" | "CHANGES_NOT_SAFE" | "CHANGES_PAUSED"
+        "BLOB_MISSING" | "BLOB_UNREADABLE" | "CANNOT_LISTEN" | "CHANGES_NOT_SAFE" | "CHANGES_PAUSED"
         | "CHANGE_LIMIT_DAMAGED" | "CHANGE_LIMIT_REACHED" | "CHECKSUM_MISMATCH" | "DATA_UNREADABLE"
-        | "DISK_LIMIT_REACHED" | "FOLDER_UNREADABLE" | "IMAGE_INCOMPLETE" | "IMAGE_NOT_FOUND"
+        | "DELETED_ENTRY_DAMAGED" | "DISK_LIMIT_REACHED" | "FOLDER_UNREADABLE" | "IMAGE_INCOMPLETE" | "IMAGE_NOT_FOUND"
         | "INVALID_NAME" | "INVALID_RANGE" | "KEEP_LIST_DAMAGED" | "MANIFEST_NOT_USABLE"
         | "MANIFEST_TOO_LARGE" | "NAME_NOT_OWN" | "NOT_ALLOWED" | "NOT_CHECKED_YET" | "NOT_SUPPORTED"
-        | "OWNER_CODE_DAMAGED" | "OWNER_CODE_NOT_SET" | "OWNER_CODE_SET" | "OWNER_CODE_WRONG" | "PARTS_MISSING"
+        | "OWNER_CODE_DAMAGED"  | "OWNER_CODE_SET" | "OWNER_CODE_WRONG" | "PARTS_MISSING"
         | "PREVIEW_OUTDATED" | "PUSH_NOT_ALLOWED" | "REPAIR_STOPPED" | "REPORT_NOT_SAVED" | "SERVER_NOT_RUNNING" | "STORE_FAILED"
-        | "STORE_IN_USE" | "TAG_DAMAGED" | "TOO_MANY_CONNECTIONS" | "TOO_MANY_REQUESTS" | "TOO_MANY_UPLOADS"
+        | "STORE_IN_USE" | "TAG_DAMAGED" | "TOO_MANY_CONNECTIONS"  | "TOO_MANY_UPLOADS"
         | "UNKNOWN_COMMAND" | "UPLOAD_LEFTOVER" | "UPLOAD_NOT_FOUND" | "UPLOAD_OUT_OF_ORDER"
         | "UPSTREAM_NOT_ALLOWED" | "UPSTREAM_RATE_LIMITED" | "UPSTREAM_UNREACHABLE" | "WRONG_USE" => true,
         _ => false,
@@ -95,10 +95,17 @@ fn is_known_code(text: str) -> bool {
 /// folder.
 fn is_known_place(text: str) -> bool {
     match text {
-        "." | "blobs" | "connections" | "deleting.json" | "df" | "images" | "keep.json" | "owner page" | "owner.json" | "tags"
+        "." | "blobs" | "connections" | "deleted" | "df" | "images" | "keep.json" | "owner page" | "owner.json" | "tags"
         | "uploads" => true,
         _ => false,
     }
+}
+
+/// Such as `deleted/3.json`, which has only a number of Tinctura.
+fn is_entry_file(text: str) -> bool {
+    let start = "$DELETED/"
+    if !text.starts_with(start) || !text.ends_with(".json") || text.len() < start.len() + 5 { return false }
+    text == entry_file(std.num.parse_u64(text[start.len()..text.len() - 5]) ?? 0)
 }
 
 /// The words that stand for names, addresses and paths. The same text always gets the same word.
@@ -134,7 +141,7 @@ fn Words.version(mut w: Words, digest: str) -> str { if w.with_names { digest.cl
 
 /// The word for what an event is about. Only what is surely an image is ever shown as one.
 fn Words.about(mut w: Words, text: str) -> str {
-    if text == "" || is_known_place(text) { return text.clone() }
+    if text == "" || is_known_place(text) || is_entry_file(text) { return text.clone() }
     if read_about(text) is .Some((name, tag, digest)) { return w.image(name, tag, digest) }
     if (try std.sys.SocketAddr.parse(text)).is_ok() { return w.of("address", text) }
     w.of(if text.contains("/") { "path" } else { "other" }, text)

@@ -22,7 +22,7 @@ Tinctura keeps copies of the images you pull and stores the ones you build, so y
 - Stay under a disk limit by itself
 - Find and repair its own faults with `tinctura doctor`
 
-An agent does the work. Tinctura itself enforces what that agent may do, and deleting an image, adding a login or upgrading needs the owner's approval.
+An agent does the work. Tinctura itself enforces what that agent may do, and adding a login or upgrading needs the owner's approval. A deleted image can be brought back for 7 days.
 
 ## Try it
 
@@ -74,13 +74,22 @@ When something is wrong, collect it in one file. It has no names of images and n
 target/tinctura report --socket ./data/tinctura.sock
 ```
 
-Cleanup never removes images that you pushed. To delete one, ask for it, or let an agent ask. Nothing is deleted until you approve it on the owner page:
+Cleanup never removes images that you pushed. You or an agent can delete one. The first answer only shows what goes, and the command that it ends with deletes it:
 
 ```sh
-target/tinctura request delete own/app:1 --socket ./data/tinctura.sock
+target/tinctura delete own/app:1 --socket ./data/tinctura.sock
 ```
 
-**The owner page** approves deletes, lifts the emergency stop and sets how many changes an hour are possible. It needs the owner code, which only you know. To set the code, print a link that works once, and open it in a browser on the same computer:
+**A delete can be undone for 7 days.** The image is gone at once, but its data stays on the disk until then. Without a number, this lists what can be restored:
+
+```sh
+target/tinctura restore --socket ./data/tinctura.sock
+target/tinctura restore 1 --socket ./data/tinctura.sock
+```
+
+**An agent must ask you first.** Tinctura tells it to show you what goes, to warn you, and to wait for your yes in the chat. Tinctura itself cannot check that it did. After 7 days, the image is gone for good.
+
+**The owner page** lifts the emergency stop and sets how many changes an hour are possible. It needs the owner code, which only you know. To set the code, print a link that works once, and open it in a browser on the same computer:
 
 ```sh
 target/tinctura owner-link --data ./data
@@ -127,7 +136,7 @@ Measured on GitHub's machines on 2026-12-28, at the end of build plan 3. Every c
 | [Build plan 1](docs/plans/1-proof-and-image-store.md) | The first of five plans, done: the test and the image store |
 | [Build plan 2](docs/plans/2-pull-and-cache.md) | The second, done: pull images through Tinctura, also offline |
 | [Build plan 3](docs/plans/3-push-and-cleanup.md) | The third, done: store images you push, and stay under a disk limit |
-| [Build plan 4](docs/plans/4-agent-interface.md) | The fourth: tools for agents, and approvals by the owner |
+| [Build plan 4](docs/plans/4-agent-interface.md) | The fourth: tools for agents, and what only the owner may do |
 | [Build plan 5](docs/plans/5-install-and-release.md) | The fifth: install, connect, upgrade and the first release |
 | [Errors](docs/errors.md) | Every error code, its cause and its repair |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |

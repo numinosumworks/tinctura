@@ -112,7 +112,7 @@ The owner sets the owner code on that page during installation. The agent never 
 
 ### Emergency stop and limits
 
-`tinctura pause` blocks every change while images keep being served (G5). The owner and the agent can both use it, but only the owner can lift it, on the approval page. Requests that arrive in the meantime get the error `CHANGES_PAUSED`.
+`tinctura pause` blocks every change while images keep being served (G5). The owner and the agent can both use it, but only the owner can lift it, on the owner page. Requests that arrive in the meantime get the error `CHANGES_PAUSED`.
 
 An agent can make at most 10 changes an hour (G6). After that it gets `CHANGE_LIMIT_REACHED` with the time it may continue. The owner can change this number, and testing decides whether 10 is right.
 
@@ -223,7 +223,7 @@ Large uploads are the biggest technical risk, because Blood’s web server keeps
 
 ### Left to the builder
 
-File layout inside the data folder, the index tables, names of internal packages, wording of messages and the look of the approval page.
+File layout inside the data folder, the index tables, names of internal packages, wording of messages and the look of the owner page.
 
 ## Sources
 

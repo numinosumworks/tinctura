@@ -1,0 +1,832 @@
+namespace tinctura
+
+fn tool_call(tool: str, args: str, confirm: str) -> str needs { Manage } { Manage.call(Caller { uid: 1, user: "agent" }, ToolCall { tool: tool.clone(), args: args.clone(), confirm: confirm.clone() }) }
+
+fn delete_call(image: str, confirm: str) -> str needs { Manage } { tool_call("delete", std.json.encode(DeleteArgs { image: image.clone() }), confirm) }
+
+fn restore_call(number: u64, confirm: str) -> str needs { Manage } { tool_call("restore", "{\"number\":$number}", confirm) }
+
+/// Deletes with preview and confirm, and returns the last answer.
+fn delete_now(image: str) -> str needs { Manage } {
+    let shown = delete_call(image, "")
+    if confirm_in(shown) == "" { shown } else { delete_call(image, confirm_in(shown)) }
+}
+
+fn restore_now(number: u64) -> str needs { Manage } {
+    let shown = restore_call(number, "")
+    if confirm_in(shown) == "" { shown } else { restore_call(number, confirm_in(shown)) }
+}
+
+fn is_changed(answer: str) -> bool { answer.contains("\"changed\":true") }
+
+fn deleted_now() -> Vec<DeletedReport> needs { Manage } fails { std.json.Bad } { std.json.decode<RestoreList>(tool_call("restore", "", ""))?.deleted }
+
+/// The whole answer of the registry.
+fn asked_for(path: str) -> str needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    with_server(Limits {}, { port => try { ask(port, request("GET", path))? } })?
+}
+
+const WEEK_MINUTES: i64 = 10_080
+
+/// The size of all stored data.
+fn stored_bytes(root: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sum: u64 = 0
+    for path in all_paths("$root/blobs")? {
+        let found = std.sys.Fs.stat(path)?
+        if found.kind == .File { sum += found.len }
+    }
+    sum
+}
+
+fn is_listed(root: str, name: str, d: Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists(record_path(root, name, d))? }
+
+/// Pushes an image for three processors, as Docker does: the index gets the tag.
+fn add_index(root: str, name: str, version: str) -> Digest needs { Catalog, std.sys.Fs } fails { std.sys.IoError, InvalidName, NotStored, BadManifest, DigestMismatch } {
+    let index = save_version(root, version)?
+    for cpu in "amd64 arm64 riscv64".split(" ") { Catalog.add(name, .None, manifest_of(version, cpu))? }
+    Catalog.add(name, .Some(version.clone()), index)?
+    index
+}
+
+test "a delete can be undone" {
+    for is_restarted in [false, true] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks, Disk.False(500 * GB), Space.Endless, Registry.False(no_upstream()) } {
+            std.sys.Fs.make_dir_all("/data")?
+            let index = Digest.of(index_of("v1"))
+            let paths: Vec<str> = ["/v2/own/app/manifests/v1", "/v2/own/app/manifests/${index.to_text()}"]
+            for cpu in "amd64 arm64 riscv64".split(" ") {
+                let files = image_files("v1", cpu)
+                paths.push("/v2/own/app/manifests/${Digest.of(files[3]).to_text()}")
+                for i in 0u64..3 { paths.push("/v2/own/app/blobs/${Digest.of(files[i]).to_text()}") }
+            }
+            let before: Vec<str> = []
+            let tags = ""
+            provide { Log.Files("/data"), Downloads.Live("/data"), Catalog.Files("/data"), Site.Cache("/data"), Manage.Server("/data", 0) } {
+                let _ = add_index("/data", "own/app", "v1")?
+                for path in paths { before.push(asked_for(path)?) }
+                assert before.all { answer => answer.starts_with("HTTP/1.1 200 ") }
+                tags = asked_for("/v2/own/app/tags/list")?
+                wait_minutes(120)
+                let bytes = stored_bytes("/data")?
+                let preview = delete_call("own/app:v1", "")
+                let lines = effects_in(preview)?
+                assert lines[0].starts_with("This is destructive.") && lines[0].contains("until the same time on 1970-01-08 (UTC)")
+                assert preview.contains("exactly $bytes bytes") && preview.contains("3 images inside it") && preview.contains("nobody can pull it")
+                assert deleted_now()?.is_empty() && tag_of("/data", "own/app", "v1").is_some()
+                let done = delete_call("own/app:v1", confirm_in(preview))
+                assert is_changed(done) && done.contains("\"action\":\"restore 1\"")
+                assert tag_of("/data", "own/app", "v1").is_none() && !is_listed("/data", "own/app", index)? && Catalog.all().is_empty() && stored_bytes("/data")? == bytes
+                let list = deleted_now()?
+                assert list.len() == 1 && list[0].number == 1 && list[0].image == "own/app:v1" && list[0].digest == index.to_text() && list[0].tags == ["v1"] && list[0].size == bytes && list[0].by == "agent"
+                assert list[0].time.starts_with("1970-01-01T02:00") && list[0].until.starts_with("1970-01-08T02:00")
+                let state = std.json.decode<StatusReport>(call_tool("status", ""))?
+                assert state.deleted.count == 1 && state.deleted.size == bytes && state.deleted.next_removal == list[0].until
+                assert status_text(state).contains("Deleted images that can be restored: 1")
+                for name in ["own/app", "own/app:v1"] {
+                    let known = explained(name)?
+                    assert known.known && !known.stored && known.deleted.len() == 1 && known.deleted[0].by == "agent" && known.events.any({ e => e.event == "delete done" && e.cause.contains("agent deleted it") })
+                    let text = explain_text(known)
+                    assert text.contains("tinctura restore 1") && text.contains(list[0].until) && text.contains("deleted by \"agent\"")
+                }
+                assert explained("own/app:v2")?.deleted.is_empty() && !explained("own/other")?.known
+                let answers: Vec<(str, str)> = [("delete", preview), ("delete", done), ("restore", tool_call("restore", "", "")), ("restore", restore_call(1, "")), ("status", call_tool("status", ""))]
+                for (tool, answer) in answers { assert (provide { std.sys.SystemFs } { differs_from_docs(tool, answer)? }) == "" }
+            }
+            wait_minutes(if is_restarted { 5 * 24 * 60 } else { 5 })
+            provide { Log.Files("/data"), Downloads.Live("/data"), Catalog.Files("/data"), Site.Cache("/data"), Manage.Server("/data", 0) } {
+                Catalog.load()
+                let shown = restore_call(1, "")
+                assert shown.contains("comes back") && shown.contains("own/app:v1") && Catalog.all().is_empty()
+                assert restore_call(1, "0000000000000000").contains("PREVIEW_OUTDATED") && Catalog.all().is_empty()
+                assert is_changed(restore_call(1, confirm_in(shown)))
+                assert deleted_now()?.is_empty() && !std.sys.Fs.exists("/data/deleted/1.json")?
+                assert explained("own/app:v1")?.events.any { e => e.event == "restore done" && e.cause.contains("agent restored it") }
+                // Before and after, by whom.
+                let log = logged_by_users("/data")?
+                assert log.map({ c => "${c.user} ${c.action} ${c.target} ${c.result}" }) == ["agent delete own/app:v1 ", "agent delete own/app:v1 done", "agent restore own/app:v1 ", "agent restore own/app:v1 done"]
+                assert log[0].lines.any { l => l.contains("destructive") }
+                // It cannot be done twice.
+                assert restore_call(1, "").contains("IMAGE_NOT_FOUND")
+            }
+            provide { Log.Files("/data"), Downloads.Live("/data"), Catalog.Files("/data"), Site.Cache("/data") } {
+                Catalog.load()
+                // Every byte of every answer is the same, also after another restart.
+                for i in 0..paths.len() { assert asked_for(paths[i])? == before[i] }
+                assert asked_for("/v2/own/app/tags/list")? == tags && Catalog.all().len() == 4
+                wait_minutes(2 * WEEK_MINUTES)
+                let _ = Catalog.remove_leftovers()
+                assert files_left("/data", "v1", "amd64") == 4
+            }
+        }
+    }
+}
+
+test "a deleted image cannot be pulled" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks, Disk.False(500 * GB), Space.Endless, Registry.False(no_upstream()) } {
+        std.sys.Fs.make_dir_all("/data")?
+        let index = Digest.of(index_of("v1")).to_text()
+        let arm = manifest_of("v1", "arm64").to_text()
+        for start in 0u64..4 {
+            provide { Log.Files("/data"), Downloads.Live("/data"), Catalog.Files("/data"), Site.Cache("/data"), Manage.Server("/data", 0) } {
+                if start == 0 {
+                    let _ = add_index("/data", "own/app", "v1")?
+                    add_app("/data", "own/app", "2", "a")?
+                    wait_minutes(120)
+                    assert asked_for("/v2/own/app/manifests/v1")?.starts_with("HTTP/1.1 200 ") && is_changed(delete_now("own/app:v1"))
+                }
+                // Also when the list of images cannot be read whole.
+                if start == 2 { std.sys.write_text("/data/tags/own/app/_tags/bad", "x")? }
+                if start > 0 { Catalog.load() }
+                for path in ["own/app/manifests/v1", "own/app/manifests/$index", "own/app/manifests/$arm", "own/app/blobs/$index", "own/app/blobs/$arm", "own/other/manifests/$index", "own/other/blobs/$index", "library/app/blobs/$index", "library/app/blobs/$arm"] {
+                    let answer = asked_for("/v2/$path")?
+                    assert answer.starts_with("HTTP/1.1 404 ") && !answer.contains("schemaVersion")
+                }
+                assert !asked_for("/v2/library/app/manifests/$index")?.starts_with("HTTP/1.1 200 ")
+                assert !asked_for("/v2/own/app/tags/list")?.contains("v1") && !asked_for("/v2/own/app/referrers/$arm")?.contains(arm)
+                assert asked_for("/v2/own/app/manifests/2")?.starts_with("HTTP/1.1 200 ") && !call_tool("images", "").contains(index)
+                if start == 3 {
+                    // Another image that has it makes it available again, but not under the old name.
+                    Catalog.add("own/new", .Some("n"), manifest_of("v1", "arm64"))?
+                    assert asked_for("/v2/own/new/blobs/$arm")?.starts_with("HTTP/1.1 200 ") && asked_for("/v2/own/new/manifests/n")?.starts_with("HTTP/1.1 200 ")
+                }
+            }
+        }
+    }
+}
+
+test "deleted data stays for seven days" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB) } {
+        std.sys.Fs.make_dir_all("/data")?
+        let one = manifest_of("1", "a")
+        provide { Log.Files("/data"), Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            add_app("/data", "own/app", "2", "a")?
+            add_app("/data", CACHED, "3", "b")?
+            wait_minutes(120)
+            assert is_changed(delete_now("own/app:1"))
+            // The store is full, so cleanup removes what it can.
+            set_limit("/data", 1, [])?
+            for _ in 0..6 { let _ = Catalog.remove_oldest() }
+            let _ = has_no_room(1)?
+            Space.tidy()
+            assert files_left("/data", "3", "b") == 0 && files_left("/data", "1", "a") == 4 && files_left("/data", "2", "a") == 4
+        }
+        for day in 1u64..=6 {
+            wait_minutes(24 * 60)
+            provide { Log.Files("/data"), Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
+                Catalog.load()
+                wait_minutes(61)
+                for _ in 0..3 { let _ = Catalog.remove_oldest() }
+                assert Catalog.remove_leftovers() == 0
+                Space.tidy()
+                assert files_left("/data", "1", "a") == 4 && deleted_now()?.len() == 1
+            }
+            // A repair without the server knows whose data this is.
+            if day == 3 {
+                let s = CatalogState { images: Map.new(), manifests: Map.new(), deleted: [read_entry("/data", 1)?] }
+                let users = data_users("/data", mut s, Digest.of(image_files("1", "a")[2]))
+                assert users.len() == 1 && users[0].name == "own/app" && users[0].tags == ["1"]
+            }
+        }
+        provide { Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+            Catalog.load()
+            wait_minutes(61)
+            // Another image that needs the same data as a deleted one keeps it.
+            assert Catalog.users(Digest.of(image_files("1", "a")[2])).len() == 1
+            let until = std.time.parse_rfc3339(deleted_now()?[0].until)?.ns
+            std.sys.Clock.Test.advance(std.time.seconds((until - std.sys.Clock.wall().ns) / 1_000_000_000 - 1))
+            assert Catalog.remove_leftovers() == 0 && files_left("/data", "1", "a") == 4
+            wait_seconds(2)
+            // During an emergency stop, nothing goes.
+            std.sys.write_text("/data/paused.json", "")?
+            Space.tidy()
+            std.sys.Fs.remove("/data/paused.json")?
+            assert files_left("/data", "1", "a") == 4
+            let freed = Catalog.remove_leftovers()
+            assert freed == size_of("1", "a") - image_files("1", "a")[1].len()
+            assert files_left("/data", "1", "a") == 1 && files_left("/data", "2", "a") == 4 && deleted_now()?.is_empty() && !std.sys.Fs.exists("/data/deleted/1.json")?
+            let log = lines_of("/data/changes.log")?.filter { l => l.contains("remove for good") }
+            assert log.len() == 2 && log.all { l => l.contains("\"user\":\"tinctura\"") && l.contains("own/app:1") } && log[1].contains("7 days are over")
+            assert explained("own/app:1")?.events.any { e => e.event == "remove for good done" }
+            assert restore_call(1, "").contains("IMAGE_NOT_FOUND") && !is_listed("/data", "own/app", one)?
+        }
+    }
+    // Removing a cached image would free nothing while a deleted one needs the same data, so it stays.
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data") } {
+        add_app("/data", "own/app", "1", "a")?
+        add_app("/data", CACHED, "1", "a")?
+        let plan = Catalog.removal("own/app", "1", manifest_of("1", "a")) catch { Refused { .. } => assert false }
+        let _ = Catalog.remove(plan, "agent") catch { Refused { .. } => assert false }
+        wait_minutes(120)
+        assert Catalog.remove_oldest().is_none() && tag_of("/data", CACHED, "1").is_some()
+    }
+    // Without a log line, it stays.
+    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.False(500 * GB) } {
+        provide { Log.Nowhere, Catalog.Files("/data") } {
+            add_app("/data", "own/app", "1", "a")?
+            let plan = Catalog.removal("own/app", "1", manifest_of("1", "a")) catch { Refused { .. } => assert false }
+            let _ = Catalog.remove(plan, "agent") catch { Refused { .. } => assert false }
+        }
+        wait_minutes(2 * WEEK_MINUTES)
+        provide { Log.Full, Catalog.Files("/data") } {
+            Catalog.load()
+            wait_minutes(61)
+            assert Catalog.remove_leftovers() == 0 && files_left("/data", "1", "a") == 4 && Catalog.deleted().0.len() == 1
+        }
+    }
+}
+
+test "nobody can remove it earlier" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks, Disk.False(500 * GB), Registry.False(no_upstream()) } {
+        std.sys.Fs.make_dir_all("/data")?
+        save_code("/data")?
+        provide { Log.Files("/data"), Owner.Files("/data", .None), Downloads.Live("/data"), Catalog.Files("/data"), Space.Limited("/data"), Site.Cache("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            let d = manifest_of("1", "a").to_text()
+            wait_minutes(120)
+            assert is_changed(delete_now("own/app:1"))
+            // Every tool, also with every value that could name the image, and with a real confirm.
+            for tool in "status images explain doctor report keep delete restore pause request approve purge cleanup".split(" ") {
+                for args in ["", "{}", "{\"image\":\"own/app:1\"}", "{\"image\":\"own/app@$d\"}", "{\"name\":\"own/app:1\"}", "{\"number\":0}", "{\"number\":2}", "{\"number\":1,\"force\":true}", "{\"number\":1,\"delete\":true}", "{\"repair\":true}", "{\"limit\":\"1GB\"}", "{\"limit\":\"default\"}", "{\"remove\":\"own/app:1\"}", "{\"delete\":\"own/app:1\"}"] {
+                    let shown = tool_call(tool, args, "")
+                    if confirm_in(shown) != "" { let _ = tool_call(tool, args, confirm_in(shown)) }
+                }
+                std.sys.Fs.remove("/data/paused.json") ?? ()
+                Space.tidy()
+                assert files_left("/data", "1", "a") == 4 && std.sys.Fs.exists("/data/deleted/1.json")?
+            }
+            provide { std.sys.Clock.Live } {
+                for path in ["/lift", "/limit", "/approve", "/refuse", "/delete", "/restore"] { for fields in ["", "limit=1&", "number=1&"] { let _ = send_decision(path, fields, Manage.owner_view().checksum(), CODE)? } }
+                for method in ["DELETE", "PUT", "POST", "PATCH"] { for what in ["manifests/1", "manifests/$d", "blobs/$d", "blobs/${Digest.of(image_files("1", "a")[1]).to_text()}", "tags/1"] {
+                    let answer = with_server(Limits {}, { port => try { ask(port, "$method /v2/own/app/$what HTTP/1.1\r\nHost: tinctura\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")? } })?
+                    assert answer.starts_with("HTTP/1.1 4")
+                } }
+            }
+            assert files_left("/data", "1", "a") == 4 && Catalog.deleted().0.len() == 1
+        }
+    }
+}
+
+test "a delete needs a preview" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            for version in ["1", "2"] { add_app("/data", "own/app", version, "a")? }
+            add_app("/data", CACHED, "3", "a")?
+            wait_minutes(120)
+            let preview = delete_call("own/app:1", "")
+            let old = confirm_in(preview)
+            for confirm in ["0000000000000000", "yes", "true", "1", confirm_in(delete_call("own/app:2", ""))] {
+                assert delete_call("own/app:1", confirm).contains("PREVIEW_OUTDATED") && files_left("/data", "1", "a") == 4 && tag_of("/data", "own/app", "1").is_some()
+            }
+            // On the next day, it could be undone until another day, so the preview is outdated.
+            wait_minutes(24 * 60)
+            assert delete_call("own/app:1", old).contains("PREVIEW_OUTDATED") && tag_of("/data", "own/app", "1").is_some()
+            // Only pushed images, and only one that exists.
+            assert delete_now("$CACHED:3").contains("WRONG_USE") && delete_now("app:3").contains("removes pulled images by itself") && tag_of("/data", CACHED, "3").is_some()
+            for bad in ["", "own/app", "own/app:1@${manifest_of("1", "a").to_text()}", "own/app@x", "own/../app:1", "own/app:1 "] { assert delete_call(bad, "").contains("WRONG_USE") }
+            for (args, code) in [("", "WRONG_USE"), ("{}", "WRONG_USE"), ("{\"image\":\"own/app:1\",\"force\":true}", "WRONG_USE"), ("{\"image\":\"own/app:9\"}", "IMAGE_NOT_FOUND"), ("{\"image\":\"own/app@${manifest_of("9", "a").to_text()}\"}", "IMAGE_NOT_FOUND")] {
+                let answer = tool_call("delete", args, "")
+                assert answer.contains(code) && confirm_in(answer) == ""
+            }
+            assert deleted_now()?.is_empty() && logged_by_users("/data")?.is_empty() && left_now()? == .Some(10)
+            // A delete counts for the limit, and it waits during an emergency stop.
+            let shown = delete_call("own/app:1", "")
+            std.sys.write_text("/data/paused.json", "")?
+            assert delete_call("own/app:1", confirm_in(shown)).contains("CHANGES_PAUSED") && tag_of("/data", "own/app", "1").is_some()
+            std.sys.Fs.remove("/data/paused.json")?
+            assert is_changed(delete_call("own/app:1", confirm_in(shown))) && left_now()? == .Some(9)
+            std.sys.write_text("/data/paused.json", "")?
+            assert restore_now(1).contains("CHANGES_PAUSED") && tag_of("/data", "own/app", "1").is_none()
+        }
+        // Without its first line in the log, nothing goes.
+        provide { Log.Full, Catalog.Files("/full"), Manage.Server("/full", 0) } {
+            add_app("/full", "own/app", "1", "a")?
+            assert delete_now("own/app:1").contains("CHANGES_NOT_SAFE") && tag_of("/full", "own/app", "1").is_some()
+        }
+    }
+}
+
+test "the store changed after the preview" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            add_app("/data", "own/app", "2", "b")?
+            wait_minutes(120)
+            let old = manifest_of("1", "a")
+            // The tag moved: the answer shows what the same words would delete now.
+            let first = confirm_in(delete_call("own/app:1", ""))
+            set_tag("/data", "own/app", "1", manifest_of("2", "b"))?
+            let moved = delete_call("own/app:1", first)
+            assert moved.contains("PREVIEW_OUTDATED") && moved.contains(manifest_of("2", "b").to_text()) && tag_of("/data", "own/app", "1").is_some()
+            set_tag("/data", "own/app", "1", old)?
+            // Another tag, and another image that has it or its data.
+            set_tag("/data", "own/app", "more", old)?
+            let tagged = delete_call("own/app:1", first)
+            assert tagged.contains("PREVIEW_OUTDATED") && tagged.contains("other tags point to it: own/app:more")
+            remove_tags("/data", "own/app", ["more"], old)?
+            add_app("/data", "own/new", "3", "a")?
+            let shared = delete_call("own/app:1", first)
+            assert shared.contains("PREVIEW_OUTDATED") && shared.contains("exactly ${size_of("1", "a") - image_files("1", "a")[1].len()} bytes")
+            add_app("/data", "own/copy", "1", "a")?
+            let held = delete_call("own/app:1", first)
+            assert held.contains("PREVIEW_OUTDATED") && held.contains("own/copy@${old.to_text()}")
+            // Also when it changes after the last look, under the lock of the list.
+            for is_tag in [true, false] {
+                let plan = Catalog.removal("own/app", "1", old) catch { Refused { .. } => assert false }
+                if is_tag { set_tag("/data", "own/app", "more", old)? } else { set_tag("/data", "own/app", "1", manifest_of("2", "b"))? }
+                let why: Result<u64, Refused> = try Catalog.remove(plan, "agent")
+                let is_told = if why is .Err(r) { r.code == "PREVIEW_OUTDATED" && r.cause.contains("nothing was") && r.next[0].action == "delete own/app:1" } else { false }
+                assert is_told && tag_of("/data", "own/app", "1").is_some() && is_listed("/data", "own/app", old)?
+            }
+            assert deleted_now()?.is_empty()
+            // The same for restoring.
+            set_tag("/data", "own/app", "1", old)?
+            assert is_changed(delete_now("own/app@${old.to_text()}"))
+            let shown = confirm_in(restore_call(1, ""))
+            set_tag("/data", "own/app", "1", manifest_of("2", "b"))?
+            assert restore_call(1, shown).contains("PREVIEW_OUTDATED") && !is_listed("/data", "own/app", old)?
+            let plan = Catalog.returning(1) catch { Refused { .. } => assert false }
+            remove_tags("/data", "own/app", ["1"], manifest_of("2", "b"))?
+            assert (try Catalog.bring_back(plan)).is_err() && !is_listed("/data", "own/app", old)?
+        }
+    }
+}
+
+test "restoring over a newer tag" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            let old = manifest_of("1", "a")
+            set_tag("/data", "own/app", "also", old)?
+            wait_minutes(120)
+            assert is_changed(delete_now("own/app@${old.to_text()}"))
+            add_app("/data", "own/app", "2", "b")?
+            let newer = manifest_of("2", "b")
+            set_tag("/data", "own/app", "1", newer)?
+            let shown = effects_in(restore_call(1, ""))?
+            assert shown.any({ l => l.contains("stay as they are") && l.contains("own/app:1") }) && shown.any({ l => l.contains("point to it again: own/app:also") })
+            assert is_changed(restore_now(1))
+            assert tag_of("/data", "own/app", "1") == .Some(newer.clone()) && tag_of("/data", "own/app", "also") == .Some(old.clone()) && is_listed("/data", "own/app", old)? && files_left("/data", "1", "a") == 4
+            // Pushed again meanwhile: harmless.
+            assert is_changed(delete_now("own/app@${old.to_text()}"))
+            Catalog.add("own/app", .Some("also"), old)?
+            assert effects_in(restore_call(2, ""))?.any({ l => l.contains("is stored already") })
+            assert is_changed(restore_now(2)) && tag_of("/data", "own/app", "also") == .Some(old.clone()) && tag_of("/data", "own/app", "1") == .Some(newer.clone()) && deleted_now()?.is_empty()
+            // First only a tag went, and then the whole version. The first one alone brings it back.
+            set_tag("/data", "own/app", "third", old)?
+            assert is_changed(delete_now("own/app:third")) && is_changed(delete_now("own/app:also"))
+            let list = deleted_now()?
+            assert list.len() == 2 && list[1].image == "own/app:third" && !is_listed("/data", "own/app", old)?
+            assert is_changed(restore_now(list[1].number)) && tag_of("/data", "own/app", "third") == .Some(old.clone()) && is_listed("/data", "own/app", old)?
+            // Without all of its data, it is not brought back.
+            std.sys.Fs.remove(blob_path("/data", Digest.of(image_files("1", "a")[2])))?
+            assert restore_now(list[0].number).contains("IMAGE_INCOMPLETE") && tag_of("/data", "own/app", "also").is_none()
+        }
+    }
+}
+
+test "a wrong clock removes nothing early" {
+    let early: i64 = 0 - 24 * 400
+    let late: i64 = 24 * 400
+    let cases: Vec<(i64, i64, bool, bool)> = [(0, late, false, false), (0, early, false, false), (0, early, true, false), (early, 0, false, false), (early, 0, true, true), (late, 0, false, false), (late, 0, true, false)]
+    // Whether the clock is wrong during the delete or later, which way, and whether Tinctura restarts.
+    for (at_first, later, is_restarted, is_checked) in cases {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB) } {
+            // The test clock starts in 1970, so this is a year for which there is a past.
+            std.sys.Clock.Test.advance(std.time.seconds(86_400 * 800))
+            set_clock_ahead(at_first)?
+            provide { Clock.Shifted } {
+                provide { Catalog.Files("/data") } {
+                    add_app("/data", "own/app", "1", "a")?
+                    let plan = Catalog.removal("own/app", "1", manifest_of("1", "a")) catch { Refused { .. } => assert false }
+                    let _ = Catalog.remove(plan, "agent") catch { Refused { .. } => assert false }
+                    wait_minutes(120)
+                    set_clock_ahead(later)?
+                    if !is_restarted || is_checked { let _ = Catalog.remove_leftovers() }
+                    if !is_restarted {
+                        wait_minutes(WEEK_MINUTES - 130)
+                        let _ = Catalog.remove_leftovers()
+                        assert files_left("/data", "1", "a") == 4 && Catalog.deleted().0.len() == 1
+                        // The time moved with the clock, so it is not kept forever either.
+                        wait_minutes(20)
+                        let _ = Catalog.remove_leftovers()
+                        assert Catalog.deleted().0.is_empty()
+                        continue
+                    }
+                }
+                provide { Catalog.Files("/data") } {
+                    Catalog.load()
+                    wait_minutes(WEEK_MINUTES - 130)
+                    let _ = Catalog.remove_leftovers()
+                    assert files_left("/data", "1", "a") == 4 && Catalog.deleted().0.len() == 1
+                }
+            }
+        }
+    }
+    // A small computer without a battery starts in the past each time, and its clock is set soon after.
+    // Its deletes still end.
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB) } { provide { Clock.Shifted } {
+        set_clock_ahead(late)?
+        provide { Catalog.Files("/data") } {
+            add_app("/data", "own/app", "1", "a")?
+            let plan = Catalog.removal("own/app", "1", manifest_of("1", "a")) catch { Refused { .. } => assert false }
+            let _ = Catalog.remove(plan, "agent") catch { Refused { .. } => assert false }
+        }
+        set_clock_ahead(0)?
+        provide { Catalog.Files("/data") } {
+            Catalog.load()
+            set_clock_ahead(late)?
+            wait_minutes(WEEK_MINUTES - 1)
+            let _ = Catalog.remove_leftovers()
+            assert Catalog.deleted().0.len() == 1
+            wait_minutes(2)
+            let _ = Catalog.remove_leftovers()
+            assert Catalog.deleted().0.is_empty()
+        }
+    } }
+    // Right after a start, the clock can be ahead for a while.
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB) } {
+        provide { Clock.Shifted } {
+            provide { Catalog.Files("/data") } {
+                add_app("/data", "own/app", "1", "a")?
+                let plan = Catalog.removal("own/app", "1", manifest_of("1", "a")) catch { Refused { .. } => assert false }
+                let _ = Catalog.remove(plan, "agent") catch { Refused { .. } => assert false }
+            }
+            set_clock_ahead(24 * 30)?
+            provide { Catalog.Files("/data") } {
+                Catalog.load()
+                wait_minutes(59)
+                let _ = Catalog.remove_leftovers()
+                assert files_left("/data", "1", "a") == 4 && Catalog.deleted().0.len() == 1
+                set_clock_ahead(0)?
+                wait_minutes(24 * 60)
+                let _ = Catalog.remove_leftovers()
+                assert files_left("/data", "1", "a") == 4 && Catalog.deleted().0.len() == 1
+            }
+            // Started with a right clock, which jumps ahead much later.
+            provide { Catalog.Files("/data") } {
+                Catalog.load()
+                wait_minutes(120)
+                set_clock_ahead(24 * 30)?
+                let _ = Catalog.remove_leftovers()
+                assert files_left("/data", "1", "a") == 4 && Catalog.deleted().0.len() == 1
+            }
+        }
+    }
+}
+
+test "a damaged entry" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            add_app("/data", "own/app", "2", "b")?
+            add_app("/data", CACHED, "3", "c")?
+            assert is_changed(delete_now("own/app:1"))
+        }
+        let path = "/data/deleted/1.json"
+        let good = text_of(path)
+        let d = manifest_of("1", "a").to_text()
+        let bad: Vec<str> = ["", "{", "[]", good.replace("own/app", CACHED), good.replace("own/app", "own/../x"), good.replace(d, "x"), good.replace("\"number\":1", "\"number\":2"), good.replace("\"time\":\"1970", "\"time\":\"1870"), good.replace("\"time\":\"1970", "\"time\":\"2261"), good.replace("\"time\":\"1970", "\"time\":\"x"), good.replace("[\"1\"]", "[\"a/b\"]"), good.replace("[\"1\"]", "[\"a/b\"]").replace("\"tag\":\"1\"", "\"tag\":\"\""), good.replace("Deleted", "Unknown")]
+        for text in bad {
+            assert text != good
+            std.sys.write_text(path, text)?
+            wait_minutes(2 * WEEK_MINUTES)
+            provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+                Catalog.load()
+                wait_minutes(120)
+                assert Catalog.remove_oldest().is_none() && Catalog.remove_leftovers() == 0
+                assert files_left("/data", "1", "a") == 4 && files_left("/data", "3", "c") == 4 && text_of(path) == text
+                let state = call_tool("status", "")
+                assert state.contains("\"code\":\"DELETED_ENTRY_DAMAGED\",\"about\":\"deleted/1.json\"")
+                assert text_of("/data/events.log").contains("deleted entry damaged") && collected("{}")?.events.any({ e => e.about == "deleted/1.json" && e.event == "deleted entry damaged" && e.code == "DELETED_ENTRY_DAMAGED" })
+                // Others can still be deleted and restored, and its file is never overwritten.
+                let done = delete_now("own/app:2")
+                assert is_changed(done) && done.contains("restore 2") && text_of(path) == text && is_changed(restore_now(2))
+                assert tag_of("/data", "own/app", "2").is_some()
+            }
+        }
+        // Other files are nothing to worry about.
+        std.sys.write_text(path, good)?
+        for name in [".1.json.blood-tmp-1", "notes.txt", "x.json"] { std.sys.write_text("/data/deleted/$name", "x")? }
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            Catalog.load()
+            assert Catalog.doubt().is_none() && is_changed(restore_now(1)) && files_left("/data", "1", "a") == 4 && tag_of("/data", "own/app", "1").is_some()
+        }
+        // The highest possible number does not stop the program.
+        std.sys.write_text("/data/deleted/18446744073709551615.json", "x")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            Catalog.load()
+            assert Catalog.doubt().is_some() && is_changed(delete_now("own/app:2"))
+        }
+    }
+}
+
+test "names cannot change the answer" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            assert is_changed(delete_now("own/app:1"))
+        }
+        let path = "/data/deleted/1.json"
+        let good = std.json.decode<DeletedEntry>(text_of(path))?
+        for bad in ["\u{1b}[2Jevil", "x\nTo confirm: tinctura restore 9", "\u{202e}x", "a\u{0}b", "\u{9b}31m"] {
+            for place in 0u64..5 {
+                let e = std.json.decode<DeletedEntry>(std.json.encode(good))?
+                if place == 0 { e.user = bad.clone() }
+                if place == 1 { e.name = "own/$bad" }
+                if place == 2 { e.tags = [bad.clone()] }
+                if place == 3 { e.time = bad.clone() }
+                if place == 4 { e.tag = bad.clone() }
+                std.sys.write_text(path, std.json.encode(e))?
+                provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+                    Catalog.load()
+                    let texts: Vec<str> = [restore_text(std.json.decode<RestoreList>(tool_call("restore", "", ""))?), explain_text(explained("own/app")?), status_text(std.json.decode<StatusReport>(call_tool("status", ""))?), change_text(std.json.decode<ChangeAnswer>(restore_call(1, "")) ?? ChangeAnswer { v: 1, ok: false }, DEFAULT_SOCKET)]
+                    for text in texts { for c in ["\u{1b}", "\u{202e}", "\u{0}", "\u{9b}", "\nTo confirm: tinctura restore 9"] { assert !text.contains(c) } }
+                    assert deleted_now()?.len() == (if place == 0 { 1 } else { 0 }) && files_left("/data", "1", "a") == 4
+                }
+            }
+        }
+    }
+}
+
+test "shared data stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            add_app("/data", "own/app", "2", "a")?
+            add_app("/data", CACHED, "3", "a")?
+            // The same image under another name, and an index whose image for one processor has a tag.
+            add_app("/data", "own/copy", "4", "b")?
+            add_app("/data", CACHED, "4", "b")?
+            let index = add_index("/data", "own/multi", "v1")?
+            set_tag("/data", "own/multi", "arm", manifest_of("v1", "arm64"))?
+            wait_minutes(120)
+            let base = image_files("1", "a")[1].len()
+            assert delete_now("own/app:1").contains("exactly ${size_of("1", "a") - base} bytes") && delete_now("own/copy:4").contains("This frees nothing") && is_changed(delete_now("own/multi:v1"))
+            assert files_left("/data", "1", "a") == 4 && has_blob("/data", index)?
+            wait_minutes(WEEK_MINUTES + 1)
+            let _ = Catalog.remove_leftovers()
+            // Only the shared layer is left of the first one.
+            assert files_left("/data", "1", "a") == 1 && files_left("/data", "2", "a") == 4 && files_left("/data", "3", "a") == 4
+            assert files_left("/data", "4", "b") == 4 && tag_of("/data", "own/copy", "4").is_none() && tag_of("/data", CACHED, "4").is_some()
+            assert files_left("/data", "v1", "arm64") == 4 && files_left("/data", "v1", "amd64") == 0 && !has_blob("/data", index)?
+            assert is_complete("/data", manifest_of("v1", "arm64"))? && tag_of("/data", "own/multi", "arm").is_some()
+        }
+    }
+}
+
+test "an image that is also in another one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            let index = add_index("/data", "own/multi", "v1")?
+            let arm = manifest_of("v1", "arm64")
+            set_tag("/data", "own/multi", "arm", arm)?
+            add_app("/data", "own/app", "4", "b")?
+            add_app("/data", "own/copy", "4", "b")?
+            let copy = manifest_of("4", "b")
+            wait_minutes(120)
+            // By tag and by checksum, inside an index and under another name. Then the index, while an
+            // image inside it has a tag.
+            let cases: Vec<(str, str)> = [
+                ("own/multi:arm", "own/multi@${index.to_text()}"),
+                ("own/multi@${arm.to_text()}", "own/multi@${index.to_text()}"),
+                ("own/app:4", "own/copy@${copy.to_text()}"),
+                ("own/multi:v1", "own/multi@${arm.to_text()}"),
+            ]
+            for (image, holder) in cases {
+                let shown = delete_call(image, "")
+                assert shown.contains("can still be pulled") && shown.contains(holder) && !shown.contains("nobody can pull it")
+            }
+            assert delete_now("own/multi:arm").contains("can still be pulled")
+            assert Catalog.has("own/multi", arm) && !Catalog.hides(arm) && files_left("/data", "v1", "arm64") == 4
+            // Now nothing else has it.
+            assert delete_now("own/multi:v1").contains("nobody can pull it")
+            assert !Catalog.has("own/multi", arm) && Catalog.hides(arm) && files_left("/data", "v1", "arm64") == 4
+            wait_minutes(WEEK_MINUTES + 1)
+            let _ = Catalog.remove_leftovers()
+            assert files_left("/data", "v1", "arm64") == 0
+        }
+    }
+}
+
+test "one of two tags" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            set_tag("/data", "own/app", "latest", manifest_of("1", "a"))?
+            wait_minutes(120)
+            let shown = delete_call("own/app:1", "")
+            assert shown.contains("This is destructive") && shown.contains("The image stays, because other tags point to it: own/app:latest") && !shown.contains("this frees")
+            assert is_changed(delete_now("own/app:1"))
+            assert tag_of("/data", "own/app", "1").is_none() && tag_of("/data", "own/app", "latest") == .Some(manifest_of("1", "a"))
+            assert files_left("/data", "1", "a") == 4 && is_listed("/data", "own/app", manifest_of("1", "a"))? && !Catalog.hides(manifest_of("1", "a"))
+            // Now it is the last one.
+            assert is_changed(delete_now("own/app:latest")) && !is_listed("/data", "own/app", manifest_of("1", "a"))?
+            wait_minutes(WEEK_MINUTES + 1)
+            let _ = Catalog.remove_leftovers()
+            assert files_left("/data", "1", "a") == 0
+        }
+    }
+}
+
+test "an old version" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "1", "a")?
+            add_app("/data", "own/app", "2", "a")?
+            for tag in ["stable", "latest"] { set_tag("/data", "own/app", tag, manifest_of("1", "a"))? }
+            set_tag("/data", "own/app", "latest", manifest_of("2", "a"))?
+            wait_minutes(120)
+            let old = manifest_of("1", "a")
+            let done = delete_now("own/app@${old.to_text()}")
+            assert is_changed(done) && (done.contains("These tags are removed: own/app:1, own/app:stable") || done.contains("These tags are removed: own/app:stable, own/app:1"))
+            for tag in ["1", "stable"] { assert tag_of("/data", "own/app", tag).is_none() }
+            for tag in ["2", "latest"] { assert tag_of("/data", "own/app", tag) == .Some(manifest_of("2", "a")) }
+            assert !is_listed("/data", "own/app", old)? && files_left("/data", "2", "a") == 4
+            wait_minutes(WEEK_MINUTES + 1)
+            let _ = Catalog.remove_leftovers()
+            assert files_left("/data", "1", "a") == 1 && files_left("/data", "2", "a") == 4
+        }
+    }
+}
+
+test "a push during the delete" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB) } {
+        let base = Digest.of(image_files("1", "a")[1])
+        // The push looked at the shared layer before the 7 days were over, or only before that.
+        for has_asked in [true, false] {
+            provide { Catalog.Files("/data") } {
+                add_app("/data", "own/app", "1", "a")?
+                wait_minutes(120)
+                let plan = Catalog.removal("own/app", "1", manifest_of("1", "a")) catch { Refused { .. } => assert false }
+                let _ = Catalog.remove(plan, "agent") catch { Refused { .. } => assert false }
+                wait_minutes(WEEK_MINUTES + 1)
+                let files = image_files("2", "a")
+                for i in [0u64, 2, 3] { let _ = save_bytes("/data", "u", files[i])? }
+                stamp_files([files[0].clone(), files[2].clone(), files[3].clone()])?
+                if has_asked { Catalog.asked(base) }
+                let _ = Catalog.remove_leftovers()
+                assert tag_of("/data", "own/app", "1").is_none() && has_blob("/data", base)? == has_asked
+                let pushed: Option<()> = try Catalog.add("own/app", .Some("2"), manifest_of("2", "a"))
+                assert pushed.is_some() == has_asked && tag_of("/data", "own/app", "2").is_some() == has_asked
+                if has_asked { assert files_left("/data", "2", "a") == 4 }
+            }
+            std.sys.Fs.remove_tree("/data")?
+        }
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for round in 0u64..10 {
+            let dir = std.r#test.TempDir.with_prefix("tinctura")?
+            defer dir.close() ?? ()
+            let root = dir.path().clone()
+            provide { Log.Nowhere, Catalog.Files(root) } { add_app(root, "own/app", "1", "a")? }
+            make_old(root)?
+            provide { Registry = Registry.False(no_upstream()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+                Catalog.load()
+                let (whole, deleted) = scope {
+                    let tasks = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+                    // The deleted image itself, and others with its base layer.
+                    for i in 0u64..4 { tasks.push_linear(fork { push_until_done(root, "own/app", "${i + 1}", "a") }) }
+                    let deleted = false
+                    for _ in 0..round { pause() }
+                    let plan: Option<Removal> = try Catalog.removal("own/app", "1", manifest_of("1", "a"))
+                    if plan is .Some(p) { deleted = (try Catalog.remove(p, "agent")).is_ok() }
+                    let whole: u64 = 0
+                    Vec.drain_with<std.tasks.Task<bool, std.tasks.NoError>>(move tasks) { move t => if t.join_ok() { whole += 1 } }
+                    (whole, deleted)
+                }
+                assert whole >= 3
+                for i in 2u64..=4 { assert files_left(root, "$i", "a") == 4 && tag_of(root, "own/app", "$i").is_some() }
+                if tag_of(root, "own/app", "1").is_some() { assert files_left(root, "1", "a") == 4 } else { assert deleted }
+            }
+        }
+    }
+}
+
+/// What happens when the power goes.
+@derive(std.Eq, Copy)
+enum Doing { Delete, Restore, Expire }
+
+test "power loss while deleting" {
+    for doing in [Doing.Delete, Doing.Restore, Doing.Expire] {
+        let before: u64 = 0
+        let after: u64 = 0
+        let finished: u64 = 0
+        let has_failed = false
+        let is_past_end = false
+        // The first writes save the images. Then it goes on until all is done before the power goes.
+        for eio_at in 490..=3000 {
+            if is_past_end { break }
+            for seed in 0..3 { for is_restarted in [true, false] {
+                provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+                    let d = manifest_of("1", "a")
+                    let is_done = false
+                    provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+                        add_app("/data", "own/app", "1", "a")?
+                        set_tag("/data", "own/app", "also", d)?
+                        add_app("/data", "own/app", "2", "a")?
+                        add_app("/data", CACHED, "3", "a")?
+                        wait_minutes(120)
+                        let whole = "own/app@${d.to_text()}"
+                        let confirm = if doing == .Delete { confirm_in(delete_call(whole, "")) } else {
+                            assert is_changed(delete_now(whole))
+                            confirm_in(restore_call(1, ""))
+                        }
+                        if doing == .Expire { wait_minutes(WEEK_MINUTES + 1) }
+                        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                        match doing {
+                            .Delete => {
+                                let answer = delete_call(whole, confirm)
+                                is_done = is_changed(answer) && !answer.contains("warnings")
+                            }
+                            .Restore => {
+                                let answer = restore_call(1, confirm)
+                                is_done = is_changed(answer) && !answer.contains("warnings")
+                            }
+                            .Expire => is_done = Catalog.remove_leftovers() > 0 && text_of("/data/changes.log").contains("7 days are over") && files_left("/data", "1", "a") == 1,
+                        }
+                        if is_done { is_past_end = has_failed } else { has_failed = true }
+                        if !is_restarted {
+                            // The disk works again without a restart, and the same image is pushed again.
+                            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                            for file in image_files("1", "a") {
+                                let _ = save_bytes("/data", "u", file)?
+                                Catalog.asked(Digest.of(file))
+                            }
+                            Catalog.add("own/app", .Some("1"), d)?
+                            assert files_left("/data", "1", "a") == 4
+                        }
+                    }
+                    std.sim.Disk.crash(seed)
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                    provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data") } {
+                        let is_open = text_of("/data/deleted/1.json").contains("ing\"")
+                        Catalog.load()
+                        let entries = Catalog.deleted().0
+                        let is_back = is_listed("/data", "own/app", d)?
+                        // It is whole, or it can be restored, or its 7 days are over.
+                        if is_back || !entries.is_empty() { assert files_left("/data", "1", "a") == 4 } else { assert doing == .Expire }
+                        assert !text_of("/data/deleted/1.json").contains("ing\"")
+                        if !is_restarted {
+                            assert is_back && tag_of("/data", "own/app", "1") == .Some(d.clone())
+                        } else if is_back {
+                            assert entries.is_empty() && tag_of("/data", "own/app", "1") == .Some(d.clone()) && tag_of("/data", "own/app", "also") == .Some(d.clone())
+                        } else {
+                            assert tag_of("/data", "own/app", "1").is_none() && tag_of("/data", "own/app", "also").is_none()
+                        }
+                        if is_restarted {
+                            let is_after = if doing == .Restore { is_back } else if doing == .Delete { !is_back } else { entries.is_empty() }
+                            if is_after { after += 1 } else { before += 1 }
+                            if is_open { finished += 1 }
+                            // What is still there can be brought back whole.
+                            if !entries.is_empty() {
+                                let plan = Catalog.returning(1) catch { Refused { .. } => assert false }
+                                Catalog.bring_back(plan) catch { Refused { .. } => assert false }
+                                assert is_complete("/data", d)? && tag_of("/data", "own/app", "1") == .Some(d.clone()) && tag_of("/data", "own/app", "also") == .Some(d.clone())
+                            }
+                        }
+                        wait_minutes(2 * WEEK_MINUTES)
+                        let _ = Catalog.remove_leftovers()
+                        assert files_left("/data", "2", "a") == 4 && files_left("/data", "3", "a") == 4 && tag_of("/data", "own/app", "2").is_some() && tag_of("/data", CACHED, "3").is_some()
+                    }
+                }
+            } }
+        }
+        // Shows that the power went before, during and after it.
+        assert is_past_end && before > 0 && after > 0 && (finished > 0 || doing == .Expire)
+    }
+    // During an emergency stop, the rest waits.
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        add_app("/data", "own/app", "1", "a")?
+        wait_minutes(120)
+        let plan = Catalog.removal("own/app", "1", manifest_of("1", "a")) catch { Refused { .. } => assert false }
+        let _ = Catalog.remove(plan, "agent") catch { Refused { .. } => assert false }
+        let text = text_of("/data/deleted/1.json")
+        Catalog.add("own/app", .Some("1"), manifest_of("1", "a"))?
+        std.sys.write_text("/data/deleted/1.json", text.replace("\"Deleted\"", "\"Deleting\""))?
+        std.sys.write_text("/data/paused.json", "")?
+        provide { Catalog.Files("/data") } {
+            Catalog.load()
+            assert tag_of("/data", "own/app", "1").is_some() && text_of("/data/deleted/1.json").contains("Deleting")
+        }
+        std.sys.Fs.remove("/data/paused.json")?
+        // Meanwhile, a cached image came that needs the same data.
+        add_app("/data", CACHED, "1", "a")?
+        provide { Catalog.Files("/data") } {
+            Catalog.load()
+            assert tag_of("/data", "own/app", "1").is_none() && !is_listed("/data", "own/app", manifest_of("1", "a"))? && Catalog.deleted().0.len() == 1
+            wait_minutes(2 * WEEK_MINUTES)
+            let _ = Catalog.remove_leftovers()
+            assert Catalog.deleted().0.is_empty() && files_left("/data", "1", "a") == 4 && tag_of("/data", CACHED, "1").is_some()
+        }
+    }
+}

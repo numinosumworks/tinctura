@@ -32,6 +32,8 @@ struct Explanation {
     kept: bool,
     pushed: bool,
     images: Vec<ImageEntry>,
+    /// Those that were deleted and can still be restored, the last deleted first.
+    deleted: Vec<DeletedReport>,
     events: Vec<PastEvent>,
     /// How many older events were left out.
     more: u64,
@@ -49,6 +51,7 @@ fn explain_answer(root: str, call: ToolCall) -> str needs { Catalog, std.sys.Fs 
         InvalidName { .. } | std.json.Bad { .. } => return wrong_call("explain needs the name of an image, such as nginx:1.29"),
     }
     let images = Catalog.all().filter { i => i.name == name && (tag == "" || i.tags.contains(tag)) }
+    let deleted = Catalog.deleted().0.filter { d => d.name == name && (tag == "" || d.tags.contains(tag)) }
     let asked = if tag == "" { name.clone() } else { "$name:$tag" }
     let kept = (try read_keep(root)).ok().map { move list => list.images.any { k => k == asked || (tag == "" && split_tag(k).0 == name) } } ?? false
     let found: Map<str, PastEvent> = Map.new()
@@ -61,11 +64,12 @@ fn explain_answer(root: str, call: ToolCall) -> str needs { Catalog, std.sys.Fs 
         v: 1,
         ok: true,
         name: asked,
-        known: !images.is_empty() || kept || !events.is_empty(),
+        known: !images.is_empty() || !deleted.is_empty() || kept || !events.is_empty(),
         stored: images.any { i => is_complete(root, i.digest) ?? false },
         kept,
         pushed: is_own(name) && !images.is_empty(),
         images: images.slice(0, std.num.min(images.len(), SHOWN_VERSIONS)).map { i => ImageEntry.of(i) },
+        deleted: deleted.slice(0, std.num.min(deleted.len(), SHOWN_VERSIONS)).map { d => DeletedReport.of(d) },
         events: events.slice(0, shown),
         more: events.len() - shown,
         events_complete: all_read,
@@ -120,19 +124,15 @@ fn add_past(mut found: Map<str, PastEvent>, move e: PastEvent) {
     found.insert(key, e)
 }
 
-/// Whether this is about deleting an image: the request, or the owner's yes or no.
-fn is_deletion(c: Change) -> bool { c.action == ASK_DELETE || c.action == DELETE || c.action == REFUSE_DELETE }
+/// Whether this is about deleting an image: the delete, undoing it, or the end of its 7 days.
+fn is_deletion(c: Change) -> bool { c.action == DELETE || c.action == RESTORE || c.action == EXPIRE }
 
-/// Who asked for a delete or decided about it, before the result.
-fn who_did(c: Change) -> str {
-    let number = c.approval.map { move n => " request $n" } ?? " it"
-    if c.action == ASK_DELETE { "${c.user} asked the owner to delete it" } else if c.action == DELETE { "The owner approved$number" } else { "The owner refused$number" }
-}
+/// Who did it, before the result.
+fn who_did(c: Change) -> str { if c.action == DELETE { "${c.user} deleted it. " } else if c.action == RESTORE { "${c.user} restored it. " } else { "" } }
 
 fn after_deletion(c: Change) -> Step {
     if c.result.starts_with("failed") { return Step { action: "doctor", needs: "read" } }
-    if c.action == ASK_DELETE { return Step { action: "ask the owner to answer on the owner page", needs: "owner" } }
-    if c.action == DELETE { Step { action: "push it again if you need it", needs: "operate" } } else { Step { action: "images", needs: "read" } }
+    if c.action == EXPIRE { Step { action: "push it again if you need it", needs: "operate" } } else if c.action == DELETE { Step { action: RESTORE, needs: "read" } } else { Step { action: "images", needs: "read" } }
 }
 
 /// A line without a result only counts until the line with the result follows.
@@ -142,7 +142,7 @@ fn add_change(mut found: Map<str, PastEvent>, c: Change) {
     // After most repairs nothing is left to do, and `doctor` tells whether that worked.
     let is_open = c.action != REPAIR || c.result == PUSH_IT_AGAIN || c.result == PULL_IT_AGAIN
     let next: Vec<Step> = [if is_deletion(c) { after_deletion(c) } else if is_open { again } else { Step { action: "doctor", needs: "read" } }]
-    let who = if is_deletion(c) { "${who_did(c)}. " } else { "" }
+    let who = if is_deletion(c) { who_did(c) } else { "" }
     if c.result == "" {
         found.insert("$started ${c.target}", PastEvent { time: c.time.clone(), event: started, about: c.target.clone(), count: 1, cause: "${who}Tinctura stopped in between", next })
         return
@@ -181,6 +181,7 @@ fn explain_text(e: Explanation) -> str {
         lines.push("${e.name}: $state")
     }
     for image in e.images { lines.push(image_line(image)) }
+    for one in e.deleted { lines.push("Deleted: ${deleted_line(one)}. To restore it: tinctura restore ${one.number}") }
     for past in e.events {
         let times = if past.count > 1 { " (${past.count} times)" } else { "" }
         let why = if past.code == "" { past.cause.clone() } else if past.cause == "" { past.code.clone() } else { "${past.code}, ${past.cause}" }

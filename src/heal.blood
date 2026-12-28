@@ -388,7 +388,7 @@ fn doctor_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>,
             more: faults.len() - shown,
         })
     }
-    let result = change(root, state, who, call.confirm, .None, { => try {
+    let result = change(root, state, who, call.confirm, { => try {
         let lines: Vec<str> = []
         let (now, left) = asked_repairs(root, heal, last)?
         for fault in now { lines.push(repair_line(fault)) }
@@ -480,6 +480,10 @@ fn repair_offline(root: str, faults: [Fault], now: || -> str) -> u64 needs { std
     for image in images_below(root, "images", mut unread) {
         let found = CatalogImage { name: image.name.clone(), digest: image.digest.clone(), used: std.time.Timestamp { ns: 0 } }
         s.images.insert(image_key(image.name, image.digest), found)
+    }
+    for number in entry_numbers(list_folder(root, DELETED, mut unread)) {
+        let read: Option<DeletedImage> = try read_entry(root, number)
+        if read is .Some(found) { s.deleted.push(found.clone()) }
     }
     let fixed: u64 = 0
     for fault in wanted {

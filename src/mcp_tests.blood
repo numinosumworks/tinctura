@@ -95,7 +95,8 @@ fn with_member(object: str, key: str, value: str) -> str { if object == "{}" { "
 /// A store in which every tool has something to say.
 fn plant_store(root: str) needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch, InvalidName, NotStored } {
     set_tag(root, CACHED, "1", save_version(root, "v1")?)?
-    set_tag(root, "own/app", "1", save_version(root, "v2")?)?
+    let _ = save_version(root, "v2")?
+    plant_deleted(root)?
     set_tag(root, "own/broken", "1", save_version(root, "v3")?)?
     damage_version(root)?
     set_limit(root, 20 * GB, ["$CACHED:1", "docker.io/library/redis:7"])?
@@ -113,8 +114,21 @@ fn files_in(root: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.I
     files
 }
 
+/// An image that was deleted, and the one that the example of `delete` names.
+fn plant_deleted(root: str) needs { std.sys.Fs } fails { std.sys.IoError, InvalidName, NotStored } {
+    if std.sys.Fs.exists("$root/deleted")? { std.sys.Fs.remove_tree("$root/deleted")? }
+    let d = Digest.of(index_of("v2"))
+    set_tag(root, "own/app", "1", d)?
+    save_entry(root, DeletedEntry { number: 1, time: "2026-12-28T10:00:00Z", user: "agent", step: .Deleted, name: "own/old", tag: "1", digest: d.to_text(), tags: ["1"], images: [d.to_text()] })?
+}
+
 /// Undoes what a tool changed.
-fn undo(root: str, files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch } {
+fn undo(root: str, files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch, InvalidName, NotStored } {
+    if tag_of(root, "own/app", "1").is_none() || tag_of(root, "own/old", "1").is_some() {
+        std.sys.Fs.remove_tree("$root/images")?
+        if std.sys.Fs.exists("$root/tags/own/old")? { std.sys.Fs.remove_tree("$root/tags/own/old")? }
+        plant_deleted(root)?
+    }
     damage_version(root)?
     for (name, _) in files_in(root)? { std.sys.Fs.remove("$root/$name")? }
     for (name, text) in files { std.sys.write_text("$root/$name", text)? }
@@ -123,12 +137,12 @@ fn undo(root: str, files: [(str, str)]) needs { std.sys.Fs } fails { std.sys.IoE
 /// Every answer of a tool to its examples, by its command or by MCP, after a check has ended. A
 /// preview is confirmed.
 @inline
-fn answers_of(root: str, tool: mcp.Tool, by_agent: bool) -> Vec<(u8, str)> needs { Log, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, DigestMismatch, NoSocket, std.json.Bad } {
+fn answers_of(root: str, tool: mcp.Tool, by_agent: bool) -> Vec<(u8, str)> needs { Log, std.sys.Env, std.sys.Random, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, DigestMismatch, InvalidName, NotStored, NoSocket, std.json.Bad } {
     let files = files_in(root)?
     let found: Vec<(u8, str)> = []
     for example in examples_of(tool)? {
-        // While any image is damaged, nobody can say what a delete would do.
-        if tool.name == "request" { let _ = save_version(root, "v3")? }
+        // While any image is damaged, nobody can say what a delete would do or bring it back.
+        if tool.name == "delete" || tool.name == "restore" { let _ = save_version(root, "v3")? }
         let answers = with_checked_tools(root, { path =>
             let answers: Vec<(u8, str)> = []
             let ask = example.encode()
@@ -175,7 +189,7 @@ test "commands and tools answer the same" {
             let refused = agent_call("/tmp/tinctura-none", tool.name, args.encode())?
             assert has_error(refused, "SERVER_NOT_RUNNING") && refused == run_json(tool.name, "/tmp/tinctura-none", options_of(tool, args)?)?
         } }
-        assert changed == ["doctor", "keep", "keep", "keep", "request", "pause"]
+        assert changed == ["doctor", "keep", "keep", "keep", "delete", "restore", "pause"]
     }
 }
 
@@ -191,10 +205,16 @@ test "both kinds of client" {
     provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere } {
         let dir = std.r#test.TempDir.with_prefix("t")?
         defer dir.close() ?? ()
+        set_tag(dir.path(), "own/app", "1", save_version(dir.path(), "v1")?)?
         let old = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-11-25\",\"capabilities\":{},\"clientInfo\":{\"name\":\"t\",\"version\":\"1\"}}}\n{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\"}\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"status\"}}"
         let each = std.text.join(call_of_each()?, "\n")
         let new = "${modern("server/discover", "")}\n${modern("tools/list", "")}\n${calling("status", "{}")}\n$each"
-        let answers = with_tools(dir.path().clone(), CALL_MS, { path => .Ok((talk(path, "$old\n${each.replace("$MODERN,", "")}") ?? [], talk(path, new) ?? [])) })?
+        let answers = with_tools(dir.path().clone(), CALL_MS, { path => try {
+            let first = talk(path, "$old\n${each.replace("$MODERN,", "")}") ?? []
+            // The first one ended with an emergency stop, during which nothing can be deleted.
+            std.sys.Fs.remove("${dir.path()}/paused.json")?
+            (first, talk(path, new) ?? [])
+        } })?
         let names: Vec<str> = agent_tools()?.map { t => t.name.clone() }
         for messages in [answers.0, answers.1] {
             assert messages.len() == 3 + names.len() && at(messages[0], "result.instructions").as_str() == .Some(AGENT_RULES)
@@ -290,11 +310,12 @@ test "only protocol on standard output" {
     provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere } {
         let dir = std.r#test.TempDir.with_prefix("t")?
         defer dir.close() ?? ()
+        set_tag(dir.path(), "own/app", "1", save_version(dir.path(), "v1")?)?
         let input = ""
         let calls = call_of_each()?
         let count: u64 = 0
         // Each line gives one error of the protocol, and the next one still gets its answer.
-        for line in ["no json", "{\"jsonrpc\":", "[]", "{\"tool\":\"status\"}", modern("tools/delete", ""), calling("delete", "{}"), calling("status", "[]"), calling("status", "{\"x\":\"${std.text.repeat("x", 65_536)}\"}"), std.text.repeat("x", 300_000)] {
+        for line in ["no json", "{\"jsonrpc\":", "[]", "{\"tool\":\"status\"}", modern("tools/delete", ""), calling("request", "{}"), calling("status", "[]"), calling("status", "{\"x\":\"${std.text.repeat("x", 65_536)}\"}"), std.text.repeat("x", 300_000)] {
             input.push("$line\n${calls[count % calls.len()]}\n")
             count += 1
         }
@@ -414,7 +435,10 @@ fn talk_through_restarts(root: str, socket: str, fd: std.os.Fd, calls: [str]) ->
         answers.push(with_tools(root, CALL_MS, { path => try {
             // The next server replaces the socket that the last one left.
             std.sys.Fs.rename(path, socket)?
-            ask_each(fd, calls)?
+            let served = ask_each(fd, calls)?
+            // The calls ended with an emergency stop, during which nothing can be deleted.
+            std.sys.Fs.remove("$root/paused.json")?
+            served
         } })?)
     }
     answers
@@ -431,6 +455,7 @@ test "the server restarts" {
             std.sys.Net.close_quiet(move ours)
             std.sys.Net.close_quiet(move its)
         }
+        set_tag(dir.path(), "own/app", "1", save_version(dir.path(), "v1")?)?
         let calls = call_of_each()?
         let (code, answers) = scope {
             let agent = fork { provide { Stdio.Line(its) } { serve_agent(["--socket", socket.clone()]) } }

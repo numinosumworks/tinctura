@@ -166,7 +166,7 @@ test "bad requests" {
                 ("{\"tool\":\"status\",\"user\":\"root\"}\n", "WRONG_USE"),
                 ("{\"tool\":\"status\",\"args\":\"{\\\"all\\\":true}\"}\n", "WRONG_USE"),
                 ("{\"tool\":\"status\",\"args\":\"no json\"}\n", "WRONG_USE"),
-                ("{\"tool\":\"delete\"}\n", "UNKNOWN_COMMAND"),
+                ("{\"tool\":\"request\"}\n", "UNKNOWN_COMMAND"),
                 ("{\"tool\":\"${std.text.repeat("x", 66_560)}\"}\n", "WRONG_USE"),
                 (std.text.repeat("x", 300_000), "WRONG_USE"),
             ] { answers.push((code.clone(), ask_socket(path, sent)?)) }
