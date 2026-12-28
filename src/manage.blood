@@ -1,24 +1,12 @@
 namespace tinctura
 
-/// Where a request came in.
-@derive(std.Eq, Copy)
-pub enum Via { Socket, Page }
-
 /// Who asked, as the system reports it.
 @derive(std.Eq)
-pub struct Caller { uid: u32, user: str, via: Via = .Socket }
+pub struct Caller { uid: u32, user: str }
 
-/// Answers the tools of agents and the commands, and changes what the owner decides on the page. Every
-/// change for them goes through here.
+/// Answers the tools of agents and the commands. Every change for them goes through here.
 pub shareable service Manage {
     fn call(who: Caller, call: ToolCall) -> str;
-    /// What the owner page shows.
-    fn owner_view() -> OwnerView;
-    /// Lifts the emergency stop. Only the page calls this, after the right owner code. `shown` is
-    /// `OwnerView.checksum` of what the owner saw.
-    fn lift(shown: str) -> ChangeResult;
-    /// Sets the change limit in the same way.
-    fn set_change_limit(limit: str, shown: str) -> ChangeResult;
     /// Checks the stored data and repairs it, until the surrounding scope is cancelled. `knows` tells
     /// whether an upload can still continue, and `restore` downloads data again.
     fn heal(knows: |str| -> bool, restore: |Lost| -> ());
@@ -45,19 +33,10 @@ pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space,
             "delete" => delete_answer(root, state, who, call),
             "restore" => restore_answer(root, state, who, call),
             "pause" => pause_answer(root, state, who, call),
+            "resume" => resume_answer(root, state, who, call),
+            "limit" => limit_answer(root, state, who, call),
             _ => failure("UNKNOWN_COMMAND", "This tool does not exist", Step { action: "status", needs: "read" }),
         }
-    }
-
-    fn owner_view() -> OwnerView { read_view(root) }
-
-    fn lift(shown: str) -> ChangeResult {
-        change(root, state, the_owner(), "", { => plan_lift(root, shown) }, { => try end_pause(root) })
-    }
-
-    fn set_change_limit(limit: str, shown: str) -> ChangeResult {
-        let wanted = std.num.parse_u64(limit) ?? 0
-        change(root, state, the_owner(), "", { => plan_change_limit(root, wanted, shown) }, { => try save_choice(root, CHANGE_LIMIT_FILE, std.json.encode(ChangeLimit { changes_an_hour: wanted })) })
     }
 
     fn heal(knows: |str| -> bool, restore: |Lost| -> ()) { heal_store(root, state, health, knows, restore) }
@@ -113,23 +92,22 @@ pub enum ChangeResult {
     Refused { why: Refused },
 }
 
-/// The only way to change something for a command, a tool or the page. It holds one lock from working
-/// out the effects until the result is logged. Tools must confirm the preview and have a limit. The
-/// owner on the page has neither.
+/// The only way to change something for a command or a tool. It holds one lock from working out the
+/// effects until the result is logged. Changes must be confirmed and have a limit, except for the stop
+/// and what only an administrator can do.
 fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, confirm: str, plan: || -> Result<Effects, Refused>, run: || -> Result<(), Refused>) -> ChangeResult needs { Log, std.sys.Fs, std.sys.Clock } {
     std.sync.Shared.with_mutex<ManageState, ChangeResult>(state) { mut s =>
         let planned = plan()
         // Stopping must work at once, and again without an error.
         let is_pause = if planned is .Ok(e) { e.action == PAUSE } else { false }
-        // Only the owner lifts the stop, and also learns what is wrong with the form.
-        let is_lift = who.via == .Page && if planned is .Ok(e) { e.action == LIFT } else { true }
-        if !is_pause && !is_lift && read_pause(root).is_some() { return .Refused { why: Refused { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, next: [ask_to_lift()] } } }
+        let is_resume = who.uid == ADMINISTRATOR && if planned is .Ok(e) { e.action == RESUME } else { false }
+        if !is_pause && !is_resume && read_pause(root).is_some() { return .Refused { why: Refused { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, next: [ask_to_lift()] } } }
         let effects = match planned {
             .Ok(e) => e.clone(),
             .Err(why) => return .Refused { why: why.clone() },
         }
         if effects.lines.is_empty() { return .Unchanged }
-        let has_limit = who.via == .Socket && !is_pause
+        let has_limit = !is_pause && !(who.uid == ADMINISTRATOR && is_owners(effects.action))
         if has_limit {
             let expected = confirm_value(effects)
             if confirm == "" { return .Preview { effects, confirm: expected } }
@@ -140,8 +118,7 @@ fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: C
                 return .Refused { why: Refused { code: "CHANGE_LIMIT_REACHED", cause: "At most ${change_limit(root)} changes can be made in an hour", until: time, next: [Step { action: "wait until $time", needs: "operate" }] } }
             }
         }
-        let via = match who.via { .Socket => VIA_SOCKET, .Page => "page" }
-        let line = Change { user: who.user.clone(), via, action: effects.action.clone(), target: effects.target.clone(), lines: effects.lines.clone() }
+        let line = Change { user: who.user.clone(), via: VIA_SOCKET, action: effects.action.clone(), target: effects.target.clone(), lines: effects.lines.clone() }
         let now = std.sys.Clock.wall().ns
         let is_logged = log_change(line.clone())
         // A stop that fails on a full disk is worse than a line missing in the log.
@@ -211,7 +188,7 @@ fn logged_changes(root: str) -> Vec<i64> needs { std.sys.Fs } fails { std.sys.Io
         if line.contains(VIA_SOCKET) {
             // A line that was cut off belongs to a change that never happened.
             let read: Option<Change> = try std.json.decode<Change>(line)
-            if read is .Some(c) { if c.via == VIA_SOCKET && c.action != PAUSE && c.result == "" { remember_time(mut times, when(c.time)) } }
+            if read is .Some(c) { if c.via == VIA_SOCKET && c.action != PAUSE && !is_owners(c.action) && c.result == "" { remember_time(mut times, when(c.time)) } }
         }
     }?
     times
@@ -260,7 +237,7 @@ const NOT_LOGGED: str = "This could not be logged, because changes.log cannot be
 const PAUSE: str = "pause"
 const PAUSED_CAUSE: str = "The emergency stop is on, so only pulling works"
 
-fn ask_to_lift() -> Step { Step { action: "ask the owner to lift the stop", needs: "owner" } }
+fn ask_to_lift() -> Step { Step { action: "sudo tinctura resume", needs: "owner" } }
 
 /// The emergency stop, from `<data>/paused.json`. It is on while that file exists.
 @derive(std.Json)
@@ -277,7 +254,7 @@ fn read_pause(root: str) -> Option<Pause> needs { std.sys.Fs } {
 fn pause_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, call: ToolCall) -> str needs { Log, std.sys.Fs, std.sys.Clock } {
     if (try std.json.decode<NoArgs>(if call.args == "" { "{}" } else { call.args.clone() })).is_err() { return wrong_call("pause takes no arguments") }
     let result = change(root, state, who, "", { =>
-        let lines: Vec<str> = if read_pause(root).is_some() { [] } else { ["Pushes, changes and cleanup stop until the owner lifts this", "Pulling continues"] }
+        let lines: Vec<str> = if read_pause(root).is_some() { [] } else { ["Pushes, changes and cleanup stop until the owner lifts this with sudo tinctura resume", "Pulling continues"] }
         .Ok(Effects { action: PAUSE, target: "changes", lines })
     }, { => try save_pause(root, Pause { time: std.time.format_rfc3339(std.sys.Clock.wall()), user: who.user.clone() }) })
     change_answer(result, PAUSE)
@@ -306,37 +283,30 @@ fn save_choice(root: str, file: str, text: str) needs { std.sys.Fs } fails { Ref
 
 fn cannot_change(path: str) -> Refused { Refused { code: "DATA_UNREADABLE", cause: "Cannot read or change $path", next: [Step { action: "check the data folder", needs: "owner" }] } }
 
-/// The page asks for the owner code and not for a user, so the log says `owner`.
-fn the_owner() -> Caller { Caller { uid: 0, user: "owner", via: .Page } }
+/// The user with all rights, also through `sudo`. The system says who connected, so nobody can claim it.
+const ADMINISTRATOR: u32 = 0
 
 /// Lifting the emergency stop.
-const LIFT: str = "lift"
+const RESUME: str = "resume"
+/// Setting the change limit.
+const LIMIT: str = "limit"
 
-/// What the owner page shows and its forms can change.
-@derive(std.Json)
-pub struct OwnerView {
-    paused: Option<Pause>,
-    /// `.None` when it cannot be read.
-    change_limit: Option<u64>,
+fn is_owners(action: str) -> bool { action == RESUME || action == LIMIT }
+
+/// `command` is what the owner must run, so that whoever asked can pass it on.
+fn approval_needed(command: str) -> Refused {
+    Refused { code: "APPROVAL_NEEDED", cause: "Only the owner can do this, as an administrator of the server", next: [Step { action: "sudo tinctura $command", needs: "owner" }] }
 }
 
-fn read_view(root: str) -> OwnerView needs { std.sys.Fs } { OwnerView { paused: read_pause(root), change_limit: read_change_limit(root) } }
-
-/// A form has this of what the page showed. When it differs later, the form does nothing.
-fn OwnerView.checksum(v: OwnerView) -> str { Digest.of(std.json.encode(v)).hex() }
-
-fn refuse_old_form(root: str, shown: str) needs { std.sys.Fs } fails { Refused } {
-    if read_view(root).checksum() != shown { fail old_form() }
-}
-
-fn old_form() -> Refused { Refused { code: "PREVIEW_OUTDATED", cause: "Something changed after this form was shown, so it did nothing", next: [Step { action: "open the owner page again", needs: "owner" }] } }
-
-fn plan_lift(root: str, shown: str) -> Result<Effects, Refused> needs { std.sys.Fs } {
-    try {
-        refuse_old_form(root, shown)?
-        let lines: Vec<str> = if read_pause(root) is .Some(p) { ["The emergency stop ends${stop_origin(p)}", "Pushes, changes and cleanup continue"] } else { [] }
-        Effects { action: LIFT, target: "changes", lines }
-    }
+/// Lifts the emergency stop.
+fn resume_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, call: ToolCall) -> str needs { Log, std.sys.Fs, std.sys.Clock } {
+    if (try std.json.decode<NoArgs>(if call.args == "" { "{}" } else { call.args.clone() })).is_err() { return wrong_call("resume takes no arguments") }
+    if who.uid != ADMINISTRATOR { return change_answer(.Refused { why: approval_needed(RESUME) }, RESUME) }
+    let result = change(root, state, who, "", { =>
+        let lines: Vec<str> = if read_pause(root) is .Some(p) { ["The emergency stop ends${stop_origin(p)}", "Pushes, changes and cleanup are possible again"] } else { [] }
+        .Ok(Effects { action: RESUME, target: "changes", lines })
+    }, { => try end_pause(root) })
+    change_answer(result, RESUME)
 }
 
 /// Who stopped, as far as it is known.
@@ -356,9 +326,14 @@ fn end_pause(root: str) needs { std.sys.Fs } fails { Refused } {
 
 const CHANGE_LIMIT_FILE: str = "change-limit.json"
 
-/// What the owner chose, in `<data>/change-limit.json`.
+/// What the owner chose with `limit`, in `<data>/change-limit.json`.
 @derive(std.Json, Copy)
 struct ChangeLimit { changes_an_hour: u64 }
+
+/// What `limit` takes.
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct LimitArgs { changes_an_hour: u64 }
 
 fn is_change_limit(limit: u64) -> bool { limit >= 1 && limit <= MAX_CHANGES_AN_HOUR }
 
@@ -375,12 +350,16 @@ fn read_change_limit(root: str) -> Option<u64> needs { std.sys.Fs } {
 
 fn change_limit(root: str) -> u64 needs { std.sys.Fs } { read_change_limit(root) ?? CHANGES_AN_HOUR }
 
-fn plan_change_limit(root: str, wanted: u64, shown: str) -> Result<Effects, Refused> needs { std.sys.Fs } {
-    try {
-        refuse_old_form(root, shown)?
-        if !is_change_limit(wanted) { fail Refused { code: "WRONG_USE", cause: "The change limit must be a number from 1 to $MAX_CHANGES_AN_HOUR", next: [Step { action: "enter another number", needs: "owner" }] } }
+/// Sets the change limit.
+fn limit_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, call: ToolCall) -> str needs { Log, std.sys.Fs, std.sys.Clock } {
+    let read: Option<LimitArgs> = try std.json.decode<LimitArgs>(call.args)
+    let wanted = if read is .Some(args) { args.changes_an_hour } else { 0 }
+    if !is_change_limit(wanted) { return wrong_call("The change limit must be a number from 1 to $MAX_CHANGES_AN_HOUR") }
+    if who.uid != ADMINISTRATOR { return change_answer(.Refused { why: approval_needed("$LIMIT $wanted") }, LIMIT) }
+    let result = change(root, state, who, "", { =>
         let now = read_change_limit(root)
         let before = if now is .Some(limit) { "$limit" } else { "$CHANGES_AN_HOUR, because $CHANGE_LIMIT_FILE could not be read" }
-        Effects { action: "change limit", target: "changes", lines: if now == .Some(wanted) { [] } else { ["Tools can make $wanted changes in an hour. Before, it was $before"] } }
-    }
+        .Ok(Effects { action: LIMIT, target: "changes", lines: if now == .Some(wanted) { [] } else { ["Tools can make $wanted changes in an hour. Before, it was $before"] } })
+    }, { => try save_choice(root, CHANGE_LIMIT_FILE, std.json.encode(ChangeLimit { changes_an_hour: wanted })) })
+    change_answer(result, LIMIT)
 }

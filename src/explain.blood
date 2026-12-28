@@ -164,7 +164,7 @@ fn next_steps(code: str) -> Vec<Step> {
         "MANIFEST_NOT_USABLE" => ("build the image again", "operate"),
         "MANIFEST_TOO_LARGE" => ("use fewer layers or labels", "operate"),
         "PARTS_MISSING" => ("push the whole image", "operate"),
-        "CHANGES_PAUSED" => ("ask the owner to lift the stop", "owner"),
+        "CHANGES_PAUSED" => ("sudo tinctura resume", "owner"),
         _ => ("doctor", "read"),
     }
     [Step { action, needs }]

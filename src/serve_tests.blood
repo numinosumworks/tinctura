@@ -51,7 +51,7 @@ test "serve stops in an orderly way" {
         provide { Registry.False(fake.share()), Space.Endless, Disk.False(500 * GB), Downloads.Live(root), Catalog.Files(root), Site.Layers(root) } {
             let port = free_port()?
             let (result, stopped) = scope {
-                let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port), socket: .Some(socket.clone()), owner_page: std.sys.SocketAddr.localhost(0) }) }
+                let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port), socket: .Some(socket.clone()) }) }
                 let stopped = try stop_during_download(port, layer, fake)
                 std.sys.Signals.Test.inject(.Term)
                 (server.join_ok(), stopped)
@@ -78,7 +78,7 @@ test "serve needs the store for itself" {
         let .Some(lock) = try_lock(root)? else { return }
         defer lock.release()
         provide { Registry.False(fake.share()), Space.Endless, Disk.False(500 * GB), Downloads.Live(root), Catalog.Files(root), Site.Layers(root) } {
-            let (status, text) = serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(0), owner_page: std.sys.SocketAddr.localhost(0) })
+            let (status, text) = serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(0) })
             assert status == 2 && text.contains("\"code\":\"STORE_IN_USE\"")
         }
         // What the other one is saving is not touched.
@@ -111,7 +111,7 @@ fn push_while_serving(listen: std.sys.SocketAddr, asked: [std.sys.SocketAddr]) -
     defer free_fake(move fake)
     provide { Registry.False(fake.share()), Space.Endless, Disk.False(500 * GB), Downloads.Live(root), Catalog.Files(root), Site.Sink } {
         let answers = scope {
-            let server = fork { serve(ServeOptions { data: root.clone(), listen, socket: .Some(socket.clone()), owner_page: std.sys.SocketAddr.localhost(0) }) }
+            let server = fork { serve(ServeOptions { data: root.clone(), listen, socket: .Some(socket.clone()) }) }
             let answers: Vec<str> = []
             for address in asked {
                 let answer = ""
@@ -168,7 +168,7 @@ fn with_served<R>(body: |u16, str| -> Result<R, std.sys.IoError>) -> R needs { s
     defer free_fake(move fake)
     let result = provide { Registry.False(fake.share()), Space.Endless, Disk.False(500 * GB), Downloads.Live(root), Catalog.Files(root), Site.Layers(root) } {
         scope {
-            let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port), socket: .Some(path.clone()), owner_page: std.sys.SocketAddr.localhost(0) }) }
+            let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port), socket: .Some(path.clone()) }) }
             defer {
                 std.sys.Signals.Test.inject(.Term)
                 let _ = server.join_ok()
@@ -203,7 +203,7 @@ test "a second server" {
         defer free_fake(move fake)
         let (refused, answer) = with_served() { _, path =>
             let refused = provide { Registry.False(fake.share()), Space.Endless, Disk.False(500 * GB), Downloads.Live(other), Catalog.Files(other), Site.Layers(other) } {
-                serve(ServeOptions { data: other.clone(), listen: std.sys.SocketAddr.localhost(0), socket: .Some(path.clone()), owner_page: std.sys.SocketAddr.localhost(0) })
+                serve(ServeOptions { data: other.clone(), listen: std.sys.SocketAddr.localhost(0), socket: .Some(path.clone()) })
             }
             .Ok((refused, status(["--json", "--socket", path.clone()])))
         }?

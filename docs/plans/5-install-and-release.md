@@ -21,7 +21,7 @@ Decided on 2026-12-28, before building started.
 | Question | Answer | Why |
 |---|---|---|
 | How are releases signed (S9)? | With an SSH key of type Ed25519 that only the owner has, and a spare one kept offline. Either is enough. The owner signs the list of checksums on their own computer with `ssh-keygen -Y sign` | `ssh-keygen` is on almost every Linux server, and Tinctura can check the same signature itself when upgrading. GitHub's own attestations need the program `gh` on every server. An agent can never publish a release that installs (G3). See [decision 0010](../adr/0010-the-owner-signs-releases.md) |
-| Who starts an upgrade? | The owner, with `sudo tinctura upgrade`. The agent sees in `status` that there is a new version, and asks | The service cannot replace its own program, which is safer (R12). Approving an upgrade on the page would need a second service with full rights. It can come later |
+| Who starts an upgrade? | The owner, with `sudo tinctura upgrade`. The agent sees in `status` that there is a new version, and asks | The service cannot replace its own program, which is safer (R12). Upgrading without `sudo` would need a second service with full rights |
 | Does Tinctura look for new versions by itself? | No, only when the owner turns it on. `tinctura upgrade --check` looks once | Looking tells GitHub that this server exists (L5). U4 wants new versions announced, so the owner had to decide this |
 | May `connect` change other machines? | No. It runs on each machine that pulls, with `sudo tinctura connect k3s --server ADDRESS` or `docker`. There it needs the program, but no service | Tinctura then holds no passwords for other machines |
 | What does `connect` do with a `registries.yaml` that somebody else wrote? | It changes nothing, and prints the exact lines to add | Changing any YAML file safely needs Blood's package `yaml`, a new dependency (G4). A file that Tinctura wrote itself can be changed and removed |
@@ -55,7 +55,7 @@ Checked on 2026-12-28 in the linked sources, or tried on the owner's Mac.
 | `ssh-keygen -Y verify` accepted a signed file and refused a changed one | The script needs no other program than `curl`, `tar`, `sha256sum` and `ssh-keygen` |
 | Blood checks Ed25519 signatures in its standard library, which is not audited | The upgrade checks the signature in the program. The script uses `ssh-keygen` for the first install |
 | `serve` puts its socket into the data folder unless `--socket` says otherwise, and commands look for it at `/run/tinctura/tinctura.sock` | The service starts with `--socket /run/tinctura/tinctura.sock` |
-| `serve` prints no setup link. `owner-link --data DIR` does, for whoever may read the data folder | `install` runs it as the user `tinctura` at the end |
+| `resume` and `limit` work only for user 0 ([decision 0012](../adr/0012-the-owner-uses-sudo.md)), and Tinctura cannot check whether the agent may use `sudo` | `install` ends with telling the owner that the agent must run as a user without `sudo` |
 | While `paused.json` exists, `serve` refuses pushes, so the test push of an upgrade would fail | An upgrade during the emergency stop is refused before anything changes |
 | Blood builds for processors with AVX2 by default, and for all others with `BLOOD_CPU=generic` | Each release has a second program for older processors (BL5) |
 
@@ -71,7 +71,7 @@ Checked on 2026-12-28 in the linked sources, or tried on the owner's Mac.
 | `/var/lib/tinctura` | All data (L1) | The user `tinctura` |
 | `/run/tinctura/tinctura.sock` | The socket | The user `tinctura`, open for its group |
 
-A backup is a copy of `/var/lib/tinctura` (U5), without the lock, the socket, `uploads` and the setup link. `backup` stops the service while it copies, because cleanup and pushes would change the files meanwhile. k3s and Docker use the original registry during that time. `owner.json` is in the backup, so whoever has it should be trusted.
+A backup is a copy of `/var/lib/tinctura` (U5), without the lock, the socket and `uploads`. `backup` stops the service while it copies, because cleanup and pushes would change the files meanwhile. k3s and Docker use the original registry during that time.
 
 ## Commands
 
@@ -79,7 +79,7 @@ All of them are for administrators. None is an agent's tool, and none is offered
 
 | Command | What it does |
 |---|---|
-| `curl … install.sh \| sudo sh` | Installs the newest signed release, starts it and prints the setup link. `--version`, `--listen` and `--data` are optional |
+| `curl … install.sh \| sudo sh` | Installs the newest signed release, starts it and tells the owner that the agent must run as a user without `sudo`. `--version`, `--listen` and `--data` are optional |
 | `sudo tinctura upgrade [--check] [--version V] [--file PATH]` | Checks, saves the state, switches, tests, and goes back by itself if the test fails. `--file` works without internet |
 | `sudo tinctura rollback` | Goes back to the version before |
 | `sudo tinctura backup --to FILE` and `restore --from FILE` | One file with the whole data folder, checked after writing and before restoring |
@@ -135,14 +135,14 @@ The script finds the processor, downloads the list, signature and archive, check
 
 | Check | Passes when |
 |---|---|
-| Install | One command, no question, the registry answers and the setup link is printed once |
+| Install | One command, no question, the registry answers, and the output says that the agent must run as a user without `sudo` |
 | Again | The second run changes nothing and says so |
 | Interrupted | Killed at ten different points, the next run ends in the same state |
 | Changed download | Nothing was run, made or changed |
 | Older processor | Gets the program that works there |
 | No systemd, no `ssh-keygen`, not an administrator, port in use, user exists already | A clear error with a code, and nothing changed |
 | Locked in | The service cannot write outside its folders, or read `/home` |
-| Only at home | Listens on the address that was chosen, and the page only on `127.0.0.1` (S8) |
+| Only at home | Listens on the address that was chosen (S8) |
 
 - [ ] **Step 2: Write the code.**
 - [ ] **Step 3: Commit** as `feat: install with one command`.
@@ -170,7 +170,7 @@ An upgrade checks the release, copies everything except the image data to `/opt/
 
 | Test or check | Must be true |
 |---|---|
-| Upgrade | From the previous release, with all images, tags, kept images, deleted images that can be restored, and the owner code still there |
+| Upgrade | From the previous release, with all images, tags, kept images, deleted images that can be restored, and the change limit still there |
 | Broken upgrade | Versions that do not start, crash after 30 seconds, answer wrongly or cannot read the data all go back by themselves within two minutes, and `status` says why |
 | Power loss | Killed at each step, the old or the new version runs afterwards, never none |
 | An older version | Refused without `--version`, so that nobody can be tricked into an old fault |
@@ -244,6 +244,5 @@ This test needs an account that costs money for each run, so the owner starts it
 ## Not in this plan, on purpose
 
 - **Installing as a container:** after the first release, as the design says.
-- **Approving an upgrade on the page:** see the question above.
 - **A login for Docker Hub:** it needs passwords for every pull.
 - **Podman and plain containerd:** they can be added to `connect` when somebody needs them.

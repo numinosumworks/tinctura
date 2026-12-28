@@ -1,6 +1,6 @@
 #!/bin/bash
-# Pulls real images through Tinctura with Docker and k3s, then again without internet. Then enters 20
-# owner codes, after which the memory must go back down.
+# Pulls real images through Tinctura with Docker and k3s, then again without internet. Then only
+# an administrator can lift the emergency stop, and the memory must go back down.
 # It changes users, the firewall, Docker and k3s, so it only runs on GitHub's throwaway machines.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -130,18 +130,13 @@ grep -qF '"event":"saved image served","about":"docker.io/' "$LOG" || fail "k3s 
 served_saved "$GITHUB_IMAGE" || fail "k3s did not use the saved GitHub image"
 passed "k3s offline"
 
-echo "== The owner page"
-PAGE=http://127.0.0.1:5001
-CODE="a code for this test"
-send() { curl -s -o "$WORK/page" -w '%{http_code}' -H "Origin: $PAGE" "${@:2}" "$PAGE$1"; }
-shown() { curl -fs "$PAGE/" | sed -n 's/.*name="shown" value="\([0-9a-f]*\)".*/\1/p'; }
-LINK=$(sudo -u tinctura /usr/local/bin/tinctura owner-link --data /var/lib/tinctura)
-[ "$(send /setup --data "link=${LINK#*link=}" --data-urlencode "code=$CODE" --data-urlencode "again=$CODE")" = 200 ] || fail "the owner code cannot be set"
-for limit in $(seq 11 30); do
-    [ "$(send /limit --data "limit=$limit" --data "shown=$(shown)" --data-urlencode "code=$CODE")" = 200 ] || { cat "$WORK/page" >&2; fail "code number $((limit - 10)) is refused"; }
-done
-if grep -qF "$CODE" "$LOG"; then fail "the owner code is in the log"; fi
-passed "20 owner codes"
+echo "== The owner"
+TOOL="/usr/local/bin/tinctura"
+SOCKET=/var/lib/tinctura/tinctura.sock
+sudo -u tinctura "$TOOL" pause --socket "$SOCKET"
+if sudo -u tinctura "$TOOL" resume --socket "$SOCKET"; then fail "a normal user lifts the stop"; fi
+sudo "$TOOL" resume --socket "$SOCKET" || fail "an administrator cannot lift the stop"
+passed "only an administrator lifts the stop"
 
 echo "== Memory"
 note_peak

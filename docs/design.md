@@ -33,7 +33,7 @@ Tinctura has two separate ways in: one for machines that pull images and one for
 ```mermaid
 flowchart LR
     agent["AI agent<br>Installs, runs, fixes"] --> interface
-    owner["Owner<br>Approves risky steps"] --> permissions
+    owner["Owner<br>Lifts the stop, sets the limit"] --> permissions
     machines["Your machines<br>Docker, k3s"] --> registry
     subgraph tinctura["Tinctura, one program"]
         interface["Agent interface<br>MCP tools and JSON commands"] --> permissions
@@ -102,17 +102,15 @@ The agent gets nine tools built around tasks, and each one is also a command wit
 
 ### Approvals
 
-Only the owner can lift the emergency stop and change the limit of changes in an hour. They do it on the owner page with the owner code. The page is only reachable on the server itself, or from another device through a secure tunnel such as SSH.
+Only the owner can lift the emergency stop and change the limit of changes in an hour. They do it on the server with `sudo tinctura resume` and `sudo tinctura limit NUMBER` ([decision 0012](adr/0012-the-owner-uses-sudo.md)). The system tells Tinctura which user asks, and it accepts these two only from the administrator. An agent gets `APPROVAL_NEEDED` with the exact command, and passes it on.
 
-Deleting a pushed image needs no page, because it can be undone for 7 days ([decision 0011](adr/0011-delete-with-an-undo.md)). The agent shows what goes, warns that it is destructive, and asks the user in the chat. No tool can remove the data earlier.
+Deleting a pushed image does not need the owner, because it can be undone for 7 days ([decision 0011](adr/0011-delete-with-an-undo.md)). The agent shows what goes, warns that it is destructive, and asks the user in the chat. No tool can remove the data earlier.
 
-The owner sets the owner code on that page during installation. The agent never sees it, and no command accepts it.
-
-**A limit to be honest about:** an agent with full administrator rights on the server can go around Tinctura by deleting its files. After installation, the agent should run as a normal user.
+**A limit to be honest about:** an agent with full administrator rights on the server can go around Tinctura by deleting its files. After installation, the agent must run as a normal user who cannot use `sudo` without a password. Tinctura cannot check that.
 
 ### Emergency stop and limits
 
-`tinctura pause` blocks every change while images keep being served (G5). The owner and the agent can both use it, but only the owner can lift it, on the owner page. Requests that arrive in the meantime get the error `CHANGES_PAUSED`.
+`tinctura pause` blocks every change while images keep being served (G5). The owner and the agent can both use it, but only the owner can lift it, with `sudo tinctura resume`. Requests that arrive in the meantime get the error `CHANGES_PAUSED`.
 
 An agent can make at most 10 changes an hour (G6). After that it gets `CHANGE_LIMIT_REACHED` with the time it may continue. The owner can change this number, and testing decides whether 10 is right.
 
@@ -146,14 +144,14 @@ Every error has a fixed code, a cause and next steps (A3). The registry side als
 | `IMAGE_NOT_FOUND` | The image does not exist upstream | Check the name |
 | `CHECKSUM_MISMATCH` | Downloaded or stored data is damaged | Run `doctor --repair` |
 | `DISK_LIMIT_REACHED` | Kept and own images fill the limit | Raise the limit or keep fewer images |
-| `APPROVAL_NEEDED` | Only the owner may do this | Ask the owner to use the owner page |
+| `APPROVAL_NEEDED` | Only the owner may do this | Pass the command in `next` on to the owner |
 | `REPAIR_STOPPED` | The same fault keeps coming back | Run `report` |
 
 ## Installing, connecting and upgrading
 
 Tinctura runs directly on the server as its own system service, not inside the cluster it serves (U7).
 
-1. **Install:** one command checks the processor, downloads the matching signed release, starts the service and prints a link where the owner sets the owner code.
+1. **Install:** one command checks the processor, downloads the matching signed release, starts the service and says that the agent must run as a user without `sudo`.
 2. **Connect:** `tinctura connect` shows the change to Docker or k3s, saves the old settings and applies it.
 3. **Check:** `tinctura doctor` pulls a small test image through every connected machine.
 
@@ -223,7 +221,7 @@ Large uploads are the biggest technical risk, because Blood’s web server keeps
 
 ### Left to the builder
 
-File layout inside the data folder, the index tables, names of internal packages, wording of messages and the look of the owner page.
+File layout inside the data folder, the index tables, names of internal packages and the wording of messages.
 
 ## Sources
 

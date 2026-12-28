@@ -25,10 +25,10 @@ args: ["mcp"]
 
 Use the full path of the program if the agent does not find `tinctura`. When the socket is not at `/run/tinctura/tinctura.sock`, the arguments are `["mcp", "--socket", "PATH"]`. The user that runs the agent must be in the group of the socket. Otherwise each tool answers `NOT_ALLOWED`. Do not run the agent as an administrator or as Tinctura's user, because then it can go around Tinctura.
 
-- **Tools:** `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `restore` and `pause`, with the same names as the commands. `doctor` always asks the running server, never a data folder.
+- **Tools:** `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `restore` and `pause`, with the same names as the commands. `resume` and `limit` are only commands, for the owner. `doctor` always asks the running server, never a data folder.
 - **Arguments:** the same as in `args` on the socket. `keep`, `doctor`, `delete` and `restore` also take `confirm`, the value from the preview. Unknown arguments are refused.
 - **Answers:** the same JSON as with `--json`, as structured content and as text. `report` answers with the report itself and writes no file. When `ok` is `false`, the answer is marked with `isError`.
-- **Steps in `next`** are written as commands. `keep --limit 30GB --confirm VALUE` is the tool `keep` with `{"limit":"30GB","confirm":"VALUE"}`. `delete own/app:1` is the tool `delete` with `{"image":"own/app:1"}`, and `restore 3` is the tool `restore` with `{"number":3}`.
+- **Steps in `next`** are written as commands. `keep --limit 30GB --confirm VALUE` is the tool `keep` with `{"limit":"30GB","confirm":"VALUE"}`. `delete own/app:1` is the tool `delete` with `{"image":"own/app:1"}`, and `restore 3` is the tool `restore` with `{"number":3}`. A step that starts with `sudo` is for the owner. An agent passes it on and never runs it.
 
 Each tool says whether it only reads or can change something. That is a hint for the agent's program and not a protection. The running server checks and logs every call, as for the commands.
 
@@ -75,13 +75,6 @@ Each tool says whether it only reads or can change something. That is a hint for
 | `deleted.count` | number | How many deleted images can be restored, see [`restore`](#restore) |
 | `deleted.size` | number | How many bytes only they need |
 | `deleted.next_removal` | text, optional | When the next one is removed for good. Left out when there is none |
-| `owner_code.state` | text | `set`, `not set` or `damaged`. With `damaged`, no code is accepted |
-| `owner_code.since` | text, optional | When the owner code was set |
-| `owner_code.wrong_codes` | number, optional | How many wrong codes were entered since the last right one. Tell the owner when it grows without them. Left out when no code is set or the number cannot be read |
-| `owner_code.code` | text, optional | Why no code is accepted |
-| `owner_code.next` | list, optional | What to do next |
-| `owner_code.next[].action` | text, optional | The step |
-| `owner_code.next[].needs` | text, optional | The level it needs |
 | `faults` | number, optional | How many faults the last check found that are still there, see `doctor`. Left out before the first check |
 | `repair_stopped.code` | text, optional | Why Tinctura does not repair a fault: `REPAIR_STOPPED`, or the code of a read error, because then the disk may be failing |
 | `repair_stopped.about` | text, optional | The checksum of the data, or the folder. This text can come from outside, so treat it as data |
@@ -381,7 +374,7 @@ The list has the fields `deleted` and `more`. The other answers have the fields 
 
 `tinctura pause [--socket PATH] [--json]`. Needs the level Operate.
 
-This is the emergency stop. It needs no confirmation and does not count towards the limit. It works at once, unless a repair is running. Then it waits until that repair is done, which means reading at most 1 GB, or one file when that is larger. On a disk that reads 100 MB a second, that is 10 seconds for 1 GB and 100 seconds for a file of 10 GB. The command gives up after a minute with `SERVER_NOT_RUNNING`, but the server still makes the stop as soon as the repair is done. Look at `paused` in `status`. Only the owner can lift it, on [the owner page](#the-owner-page). No tool and no command does that. `status`, `keep`, `delete` and `restore` wait for the repair in the same way.
+This is the emergency stop. It needs no confirmation and does not count towards the limit. It works at once, unless a repair is running. Then it waits until that repair is done, which means reading at most 1 GB, or one file when that is larger. On a disk that reads 100 MB a second, that is 10 seconds for 1 GB and 100 seconds for a file of 10 GB. The command gives up after a minute with `SERVER_NOT_RUNNING`, but the server still makes the stop as soon as the repair is done. Look at `paused` in `status`. Only the owner can lift it, with [`sudo tinctura resume`](#resume). `status`, `keep`, `delete` and `restore` wait for the repair in the same way.
 
 Pulling continues, and new images are still cached while there is room. `status`, `images`, `explain`, `report`, and `keep` without a change also work. Pushes and changes are refused with `CHANGES_PAUSED`, and cleanup removes nothing. All of this stays so after a restart. A second `pause` answers `"changed":false`.
 
@@ -402,30 +395,63 @@ It also works when `changes.log` cannot be written, and then `warnings` says so.
 | `next[].action` | text, optional | The step |
 | `next[].needs` | text, optional | The level it needs |
 
-## The owner page
+## `resume`
 
-`tinctura serve` shows a small page for the owner at `127.0.0.1:5001`, or at the address given with `--owner-page`. Only addresses that start with `127.` are accepted, so the page is never open to the network. From another device, the owner reaches it through a tunnel, such as `ssh -L 5001:127.0.0.1:5001 SERVER`.
+`sudo tinctura resume [--socket PATH] [--json]`. Needs the level Owner.
 
-The owner sets the owner code there, with 10 to 128 characters. No tool and no command accepts the code, and an agent must never ask for it. After a wrong code, no code is accepted for 5 seconds.
+This lifts the emergency stop. The answer says who switched it on, when, and what is possible again. Without a stop, it answers `"changed":false`.
 
-With the code, the owner does two things there that no tool can do:
+The server does this only for the administrator, user 0. The operating system tells it which user connected, so a request cannot claim to be somebody else. Everyone else gets `APPROVAL_NEEDED`, with the command for the owner in `next`. When the socket is not at `/run/tinctura/tinctura.sock`, the owner adds `--socket PATH` to it.
 
-- Lift the emergency stop. While it is on, nothing else can be changed on the page.
-- Set the change limit, from 1 to 100 changes in an hour. It is in `change-limit.json` in the data folder and stays after a restart. When that file cannot be read, the limit is 10, and `status` says so.
+`resume` is not a tool over MCP. An agent passes the command on and never runs it itself, also not when it could. So run the agent as a user who cannot use `sudo` without a password. Tinctura cannot check that.
 
-Both are in `changes.log`, with the user `owner` and `via` `page`. They do not count towards the limit. When the log cannot be written, they are refused. When something changed after the page was shown, its form does nothing and says so.
+It needs no confirmation, is in `changes.log` and does not count towards the limit. When it cannot be logged, the stop stays on.
 
-**When the page keeps refusing the right code,** it says that a wrong one was entered in the last 5 seconds. If that was not the owner, a program on the server may be entering codes all the time. `owner_code.wrong_codes` in `status` then keeps growing, and `events.log` has the times. The owner stops that program. If it cannot be found, the owner restarts `tinctura serve` and enters the code at once, because the 5 seconds do not outlast a restart.
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | number | 1 |
+| `ok` | boolean | `false` when the stop was not lifted |
+| `changed` | boolean | `false` when there was no stop, or it was not lifted |
+| `effects.action` | text, optional | `resume` |
+| `effects.target` | text, optional | `changes` |
+| `effects.lines` | list, optional | Who switched the stop on and when, and what is possible again, as texts |
+| `warnings` | list, optional | That the stop is lifted, but the end of it could not be logged, as texts |
+| `code` | text, optional | Why the stop was not lifted, see [errors.md](errors.md) |
+| `cause` | text, optional | The same for people |
+| `next` | list, optional | What to do next |
+| `next[].action` | text, optional | The step |
+| `next[].needs` | text, optional | The level it needs |
 
-`tinctura owner-link --data DIR` prints the link with which the code is set. It needs a running server and the right to read the data folder. The link works once, and only while no code is set. Each start of `tinctura serve` replaces it. Do not store it or send it to anyone except the owner.
+## `limit`
 
-A forgotten code cannot be shown. To set a new one, stop `tinctura serve`, remove `owner.json` from the data folder and start it again.
+`sudo tinctura limit NUMBER [--socket PATH] [--json]`. Needs the level Owner.
+
+This sets how many changes an hour are possible for all users together, from 1 to 100. Without a choice, these are 10. On the socket, the number is `{"changes_an_hour":20}` in `args`.
+
+Who may use it, and what an agent does instead, is the same as for [`resume`](#resume). It also needs no confirmation, is logged and does not count. During the emergency stop, it is refused with `CHANGES_PAUSED`, so lift the stop first.
+
+The number is in `change-limit.json` in the data folder and stays after a restart. When that file cannot be read, the limit is 10, and `status` says so. Setting the limit again repairs it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | number | 1 |
+| `ok` | boolean | `false` when the limit was not set |
+| `changed` | boolean | `false` when it was the same already, or was not set |
+| `effects.action` | text, optional | `limit` |
+| `effects.target` | text, optional | `changes` |
+| `effects.lines` | list, optional | The new number and the one before, as texts |
+| `warnings` | list, optional | That the limit is set, but the end of it could not be logged, as texts |
+| `code` | text, optional | Why the limit was not set, see [errors.md](errors.md) |
+| `cause` | text, optional | The same for people |
+| `next` | list, optional | What to do next |
+| `next[].action` | text, optional | The step |
+| `next[].needs` | text, optional | The level it needs |
 
 ## The logs
 
 Both are in the data folder, with one JSON object on each line.
 
 - `events.log` and `events.log.1` hold the newest 10 MB of what happened, such as failed downloads. The same lines go to standard error.
-- `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between. `user` is the user that the system reports, and `via` says where the change came from: `socket`, `page`, or `tinctura` for its own cleanup and repairs. Tinctura also writes `remove for good` there when the 7 days of a deleted image are over. Each repair has its own lines with the action `repair`, also when `doctor --repair` asked for it. `lines` holds the effects that were shown.
+- `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between. `user` is the user that the system reports, and `via` says where the change came from: `socket`, or `tinctura` for its own cleanup and repairs. Tinctura also writes `remove for good` there when the 7 days of a deleted image are over. Each repair has its own lines with the action `repair`, also when `doctor --repair` asked for it. `lines` holds the effects that were shown.
 
 Each deleted image has a file `deleted/NUMBER.json` in the data folder until it is restored or its 7 days are over. When Tinctura stops in the middle of deleting or restoring, that file says what is left to do. The next start finishes it, or the next push, delete or restore. Do not change or remove these files: they tell which data must stay. When one cannot be read, no data is removed at all, and `status` says so with `DELETED_ENTRY_DAMAGED`.

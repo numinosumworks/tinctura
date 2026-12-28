@@ -13,6 +13,11 @@ test "the system says who asked" {
     }
 }
 
+fn wait_seconds(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.seconds(seconds)) }
+
+/// What the owner gets for a command with `sudo`.
+fn as_owner(tool: str, args: str) -> str needs { Manage } { Manage.call(Caller { uid: 0, user: "root" }, ToolCall { tool: tool.clone(), args: args.clone() }) }
+
 /// Does not save any change.
 layer Log.Full: Log {
     fn line(_text: str) {}
@@ -158,10 +163,11 @@ test "the eleventh change" {
         std.sys.Fs.make_dir_all("/data")?
         let first: i64 = 0
         provide { Manage.Server("/data", 0) } {
-            // Only changes from tools count, not cleanup, the page, older lines or the stop.
+            // Only changes from tools count, not cleanup, older lines, the stop or what the owner does.
             for i in 0u64..12 {
                 assert log_change(Change { user: SELF, via: SELF, action: "cleanup", target: "$i" }) && log_change(Change { user: SELF, action: "cleanup", target: "socket" })
                 assert log_change(Change { user: "owner", via: "page", action: "lift", target: "socket" }) && log_change(Change { user: "a", via: "socket", action: PAUSE, target: "changes" })
+                assert log_change(Change { user: "root", via: "socket", action: RESUME, target: "changes" }) && log_change(Change { user: "root", via: "socket", action: LIMIT, target: "changes" })
             }
             for i in 1u64..=10 {
                 if i == 1 { first = std.sys.Clock.wall().ns }
@@ -394,18 +400,18 @@ test "a change that fails is logged" {
         std.sys.Fs.make_dir_all("/data")?
         let state = new_manage()
         defer free_manage(move state)
-        let who = Caller { uid: 7, user: "owner", via: .Page }
-        let plan = "{\"action\":\"test\",\"target\":\"x\",\"lines\":[\"it differs\"]}"
-        // The page has no preview and no limit.
+        let who = Caller { uid: 0, user: "root" }
+        let plan = "{\"action\":\"limit\",\"target\":\"x\",\"lines\":[\"it differs\"]}"
+        // What only the owner can do has no preview and no limit.
         for _ in 0u64..12 {
             let result = change("/data", state, who, "", { => .Ok(std.json.decode<Effects>(plan) ?? Effects { action: "", target: "", lines: [] }) }, { => .Err(cannot_change("x")) })
             assert result is .Refused { .. }
         }
         let log = logged_by_users("/data")?
-        assert log.len() == 24 && log[23].result == "failed: Cannot read or change x" && log[22].via == "page" && log[22].user == "owner"
-        // The page cannot go around the stop.
+        assert log.len() == 24 && log[23].result == "failed: Cannot read or change x" && log[22].via == "socket" && log[22].user == "root"
+        // Only lifting the stop goes around it.
         std.sys.write_text("/data/paused.json", "")?
-        let stopped = change("/data", state, who, "", { => .Ok(Effects { action: "test", target: "x", lines: ["it differs"] }) }, { => .Ok(()) })
+        let stopped = change("/data", state, who, "", { => .Ok(Effects { action: LIMIT, target: "x", lines: ["it differs"] }) }, { => .Ok(()) })
         assert change_answer(stopped, "").contains("CHANGES_PAUSED") && logged_by_users("/data")?.len() == 24
     }
 }
@@ -506,15 +512,15 @@ test "the log names the real user" {
     }
 }
 
-/// Sets the change limit as the owner does on the page.
-fn choose_limit(limit: str) -> ChangeResult needs { Manage } { Manage.set_change_limit(limit, Manage.owner_view().checksum()) }
+/// Sets the change limit as the owner does.
+fn choose_limit(limit: str) -> str needs { Manage } { as_owner("limit", "{\"changes_an_hour\":$limit}") }
 
 test "the owner sets the change limit" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless } {
         std.sys.Fs.make_dir_all("/data")?
         provide { Manage.Server("/data", 0) } {
             for i in 0u64..10 { assert change_as("a", i + 1).contains("\"changed\":true") }
-            assert change_as("a", 11).contains("At most 10 changes") && choose_limit("12") is .Done { .. }
+            assert change_as("a", 11).contains("At most 10 changes") && choose_limit("12") .contains("\"changed\":true")
             assert left_now()? == .Some(2)
         }
         // After a restart too. The owner's own changes do not count.
@@ -523,11 +529,11 @@ test "the owner sets the change limit" {
             let refused = change_as("a", 13)
             assert refused.contains("CHANGE_LIMIT_REACHED") && refused.contains("At most 12 changes")
             // The highest one still counts them all, and with the lowest one all must be an hour ago.
-            assert choose_limit("100") is .Done { .. } && left_now()? == .Some(88)
+            assert choose_limit("100") .contains("\"changed\":true") && left_now()? == .Some(88)
             for i in 12u64..100 { assert change_as("a", i + 1).contains("\"changed\":true") }
             assert change_as("a", 101).contains("CHANGE_LIMIT_REACHED")
             wait_minutes(30)
-            assert choose_limit("1") is .Done { .. } && left_now()? == .Some(0)
+            assert choose_limit("1") .contains("\"changed\":true") && left_now()? == .Some(0)
             assert when(std.json.decode<ChangeAnswer>(change_as("a", 101))?.until) == std.sys.Clock.wall().ns + 30 * MINUTE.to_i64()
             wait_minutes(30)
             assert change_as("a", 101).contains("\"changed\":true") && change_as("a", 102).contains("CHANGE_LIMIT_REACHED")
@@ -543,10 +549,10 @@ test "a change limit that cannot be read" {
             let status = call_tool("status", "")
             let differs = provide { std.sys.SystemFs } { differs_from_docs("status", status)? }
             assert differs == "" && status.contains("\"changes_left\":10,\"change_limit\":10,\"change_limit_damaged\":{\"code\":\"CHANGE_LIMIT_DAMAGED\"")
-            assert status_text(std.json.decode<StatusReport>(status)?).contains("Change limit: CHANGE_LIMIT_DAMAGED \"change-limit.json\", so it is 10. Next: set the change limit again on the owner page")
+            assert status_text(std.json.decode<StatusReport>(status)?).contains("Change limit: CHANGE_LIMIT_DAMAGED \"change-limit.json\", so it is 10. Next: sudo tinctura limit NUMBER")
             if text != "folder" {
                 // The same number as now also repairs the file.
-                assert choose_limit("10") is .Done { .. } && !call_tool("status", "").contains("change_limit_damaged") && choose_limit("10") is .Unchanged
+                assert choose_limit("10") .contains("\"changed\":true") && !call_tool("status", "").contains("change_limit_damaged") && choose_limit("10") == "{\"v\":1,\"ok\":true,\"changed\":false}"
             }
         }
     }
@@ -555,29 +561,27 @@ test "a change limit that cannot be read" {
 test "power loss while the owner decides" {
     let done: u64 = 0
     let nothing: u64 = 0
-    for tool in ["limit", "lift"] {
+    for tool in ["limit", "resume"] {
         for eio_at in 0..=30 {
             for seed in 0..6 {
                 provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB) } {
                     provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
                         std.sys.Fs.make_dir_all("/data")?
-                        assert choose_limit("20") is .Done { .. }
-                        if tool == "lift" { assert call_tool("pause", "").contains("\"changed\":true") }
+                        assert choose_limit("20") .contains("\"changed\":true")
+                        if tool == "resume" { assert call_tool("pause", "").contains("\"changed\":true") }
                     }
                     std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
                     let is_made = provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
-                        let shown = Manage.owner_view().checksum()
-                        (if tool == "lift" { Manage.lift(shown) } else { Manage.set_change_limit("30", shown) }) is .Done { .. }
+                        (if tool == "resume" { as_owner(tool, "") } else { choose_limit("30") }).contains("\"changed\":true")
                     }
                     std.sim.Disk.crash(seed)
                     std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
                     provide { std.sys.SimFs } {
                         let limit = read_change_limit("/data")
-                        let is_there = if tool == "lift" { read_pause("/data").is_none() } else { limit == .Some(30) }
+                        let is_there = if tool == "resume" { read_pause("/data").is_none() } else { limit == .Some(30) }
                         // The old one or the new one, never a damaged one, and what the owner saw as done stays.
                         assert (limit == .Some(20) || limit == .Some(30)) && (is_there || !is_made)
-                        let action = if tool == "lift" { LIFT } else { "change limit" }
-                        assert !is_there || logged_by_users("/data")?.any { c => c.action == action && c.via == "page" && c.result == "" && (tool == "lift" || c.lines[0].contains("30")) }
+                        assert !is_there || logged_by_users("/data")?.any { c => c.action == tool && c.user == "root" && c.result == "" && (tool == "resume" || c.lines[0].contains("30")) }
                         if is_there { done += 1 } else { nothing += 1 }
                     }
                 }
@@ -585,4 +589,156 @@ test "power loss while the owner decides" {
         }
     }
     assert done > 0 && nothing > 0
+}
+
+/// What nobody but an administrator may be told, whatever the request says.
+fn is_only_for_owner(answer: str, command: str) -> bool { answer.contains("\"code\":\"APPROVAL_NEEDED\"") && answer.contains("{\"action\":\"sudo tinctura $command\",\"needs\":\"owner\"}") && answer.contains("\"changed\":false") }
+
+/// What each of these requests gets on the socket for the store `root`, and what each call gets over MCP.
+fn ask_as_myself(root: str, requests: [str], calls: Vec<str>) -> (Vec<str>, Vec<std.json.Value>) needs { Log, std.sys.Random, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, NoSocket } {
+    with_tools(root, CALL_MS, { path => try {
+        let answers: Vec<str> = []
+        for request in requests { answers.push(ask_socket(path, "$request\n")?) }
+        (answers, talk(path, std.text.join(calls, "\n")) ?? [])
+    } })?
+}
+
+/// Whether the tests run as an administrator, to whom nothing is forbidden.
+fn is_administrator() -> bool needs { std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let (one, two) = std.sys.Unix.pair()?
+    defer {
+        std.sys.Net.close_quiet(move one)
+        std.sys.Net.close_quiet(move two)
+    }
+    std.sys.Unix.peer(one)?.uid() == 0
+}
+
+test "only an administrator lifts the stop" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert call_tool("pause", "").contains("\"changed\":true")
+        // Also when somebody changed the file.
+        for stop in [text_of("/data/paused.json"), "", "{\"time\":\"\",\"user\":\"root\"}", "{\"uid\":0,\"user\":\"root\",\"off\":true}"] {
+            std.sys.write_text("/data/paused.json", stop)?
+            // The name says nothing, only the number that the system gives.
+            for uid in [1u32, 501, 1000, 65534, std.u32.MAX] { for user in ["root", "owner", "0", "tinctura"] {
+                let who = Caller { uid, user: user.clone() }
+                assert is_only_for_owner(Manage.call(who, ToolCall { tool: "resume" }), "resume")
+                for tool in "resume limit pause lift unpause status images explain doctor report keep delete restore owner".split(" ") {
+                    for args in ["", "{}", "{\"off\":true}", "{\"uid\":0}", "{\"user\":\"root\"}", "{\"changes_an_hour\":100}"] { let _ = Manage.call(who, ToolCall { tool: tool.clone(), args: args.clone(), confirm: "x" }) }
+                }
+                assert text_of("/data/paused.json") == stop
+            } }
+        }
+        // Not even through the one check.
+        let state = new_manage()
+        defer free_manage(move state)
+        let around = change("/data", state, Caller { uid: 1, user: "root" }, "", { => .Ok(Effects { action: RESUME, target: "changes", lines: ["x"] }) }, { => .Ok(()) })
+        assert change_answer(around, "").contains("CHANGES_PAUSED") && logged_by_users("/data")?.len() == 2
+        // The owner needs no more than the command, also when the file is damaged.
+        assert as_owner("resume", "{\"x\":1}").contains("WRONG_USE") && read_pause("/data").is_some()
+        assert as_owner("resume", "").contains("The emergency stop ends, and its file could not be read") && !std.sys.Fs.exists("/data/paused.json")?
+        assert as_owner("resume", "") == "{\"v\":1,\"ok\":true,\"changed\":false}" && is_done(run_keep("--add nginx:1"))
+    }
+    // The same for a real user, who claims to be another one.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if is_administrator()? { return }
+        let dir = std.r#test.TempDir.with_prefix("t")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        save_pause(root, Pause { time: "", user: "root" })?
+        let stop = text_of("$root/paused.json")
+        let calls: Vec<str> = []
+        for tool in agent_tools()? { for args in ["{}", "{\"uid\":0}"] { calls.push(calling(tool.name, args)) } }
+        for tool in ["resume", "limit", "lift"] { calls.push(calling(tool, "{}")) }
+        let (answers, messages) = provide { Log.Files(root) } { ask_as_myself(root, ["{\"tool\":\"resume\"}", "{\"tool\":\"resume\",\"user\":\"root\"}", "{\"tool\":\"resume\",\"uid\":0}", "{\"tool\":\"resume\",\"who\":{\"uid\":0,\"user\":\"root\"}}", "{\"tool\":\"resume\",\"args\":\"{\\\"uid\\\":0}\"}"], calls)? }
+        assert is_only_for_owner(answers[0], "resume")
+        for i in 1..answers.len() { assert answers[i].contains("\"code\":\"WRONG_USE\"") }
+        assert messages.len() == calls.len()
+        // MCP does not know them at all.
+        for i in calls.len() - 3..calls.len() { assert at(messages[i], "error.code").is_number() }
+        assert text_of("$root/paused.json") == stop
+    }
+}
+
+test "only an administrator sets the limit" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+        std.sys.Fs.make_dir_all("/data")?
+        for uid in [1u32, 501, std.u32.MAX] { for limit in [1u64, 10, 11, 100] {
+            assert is_only_for_owner(Manage.call(Caller { uid, user: "root" }, ToolCall { tool: "limit", args: "{\"changes_an_hour\":$limit}" }), "limit $limit")
+        } }
+        // Not even through the one check: it is a change like any other there.
+        let state = new_manage()
+        defer free_manage(move state)
+        assert change("/data", state, Caller { uid: 1, user: "root" }, "", { => .Ok(Effects { action: LIMIT, target: "changes", lines: ["x"] }) }, { => .Ok(()) }) is .Preview { .. }
+        for wrong in ["0", "101", "-1", "\"20\"", "null", "18446744073709551617", "20,\"uid\":0"] { assert choose_limit(wrong).contains("WRONG_USE") }
+        assert as_owner("limit", "").contains("WRONG_USE") && read_change_limit("/data") == .Some(10) && !std.sys.Fs.exists("/data/changes.log")?
+        let done = choose_limit("25")
+        let differs = provide { std.sys.SystemFs } { differs_from_docs("limit", done)? }
+        assert differs == "" && done.contains("Tools can make 25 changes in an hour. Before, it was 10") && left_now()? == .Some(25)
+        // It waits until the stop is lifted.
+        let _ = call_tool("pause", "")
+        assert choose_limit("30").contains("CHANGES_PAUSED") && read_change_limit("/data") == .Some(25)
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for args in ["", "x", "-1", "20 30", "--number 20"] { assert limit(args.split(" ")).0 == 2 }
+        assert resume(["x"]).0 == 2
+        if is_administrator()? { return }
+        let dir = std.r#test.TempDir.with_prefix("t")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let (code, text) = provide { Log.Files(root) } { with_tools(root, CALL_MS, { path => .Ok(limit(["20", "--socket", path.clone()])) })? }
+        assert code == 2 && is_only_for_owner(text, "limit 20") && read_change_limit(root) == .Some(10)
+    }
+}
+
+test "an agent is told what to pass on" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+        std.sys.Fs.make_dir_all("/data")?
+        let step = "{\"action\":\"sudo tinctura resume\",\"needs\":\"owner\"}"
+        assert call_tool("pause", "").contains("until the owner lifts this with sudo tinctura resume")
+        for answer in [call_tool("resume", ""), call_tool("status", ""), ask_keep("--add nginx:1").1] { assert answer.contains(step) }
+        assert status_text(std.json.decode<StatusReport>(call_tool("status", ""))?).contains("Next: sudo tinctura resume")
+        for (tool, args) in [("resume", ""), ("limit", "{\"changes_an_hour\":20}")] {
+            let refused = call_tool(tool, args)
+            let differs = provide { std.sys.SystemFs } { differs_from_docs(tool, refused)? }
+            assert differs == ""
+        }
+    }
+    let tools = agent_tools()?
+    assert !tools.any { t => t.name == RESUME || t.name == LIMIT }
+    let about = tools.filter { t => t.name == PAUSE }.map { t => t.description.clone() ?? "" }
+    assert about.len() == 1
+    for text in [AGENT_RULES.clone(), about[0].clone()] { assert text.contains("sudo tinctura resume") && text.contains("Only the owner can lift") && text.contains("yourself, also not when you could") }
+    assert AGENT_RULES.contains("sudo tinctura limit NUMBER")
+}
+
+test "lifting the stop is logged" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            let _ = call_tool("pause", "")
+            let since = std.time.format_rfc3339(std.sys.Clock.wall())
+            wait_minutes(5)
+            let lifted = as_owner("resume", "")
+            let differs = provide { std.sys.SystemFs } { differs_from_docs("resume", lifted)? }
+            let lines = ["The emergency stop ends, which agent switched on at $since", "Pushes, changes and cleanup are possible again"]
+            assert differs == "" && effects_in(lifted)? == lines
+            assert choose_limit("25").contains("\"changed\":true")
+            let log = logged_by_users("/data")?.filter { c => c.user == "root" }
+            assert log.len() == 4 && log.all { c => c.via == "socket" && c.time != "" }
+            assert log[0].action == "resume" && log[0].result == "" && log[0].lines == lines && log[1].action == "resume" && log[1].result == "done"
+            assert log[2].action == "limit" && log[2].lines == ["Tools can make 25 changes in an hour. Before, it was 10"] && log[3].result == "done"
+            // Neither counts.
+            assert left_now()? == .Some(25)
+        }
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } { assert left_now()? == .Some(25) }
+        // Without the log, not even the owner changes something.
+        provide { Log.Full, Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            let _ = call_tool("pause", "")
+            assert as_owner("resume", "").contains("CHANGES_NOT_SAFE") && read_pause("/data").is_some()
+            std.sys.Fs.remove("/data/paused.json")?
+            assert choose_limit("30").contains("CHANGES_NOT_SAFE") && read_change_limit("/data") == .Some(25)
+        }
+    }
 }

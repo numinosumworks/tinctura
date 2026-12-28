@@ -56,6 +56,8 @@ struct Collected {
 
 const COLLECT_NOTE: str = "Nothing was sent. The owner must see this exact text before anyone sends it"
 const UNKNOWN: str = "unknown"
+/// Only this user can read the file.
+const PRIVATE_MODE: u32 = 0o600
 
 /// How many faults and how many events a report has at most, so that it stays far below 1 MiB.
 const COLLECTED: u64 = 200
@@ -65,11 +67,10 @@ fn is_known_event(text: str) -> bool {
     match text {
         "cleanup stopped" | "delete not finished" | "deleted entry damaged" | "disk size not known" | "disk use not known" | "download failed"
         | "downloaded" | "folder cannot be read" | "image pushed" | "image saved" | "last use not saved"
-        | "machine turned away" | "owner code cannot be read" | "owner code not saved"
-        | "owner code set" | "owner page" | "push failed" | "push refused" | "pushing allowed"
+        | "machine turned away" | "push failed" | "push refused" | "pushing allowed"
         | "pushing is off" | "request failed" | "restore not finished" | "saved image served" | "start" | "stop"
         | "stored data is damaged" | "stored file cannot be read" | "tag not saved"
-        | "unused data removed" | "wrong owner code" => true,
+        | "unused data removed" => true,
         _ => false,
     }
 }
@@ -77,12 +78,12 @@ fn is_known_event(text: str) -> bool {
 /// Whether docs/errors.md explains this code.
 fn is_known_code(text: str) -> bool {
     match text {
-        "BLOB_MISSING" | "BLOB_UNREADABLE" | "CANNOT_LISTEN" | "CHANGES_NOT_SAFE" | "CHANGES_PAUSED"
+        "APPROVAL_NEEDED" | "BLOB_MISSING" | "BLOB_UNREADABLE" | "CANNOT_LISTEN" | "CHANGES_NOT_SAFE" | "CHANGES_PAUSED"
         | "CHANGE_LIMIT_DAMAGED" | "CHANGE_LIMIT_REACHED" | "CHECKSUM_MISMATCH" | "DATA_UNREADABLE"
         | "DELETED_ENTRY_DAMAGED" | "DISK_LIMIT_REACHED" | "FOLDER_UNREADABLE" | "IMAGE_INCOMPLETE" | "IMAGE_NOT_FOUND"
         | "INVALID_NAME" | "INVALID_RANGE" | "KEEP_LIST_DAMAGED" | "MANIFEST_NOT_USABLE"
         | "MANIFEST_TOO_LARGE" | "NAME_NOT_OWN" | "NOT_ALLOWED" | "NOT_CHECKED_YET" | "NOT_SUPPORTED"
-        | "OWNER_CODE_DAMAGED"  | "OWNER_CODE_SET" | "OWNER_CODE_WRONG" | "PARTS_MISSING"
+        | "PARTS_MISSING"
         | "PREVIEW_OUTDATED" | "PUSH_NOT_ALLOWED" | "REPAIR_STOPPED" | "REPORT_NOT_SAVED" | "SERVER_NOT_RUNNING" | "STORE_FAILED"
         | "STORE_IN_USE" | "TAG_DAMAGED" | "TOO_MANY_CONNECTIONS"  | "TOO_MANY_UPLOADS"
         | "UNKNOWN_COMMAND" | "UPLOAD_LEFTOVER" | "UPLOAD_NOT_FOUND" | "UPLOAD_OUT_OF_ORDER"
@@ -95,7 +96,7 @@ fn is_known_code(text: str) -> bool {
 /// folder.
 fn is_known_place(text: str) -> bool {
     match text {
-        "." | "blobs" | "connections" | "deleted" | "df" | "images" | "keep.json" | "owner page" | "owner.json" | "tags"
+        "." | "blobs" | "connections" | "deleted" | "df" | "images" | "keep.json" | "tags"
         | "uploads" => true,
         _ => false,
     }

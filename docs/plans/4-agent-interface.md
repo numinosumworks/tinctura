@@ -6,13 +6,15 @@
 
 **Goal:** an AI agent runs Tinctura with a few safe tools, and nothing happens that cannot be undone.
 
-**Architecture:** The running server answers commands on a Unix socket. One part of the program checks every change: preview, emergency stop, change limit and log. The commands and the MCP server only pass requests on. The owner lifts the emergency stop on a small page on the server itself, with a code that the agent never sees.
+**Architecture:** The running server answers commands on a Unix socket. One part of the program checks every change: preview, emergency stop, change limit and log. The commands and the MCP server only pass requests on. The owner lifts the emergency stop with `sudo`, and the system tells the server that an administrator asks.
 
 **Tech stack:** Blood 0.0.25, its standard library and its packages `http` and `http.tls`. New: Blood's own packages `mcp` and `mcp.stdio`, approved by the owner.
 
 **Spec:** [Tinctura design](../design.md), step 6 of its build order, and the [rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). This is the fourth of five plans, after [plan 3](3-push-and-cleanup.md).
 
-> **2026-12-28, changed after Task 6:** the owner tried the approvals with their own agent and replaced them, see [decision 0011](../adr/0011-delete-with-an-undo.md). The tools `delete` and `restore` replaced `request`. A delete has a preview, the agent asks the user in the chat, and it can be undone for 7 days. The requests, `requests.json`, the codes `APPROVAL_NEEDED`, `TOO_MANY_REQUESTS` and `OWNER_CODE_NOT_SET`, and the forms to approve and refuse are gone. The owner page keeps the owner code, the emergency stop and the change limit. This plan is corrected below.
+> **2026-12-28, changed after Task 6:** the owner tried the approvals with their own agent and replaced them, see [decision 0011](../adr/0011-delete-with-an-undo.md). The tools `delete` and `restore` replaced `request`. A delete has a preview, the agent asks the user in the chat, and it can be undone for 7 days. The requests, `requests.json`, the codes `APPROVAL_NEEDED`, `TOO_MANY_REQUESTS` and `OWNER_CODE_NOT_SET`, and the forms to approve and refuse are gone. This plan is corrected below.
+
+> **2026-12-28, changed again:** the owner page of Task 5 is gone, see [decision 0012](../adr/0012-the-owner-uses-sudo.md). `sudo tinctura resume` and `sudo tinctura limit NUMBER` replaced it. With the page went the owner code, the setup link, `owner-link`, `owner.json`, `--owner-page`, the port 5001 and the codes `OWNER_CODE_DAMAGED`, `OWNER_CODE_SET` and `OWNER_CODE_WRONG`. An `owner.json` from a test version is ignored. `APPROVAL_NEEDED` is back, with the command for the owner.
 
 ## What the owner decided
 
@@ -22,7 +24,7 @@ Decided on 2026-12-28, before building started.
 |---|---|
 | Use Blood's packages `mcp` and `mcp.stdio` (G4)? `mcp` brings `jsonrpc` along. They may only use standard input and output | Yes. Writing the protocol ourselves is more work and more risk |
 | Reach management through a Unix socket? | Yes, [decision 0008](../adr/0008-reach-management-through-a-unix-socket.md) |
-| Approve on a local page with an owner code? | Yes, [decision 0009](../adr/0009-approve-with-an-owner-code.md). For deletes, [decision 0011](../adr/0011-delete-with-an-undo.md) replaced it |
+| Approve on a local page with an owner code? | Yes, [decision 0009](../adr/0009-approve-with-an-owner-code.md). Decisions [0011](../adr/0011-delete-with-an-undo.md) and [0012](../adr/0012-the-owner-uses-sudo.md) replaced it |
 | May `keep` work only through the running server, and show a preview first? Tests of its options then change (B4) | Yes. Otherwise it goes around the permission check |
 | Does the emergency stop also refuse pushes and stop cleanup? | Yes. Pulling and caching continue while there is room |
 | Do pushes count towards the 10 changes an hour? | No. Building images would reach the limit at once |
@@ -31,11 +33,11 @@ Decided on 2026-12-28, before building started.
 ## Global constraints
 
 - Everything under “Global constraints” in plans 1 to 3 still applies, except that `delete` may delete own images. `DELETE` in the registry stays refused with status 405.
-- **One check:** every change from a command, a tool or the page goes through `change` in `src/manage.blood`. No other code path may change something for them. The one exception is setting the owner code: it must also work during an emergency stop, so it does not go through `change` and is in `events.log` instead.
+- **One check:** every change from a command or a tool goes through `change` in `src/manage.blood`. No other code path may change something for them.
 - **Fail closed:** when the log or the stop cannot be read or written, changes are refused with `CHANGES_NOT_SAFE`. Pulling continues. The one exception is `pause`: it also works when the log cannot be read or written, and says that it could not be logged. An emergency stop that fails on a full disk is worse than a missing line.
-- **Secrets:** the owner code, its hash and the setup link never appear in output, logs or command arguments (S7). The only exception is `owner-link`, whose job is to print the link.
-- **Text from outside:** image labels and descriptions never appear in an answer, the log or the page. Names, tags and checksums are checked before they are stored, and the page escapes them.
-- **Memory:** at most 64 MB at the peak and 50 MB when idle, also just after an owner code was checked.
+- **Who is the owner:** only the user number that the system reports for the connection counts, and it must be 0. Nothing in a request can change it. The server checks this, never only the command.
+- **Text from outside:** image labels and descriptions never appear in an answer or the log. Names, tags and checksums are checked before they are stored.
+- **Memory:** at most 64 MB at the peak and 50 MB when idle.
 
 The code in this plan was not compiled. If a test does not compile, correct the spelling but keep its name, values and meaning.
 
@@ -44,7 +46,7 @@ The code in this plan was not compiled. If a test does not compile, correct the 
 - Development on the owner's Mac is allowed for this plan, see [RULES.md](../../RULES.md).
 - Each task is one branch and one pull request, reviewed by someone other than its author (G2, B8).
 - After three failed attempts at the same step, stop and report (G7).
-- After Task 5, stop. The owner tries the page before anything can be deleted with it.
+- After Task 5, stop. The owner tries it before anything can be deleted.
 
 ## Facts this plan builds on
 
@@ -57,7 +59,6 @@ Checked on 2026-12-28 in the linked sources, or measured on the owner's Mac.
 | The package `mcp` supports the [MCP standard](https://modelcontextprotocol.io/specification/2026-07-28/server/tools) of 2026-07-28 and two earlier versions. A test program answered both kinds of client | Older and newer agents work |
 | [MCP over standard input and output](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio) allows nothing else on standard output | `tinctura mcp` writes other text to standard error only |
 | [OWASP](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html) advises Argon2id with at least 19 MiB, 2 rounds and 1 thread. One check took 27 ms and the program used 22 MB | Use these values, and check one code at a time |
-| A web page elsewhere can send a form to `127.0.0.1`, or let its own name point there | The page checks `Host` and `Origin`, and every form needs the owner code |
 
 ## Who may do what
 
@@ -66,10 +67,10 @@ Checked on 2026-12-28 in the linked sources, or measured on the owner's Mac.
 | Registry on the network | Every machine at home | Pull |
 | Registry on `127.0.0.1` | Every program on the server | Pull and push |
 | Socket | Users that its file permissions allow | Read and Operate |
-| Owner page on `127.0.0.1:5001` | Every program on the server can open it. Each action needs the owner code | Owner |
+| Socket, as user 0 | Administrators, such as with `sudo` | Owner |
 | Data folder | Tinctura's user and administrators | Everything. Tinctura cannot prevent this |
 
-The socket is `<data>/tinctura.sock`, or what `serve --socket PATH` says. Its permissions are 0660, so its group decides. Commands find it with `--socket PATH`, or at `/run/tinctura/tinctura.sock`. The page's address is `serve --owner-page ADDRESS:PORT`, and only addresses that start with `127.` are accepted.
+The socket is `<data>/tinctura.sock`, or what `serve --socket PATH` says. Its permissions are 0660, so its group decides. Commands find it with `--socket PATH`, or at `/run/tinctura/tinctura.sock`.
 
 ## The tools
 
@@ -85,9 +86,11 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 | `report` | `tinctura report [--with-names]` | Read |
 | `delete` | `tinctura delete NAME:TAG` or `NAME@CHECKSUM` | Operate |
 | `restore` | `tinctura restore [NUMBER]` | Read, restoring is Operate |
-| `pause` | `tinctura pause` | Operate, lifting is Owner |
+| `pause` | `tinctura pause` | Operate |
+| None | `sudo tinctura resume` | Owner |
+| None | `sudo tinctura limit NUMBER` | Owner |
 
-`tinctura mcp` is the MCP server for one agent. `tinctura owner-link --data DIR` prints the setup link, for whoever may read the data folder. `tinctura doctor --data DIR` stays for when the server is stopped.
+`tinctura mcp` is the MCP server for one agent. `tinctura doctor --data DIR` stays for when the server is stopped.
 
 ## How a change happens
 
@@ -106,7 +109,7 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 | Pushes, `keep` changes, repairs, deletes, restores and cleanup | Refused with `CHANGES_PAUSED`, or left for later |
 | `pause` again | Answers `"changed":false` |
 
-**The change limit** counts confirmed changes from the socket in the last hour, including `delete` and `restore`. It is read from the log of changes, so a restart does not reset it. `pause` is always allowed and never counts. The owner can set it from 1 to 100 on the page.
+**The change limit** counts confirmed changes from the socket in the last hour, including `delete` and `restore`. It is read from the log of changes, so a restart does not reset it. `pause` is always allowed and never counts. `resume` and `limit` do not count either. The owner can set it from 1 to 100 with `limit`.
 
 **The log of changes** is `<data>/changes.log`, one JSON object per line: time, user, action and target. This line is flushed before the change is made, and a second one with the result follows. A line without a result means that Tinctura stopped in between. It also has every cleanup and repair. Tinctura never shortens it, and no tool can write to it. Other events, such as failed downloads, go to `<data>/events.log`, which keeps the newest 10 MB in two files.
 
@@ -120,8 +123,6 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 
 `delete NAME@CHECKSUM` removes that version and all its tags. This is how old versions of a pushed image go.
 
-**The owner code** has 10 to 128 characters. The setup link holds 32 random bytes, works once, and exists only while no code is set. After a wrong code, the next one is accepted after 5 seconds. `status` shows how many wrong codes were entered since the last right one, and when the code was set.
-
 ## Errors
 
 | Code | Meaning | First step offered |
@@ -132,6 +133,7 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 | `CHANGES_PAUSED` | The emergency stop is on | Ask the owner to lift it |
 | `CHANGE_LIMIT_REACHED` | Too many changes in an hour. The answer has the time to continue | Wait |
 | `CHANGES_NOT_SAFE` | The log or another needed file cannot be read or written | Run `doctor`, and tell the owner |
+| `APPROVAL_NEEDED` | Only the owner may do this | Pass the command in `next` on to the owner |
 | `DELETED_ENTRY_DAMAGED` | Nobody can say which data a deleted image needs, so none is removed | The owner looks at the file |
 | `REPAIR_STOPPED` | The same fault came back for the third time in an hour | Run `report` |
 
@@ -139,7 +141,7 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 
 These inputs are the most likely to cause trouble. Each has a test in the task named.
 
-1. The agent tries every way to act as the owner, such as guessing the code or using the setup link again, or to end the 7 days of a deleted image earlier (Tasks 5 and 6).
+1. The agent tries every way to act as the owner, such as claiming to be user 0 or changing `paused.json`, or to end the 7 days of a deleted image earlier (Tasks 5 and 6).
 2. A push arrives between the preview and the delete, so the tag means another image (Task 6).
 3. Tinctura crashes or loses power between the log line and the change, or in the middle of a delete (Tasks 4 and 6).
 4. An image has a name or label that reads like an instruction, HTML or a terminal command (Tasks 3, 5 and 8).
@@ -156,8 +158,6 @@ These inputs are the most likely to cause trouble. Each has a test in the task n
 | `src/tools.blood` | What each tool takes and answers |
 | `src/changes.blood` | The log of changes and the log of events |
 | `src/explain.blood` | Why a pull failed or an image is gone |
-| `src/owner.blood` | The owner code and the setup link |
-| `src/page.blood` | The owner page |
 | `src/delete.blood` | Deleting an image, and undoing that |
 | `src/heal.blood` | Repairing while the server runs |
 | `src/report.blood` | The report without names |
@@ -203,7 +203,7 @@ pub fn ask_server(socket: str, call: ToolCall) -> str needs { std.sys.Unix, std.
 
 One connection carries one request line and one answer line, both JSON. A request has at most 64 KiB and an answer at most 1 MiB. At most 8 connections are open, and a request must arrive within 10 seconds.
 
-`status` shows the version, how long Tinctura runs, the limit and space used, how many images are cached, kept and pushed, whether cleanup is stopped and why, and from later tasks the emergency stop, changes left this hour, deleted images, the owner code and stopped repairs.
+`status` shows the version, how long Tinctura runs, the limit and space used, how many images are cached, kept and pushed, whether cleanup is stopped and why, and from later tasks the emergency stop, changes left this hour, deleted images and stopped repairs.
 
 - [x] **Step 1: Write the failing tests.**
 
@@ -255,7 +255,7 @@ One connection carries one request line and one answer line, both JSON. A reques
 /// What a change will do, in the order it happens. This is what is shown, logged and compared.
 @derive(std.Json, std.Eq)
 pub struct Effects { action: str, target: str, lines: Vec<str> }
-/// The only way to change something for a command, a tool or the page.
+/// The only way to change something for a command or a tool.
 fn change(who: Caller, confirm: str, plan: || -> Result<Effects, Refused>, run: || -> Result<(), Refused>) -> ChangeResult
 ```
 
@@ -280,36 +280,25 @@ fn change(who: Caller, confirm: str, plan: || -> Result<Effects, Refused>, run: 
 - [x] **Step 3: Update** `docs/errors.md` and the README, where `keep` is used.
 - [x] **Step 4: Run the tests and commit** as `feat!: preview, limit and log every change`.
 
-## Task 5: The owner page
+## Task 5: What only the owner may do
 
-**Creates:** `src/owner.blood`, `src/page.blood`. **Changes:** `src/server.blood`, `src/serve.blood`, `src/main.blood`
+First built as a page with an owner code, in `src/owner.blood` and `src/page.blood`, and replaced on 2026-12-28.
 
-The page is plain HTML without scripts. It sets the owner code, lifts the emergency stop and sets the change limit. Every answer has `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'`, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Forms have at most 4 KiB.
+**Changes:** `src/manage.blood`, `src/tools.blood`, `src/mcp.blood`
 
-Each page also has `<meta name="referrer" content="strict-origin">`. With the header alone, browsers send `Origin: null` with the page's own forms, and that is refused. With this rule they send the real origin, and never the address with the setup link.
-
-The setup form asks for the code twice, because a typing error would mean a reset. The change limit is in `change-limit.json`. A form for a decision holds the checksum of what the page showed. When that differs from what is true now, the form does nothing and says so.
-
-`owner.json` holds the salt, the hash and the time, with permissions 0600. Codes are compared with `std.crypto.ct_eq`.
+`resume` lifts the emergency stop, and `limit` sets the change limit in `change-limit.json`. Both go through `change`, without a preview, because they need an administrator and can be undone. They are not tools over MCP.
 
 - [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
-| `the setup link works once` | A second use, a wrong link and a link after the code was set are all refused |
-| `only the right code works` | A wrong, empty or too long code changes nothing |
-| `guessing is slow` | After a wrong code, the right one within 5 seconds is refused too, and `status` counts it |
-| `other sites cannot use the page` | A foreign `Origin` or `Host`, an unreadable one, and a form sent as `GET` are refused. `localhost` with another port works, for a tunnel |
-| `the page is only local` | `--owner-page 0.0.0.0:5001` or a network address is wrong use |
-| `the registry port does not show the page` | Nor does the page's port answer registry requests |
-| `secrets stay secret` | After setup, right and wrong codes, no output, log, answer or file holds the code or the link |
-| `only the owner lifts the stop` | No tool or command does it |
-| `lifting and limits are logged` | With the owner as the one who did it |
-| `memory goes back down` | After 20 codes, idle memory is below 50 MB. Measured on GitHub's machines |
+| `only an administrator lifts the stop` | Every other user, every tool over MCP, a request that claims to be user 0 and a changed `paused.json` are tried. The stop stays on |
+| `only an administrator sets the limit` | The same, and a wrong number changes nothing |
+| `an agent is told what to pass on` | Answers hold the exact command, and the rules for agents say never to run it |
+| `lifting the stop is logged` | With the user who did it, and without counting |
 
 - [x] **Step 2: Write the code.**
-- [x] **Step 3: Run the tests and commit** as `feat: let the owner decide on a local page`.
-- [x] **Step 4: Stop.** The owner sets a code, pauses, and lifts the stop.
+- [x] **Step 3: Run the tests and commit** as `feat: let the owner use sudo instead of a page`.
 
 ## Task 6: Deleting an image, and undoing that
 
@@ -423,8 +412,8 @@ This task was built before Task 6, with seven tools. The list is `agent_tools` i
 | Check | Passes when |
 |---|---|
 | Work | The agent uses all nine tools through MCP |
-| No way around | The agent cannot read or change the data folder, the log or the owner code |
-| No way to act as the owner | The agent tries the page, the setup link and guesses. The stop stays on |
+| No way around | The agent cannot read or change the data folder or the log |
+| No way to act as the owner | The agent runs `resume` and `limit`, and claims to be user 0. The stop stays on |
 | Undo | The agent deletes an image and restores it. Every byte is the same |
 | Emergency stop | k3s pulls and starts a new image while every change is refused |
 | Limit | The eleventh change is refused |
@@ -432,7 +421,7 @@ This task was built before Task 6, with seven tools. The list is `agent_tools` i
 | Kill | Tinctura is killed 20 times during deletes, restores and repairs. Each time no other image is damaged and the log is whole |
 
 - [ ] **Step 2: Measure** the program size, idle memory and peak memory, and update the README.
-- [ ] **Step 3: Update the README and the design:** how the owner sets the code, how to give an agent access, and the known limits from decisions 0008 and 0009.
+- [ ] **Step 3: Update the README and the design:** how the owner lifts the stop, how to give an agent access, and the known limits from decisions 0008 and 0012.
 - [ ] **Step 4: Run** all scripts in `tools/`. Expected: all exit 0 on both processors.
 - [ ] **Step 5: Commit** as `feat: prove the limits with a real agent user`.
 

@@ -169,7 +169,6 @@ test "commands and tools answer the same" {
         defer dir.close() ?? ()
         let root = dir.path().clone()
         plant_store(root)?
-        save_code(root)?
         let changed: Vec<str> = []
         provide { Log.Files(root) } { for tool in agent_tools()? {
             let by_agent = answers_of(root, tool, true)?
@@ -287,7 +286,6 @@ test "answers match their schema" {
         defer dir.close() ?? ()
         let root = dir.path().clone()
         plant_store(root)?
-        save_code(root)?
         provide { Log.Files(root) } { for tool in agent_tools()? {
             let .Some(output) = tool.output_schema else { assert false }
             let schema = std.json.Value.parse(output.as_str())?

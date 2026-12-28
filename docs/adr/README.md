@@ -12,7 +12,7 @@ The important choices in this project, and why they were made. How and when to w
 | [0006](0006-keep-the-index-in-memory.md) | Keep the index in memory | Accepted |
 | [0007](0007-names-of-pushed-images.md) | Names of pushed images start with `own/` | Accepted |
 | [0008](0008-reach-management-through-a-unix-socket.md) | Reach management through a Unix socket | Accepted |
-| [0009](0009-approve-with-an-owner-code.md) | Approve on a local page with an owner code | Accepted |
+| [0009](0009-approve-with-an-owner-code.md) | Approve on a local page with an owner code | Replaced by 0012 |
 | [0010](0010-the-owner-signs-releases.md) | The owner signs releases with an SSH key | Accepted |
 | [0011](0011-delete-with-an-undo.md) | Delete after a yes in the chat, with an undo | Accepted |
 | [0012](0012-the-owner-uses-sudo.md) | The owner uses sudo instead of a page | Accepted |

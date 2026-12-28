@@ -6,7 +6,7 @@ namespace tinctura
 pub struct Change {
     time: str = "",
     user: str,
-    /// Where it came from: `socket`, `page` or `tinctura`. Older lines do not have it.
+    /// Where it came from: `socket` or `tinctura`. Older lines do not have it.
     @std.Json(omit_empty)
     via: str = "",
     action: str,

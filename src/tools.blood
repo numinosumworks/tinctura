@@ -40,7 +40,6 @@ struct StatusReport {
     @std.Json(omit_empty)
     change_limit_damaged: Option<Stopped>,
     deleted: DeletedCount,
-    owner_code: OwnerReport,
     /// What the last check found and is still there. Left out before the first check.
     @std.Json(omit_empty)
     faults: Option<u64>,
@@ -89,8 +88,7 @@ fn status_answer(root: str, call: ToolCall, started: u64, left: Option<u64>, rep
         changes_left: left,
         change_limit: change_limit(root),
         deleted: count_deleted(),
-        change_limit_damaged: if read_change_limit(root).is_some() { .None } else { .Some(Stopped { code: "CHANGE_LIMIT_DAMAGED", about: CHANGE_LIMIT_FILE, next: [Step { action: "set the change limit again on the owner page", needs: "owner" }] }) },
-        owner_code: owner_report(root),
+        change_limit_damaged: if read_change_limit(root).is_some() { .None } else { .Some(Stopped { code: "CHANGE_LIMIT_DAMAGED", about: CHANGE_LIMIT_FILE, next: [Step { action: "sudo tinctura limit NUMBER", needs: "owner" }] }) },
         faults: repairs.0,
         repair_stopped: repairs.1.clone(),
     })
@@ -118,7 +116,6 @@ fn status_text(r: StatusReport) -> str {
     lines.push(if r.changes_left is .Some(left) { "Changes left this hour: $left of ${r.change_limit}" } else { "No changes are possible, because changes.log cannot be read" })
     if r.change_limit_damaged is .Some(d) { lines.push("Change limit: ${d.code} ${quoted(d.about)}, so it is ${r.change_limit}. Next: ${d.next[0].action}") }
     if r.deleted.count > 0 { lines.push("Deleted images that can be restored: ${r.deleted.count}, ${size_text(r.deleted.size)}. The next one is removed for good at ${quoted(r.deleted.next_removal)}. Next: restore") }
-    lines.push(owner_text(r.owner_code))
     std.text.join(lines, "\n")
 }
 
@@ -227,6 +224,8 @@ fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.
         "delete" => delete(args),
         "restore" => restore(args),
         "pause" => stop_changes(args),
+        "resume" => resume(args),
+        "limit" => limit(args),
         _ => (2, failure("UNKNOWN_COMMAND", "This command does not exist", Step { action: "version", needs: "read" })),
     }
 }
@@ -315,6 +314,26 @@ pub fn stop_changes(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net,
         if !options.rest.is_empty() { fail WrongUse {} }
         run_tool(options, ToolCall { tool: PAUSE }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
     } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura pause [--socket PATH] [--json]", Step { action: "pause", needs: "operate" })) }
+}
+
+/// Runs `tinctura resume` in the same way. The server does it only for an administrator.
+pub fn resume(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = tool_options(args)?
+        if !options.rest.is_empty() { fail WrongUse {} }
+        run_tool(options, ToolCall { tool: RESUME }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: sudo tinctura resume [--socket PATH] [--json]", Step { action: "sudo tinctura resume", needs: "owner" })) }
+}
+
+/// Runs `tinctura limit` in the same way. The server does it only for an administrator.
+pub fn limit(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = tool_options(args)?
+        if options.rest.len() != 1 { fail WrongUse {} }
+        let read: Option<u64> = try std.num.parse_u64(options.rest[0])
+        let .Some(wanted) = read else { fail WrongUse {} }
+        run_tool(options, ToolCall { tool: LIMIT, args: std.json.encode(LimitArgs { changes_an_hour: wanted }) }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: sudo tinctura limit NUMBER [--socket PATH] [--json], with NUMBER from 1 to $MAX_CHANGES_AN_HOUR", Step { action: "sudo tinctura limit NUMBER", needs: "owner" })) }
 }
 
 /// Runs `tinctura delete` in the same way. The first answer only shows what goes.
