@@ -10,7 +10,7 @@
 
 **Architecture:** A small shell script checks the signature of a release and hands over to the program, which does everything else. Programs live in a folder that only administrators can change, one folder for each version, and a link points to the one in use. The service runs as its own user without rights outside the data folder. Everything that changes the system is a command for an administrator, never a tool of the agent.
 
-**Tech stack:** Blood 0.0.25 and what earlier plans use, systemd, and `ssh-keygen` for signatures. No new package.
+**Tech stack:** Blood 0.0.26 and what earlier plans use, systemd, and `ssh-keygen` for signatures. No new package.
 
 **Spec:** [Tinctura design](../design.md), steps 7 and 8 of its build order, and the [rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md), above all U1 to U7, S9, L2, A6, A9 and B6. This is the last of five plans.
 

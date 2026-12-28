@@ -26,7 +26,7 @@ An agent does the work. Tinctura itself enforces what that agent may do, and add
 
 ## Try it
 
-Build it with [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), then start it:
+Build it with [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), then start it:
 
 ```sh
 blood build tinctura.main -o target/tinctura
