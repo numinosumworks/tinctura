@@ -66,6 +66,7 @@ Measured on GitHub's machines on 2026-12-27, at the end of build plan 2. Every c
 | [Design](docs/design.md) | The goal, the choices made and what was left out |
 | [Build plan 1](docs/plans/1-proof-and-image-store.md) | The first of five plans, done: the test and the image store |
 | [Build plan 2](docs/plans/2-pull-and-cache.md) | The second, done: pull images through Tinctura, also offline |
+| [Build plan 3](docs/plans/3-push-and-cleanup.md) | The third: store images you push, and stay under a disk limit |
 | [Errors](docs/errors.md) | Every error code, its cause and its repair |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |
 | [Rules](RULES.md) | The rules this project follows, and its exceptions |
