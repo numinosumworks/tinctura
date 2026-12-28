@@ -1,0 +1,141 @@
+namespace tinctura
+
+/// One request to the running server. `args` is JSON, and `confirm` comes from an earlier preview.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ToolCall {
+    tool: str,
+    args: str = "",
+    confirm: str = "",
+}
+
+/// Nothing answers on the socket.
+@derive(std.Eq, Copy)
+pub struct ServerSilent {}
+
+/// This user may not open the socket.
+@derive(std.Eq, Copy)
+pub struct NotAllowed {}
+
+/// The socket cannot be made at `path`.
+struct NoSocket { path: str }
+
+const MAX_CALL: u64 = 65_536
+const MAX_TOOL_ANSWER: u64 = 1_048_576
+/// How many programs are answered at once. Others wait for their turn.
+const TOOL_PLACES: u64 = 8
+/// A request must arrive within this time.
+const CALL_MS: u64 = 10_000
+/// How long a command waits for its answer.
+const ANSWER_MS: u64 = 60_000
+
+/// The user, the group and nobody else may connect.
+const SOCKET_MODE: u32 = 0o660
+const TYPE_BITS: u16 = 0o170000
+const SOCKET_TYPE: u16 = 0o140000
+
+/// Listens at `path`. It replaces a socket that a crash left behind, and nothing else.
+fn open_socket(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { NoSocket } {
+    try {
+        if is_left_behind(path)? { std.sys.Fs.remove(path)? }
+        std.sys.Unix.listen_with_mode(path, 16, SOCKET_MODE)?
+    } catch { std.sys.IoError { .. } => fail NoSocket { path: path.clone() } }
+}
+
+/// Whether `path` is a socket on which nobody listens.
+// shortcut: macOS also refuses when 16 programs already wait there. Only matters if servers share a path on macOS.
+fn is_left_behind(path: str) -> bool needs { std.sys.Fs, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let found = try { std.sys.Fs.lstat(path)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false,
+        std.sys.IoError { kind, path: where } => fail std.sys.IoError { kind, path: where },
+    }
+    if found.mode & TYPE_BITS != SOCKET_TYPE { return false }
+    match try std.sys.Unix.connect(path) {
+        .Ok(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            false
+        }
+        .Err(e) => e.kind == .Other { code: std.os.ECONNREFUSED },
+    }
+}
+
+/// Answers tool calls on `listener` until the surrounding scope is cancelled.
+fn accept_tools(listener: std.os.Fd, call_ms: u64) needs { Manage, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..TOOL_PLACES { workers.push_linear(fork { answer_tools(listener, call_ms) }) }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move w => w.join_ok() }
+    }
+}
+
+fn answer_tools(listener: std.os.Fd, call_ms: u64) needs { Manage, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    while !std.tasks.scope_cancelled() {
+        let accepted = try std.sys.Unix.accept(listener)
+        match move accepted {
+            // A broken connection only ends itself.
+            .Ok(fd) => answer_tool(move fd, call_ms) ?? (),
+            .Err(_) => std.sys.Clock.sleep(std.time.millis(50)),
+        }
+    }
+}
+
+/// Reads one line and answers with one line.
+fn answer_tool(move fd: std.os.Fd, call_ms: u64) needs { Manage, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let conn = open_conn(move fd, call_ms * 1_000_000)?
+    defer close_conn(move conn)
+    let who = Caller.of(std.sys.Unix.peer(conn.fd)?.uid())
+    let deadline = std.sys.Clock.now() + call_ms * 1_000_000
+    let answer = match read_line(mut conn, MAX_CALL, deadline)? {
+        .Line { text } => match try std.json.decode<ToolCall>(text) {
+            .Ok(call) => Manage.call(who, call),
+            .Err(_) => wrong_call("The request is not one line of JSON with the fields tool, args and confirm"),
+        },
+        .TooLong => wrong_call("The request has more than 64 KiB"),
+        .Ended => wrong_call("The request ends before the end of its line"),
+        .Silent => return,
+    }
+    let tx = std.bytes.Bytes.new()
+    tx.push_str(answer)
+    tx.push_byte('\n')
+    send_all(mut conn, tx)?
+}
+
+fn wrong_call(cause: str) -> str { failure("WRONG_USE", cause, Step { action: "status", needs: "read" }) }
+
+/// What came before the end of a line.
+@derive(std.Eq)
+enum LineRead { Line { text: str }, TooLong, Ended, Silent }
+
+fn read_line(mut conn: Conn, limit: u64, deadline: u64) -> LineRead needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let rx = std.bytes.Bytes.new()
+    loop {
+        let from = rx.len()
+        if !wait(mut conn, .Readable, deadline)? { return .Silent }
+        let got = try { std.sys.Net.recv_upto(conn.fd, mut rx, 65536)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        }
+        let end = std.bytes.find_byte(rx.view_of(), from, rx.len(), '\n')
+        if end > limit { return .TooLong }
+        if end < rx.len() { return .Line { text: std.text.from_utf8_lossy(rx.view_of()[0..end]) } }
+        if got == 0 { return .Ended }
+    }
+}
+
+/// Sends one request to the server that listens at `socket`, and returns its answer.
+pub fn ask_server(socket: str, call: ToolCall) -> str needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { ServerSilent, NotAllowed } {
+    try {
+        let conn = open_conn(std.sys.Unix.connect(socket)?, ANSWER_MS * 1_000_000)?
+        defer close_conn(move conn)
+        let tx = std.bytes.Bytes.new()
+        tx.push_str(std.json.encode(call))
+        tx.push_byte('\n')
+        send_all(mut conn, tx)?
+        let .Line { text } = read_line(mut conn, MAX_TOOL_ANSWER, std.sys.Clock.now() + ANSWER_MS * 1_000_000)? else { fail ServerSilent {} }
+        text
+    } catch {
+        std.sys.IoError { kind: .Denied, .. } => fail NotAllowed {},
+        std.sys.IoError { .. } => fail ServerSilent {},
+        ServerSilent { .. } => fail ServerSilent {},
+    }
+}

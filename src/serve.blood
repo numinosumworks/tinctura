@@ -2,7 +2,12 @@ namespace tinctura
 
 /// What `tinctura serve` was asked to do.
 @derive(std.Eq)
-pub struct ServeOptions { data: str, listen: std.sys.SocketAddr }
+pub struct ServeOptions {
+    data: str,
+    listen: std.sys.SocketAddr,
+    /// Where commands and agents connect. `.None` means `tinctura.sock` in the data folder.
+    socket: Option<str> = .None,
+}
 
 /// The options are not as `tinctura serve` expects them.
 @derive(std.Eq, Copy)
@@ -11,10 +16,11 @@ pub struct WrongUse {}
 /// How long running requests may take after a stop signal.
 const STOP_NS: u64 = 5_000_000_000
 
-/// Reads `--data DIR [--listen ADDRESS:PORT]`. Without `--listen`, only this computer can connect.
+/// Reads `--data DIR [--listen ADDRESS:PORT] [--socket PATH]`. Without `--listen`, only this computer can connect.
 pub fn serve_options(args: [str]) -> ServeOptions fails { WrongUse } {
     let data = ""
     let listen = ""
+    let socket: Option<str> = .None
     let at: u64 = 0
     while at < args.len() {
         if at + 1 == args.len() || args[at + 1] == "" { fail WrongUse {} }
@@ -22,6 +28,8 @@ pub fn serve_options(args: [str]) -> ServeOptions fails { WrongUse } {
             data = args[at + 1].clone()
         } else if args[at] == "--listen" && listen == "" {
             listen = args[at + 1].clone()
+        } else if args[at] == "--socket" && socket.is_none() {
+            socket = .Some(args[at + 1].clone())
         } else {
             fail WrongUse {}
         }
@@ -29,12 +37,12 @@ pub fn serve_options(args: [str]) -> ServeOptions fails { WrongUse } {
     }
     if data == "" { fail WrongUse {} }
     if listen == "" { listen = "127.0.0.1:5000" }
-    try { ServeOptions { data, listen: std.sys.SocketAddr.parse(listen)? } } catch { std.Malformed { .. } => fail WrongUse {} }
+    try { ServeOptions { data, listen: std.sys.SocketAddr.parse(listen)?, socket } } catch { std.Malformed { .. } => fail WrongUse {} }
 }
 
 /// Runs the registry until the program is asked to stop, and returns the exit status and what to
 /// print.
-pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalog, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
+pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalog, Space, Log, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
     try {
         std.sys.Fs.make_dir_all(options.data)?
         let .Some(lock) = try_lock(options.data)? else {
@@ -43,8 +51,16 @@ pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalo
         defer lock.release()
         remove_unfinished(options.data)?
         Catalog.load()
-        serve_until_stopped(options)
+        let path = options.socket ?? "${options.data}/tinctura.sock"
+        let socket = open_socket(path)?
+        defer {
+            // First the file, so that a server that starts now never loses its own.
+            std.sys.Fs.remove(path) ?? ()
+            std.sys.Net.close_quiet(move socket)
+        }
+        provide { Manage.Server(options.data, std.sys.Clock.now()) } { serve_until_stopped(options, socket) }
     } catch {
+        NoSocket { path } => (2, failure("CANNOT_LISTEN", "Cannot listen on $path. Another program uses it, something else is there, or its name is too long", Step { action: "choose another path with --socket", needs: "operate" })),
         std.sys.IoError { path, .. } => (2, failure("DATA_UNREADABLE", "Cannot read or change $path", Step { action: "check the data folder", needs: "owner" })),
     }
 }
@@ -67,7 +83,7 @@ fn push_address(listen: std.sys.SocketAddr) -> (bool, Option<std.sys.SocketAddr>
     }
 }
 
-fn serve_until_stopped(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
+fn serve_until_stopped(options: ServeOptions, socket: std.os.Fd) -> (u8, str) needs { Site, Downloads, Manage, Log, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
     let address = options.listen.text()
     try {
         // Before any other task starts, so that none of them is ended by the signal.
@@ -83,7 +99,7 @@ fn serve_until_stopped(options: ServeOptions) -> (u8, str) needs { Site, Downloa
             defer std.sys.Net.close_quiet(move local_listener)
             log_event(Event { event: "start", about: options.listen.text() })
             log_event(Event { event: "pushing allowed", about: address.clone() })
-            run_until_signal(signals, state) { => accept_on_both(listener, local_listener, state) }?
+            run_until_signal(signals, socket, state) { => accept_on_both(listener, local_listener, state) }?
         } else {
             log_event(Event { event: "start", about: address.clone() })
             if may_push {
@@ -91,7 +107,7 @@ fn serve_until_stopped(options: ServeOptions) -> (u8, str) needs { Site, Downloa
             } else {
                 log_event(Event { event: "pushing is off", about: address.clone(), cause: "to allow it, use --listen with one address of this server" })
             }
-            run_until_signal(signals, state) { => accept_on(listener, may_push, Limits {}, state) }?
+            run_until_signal(signals, socket, state) { => accept_on(listener, may_push, Limits {}, state) }?
         }
         log_event(Event { event: "stop", about: options.listen.text() })
         (0, "{\"ok\":true}")
@@ -110,15 +126,17 @@ fn accept_on_both(listener: std.os.Fd, local: std.os.Fd, state: ServerState) nee
 }
 
 /// Runs `accept` and the work between requests until a stop signal arrives.
-fn run_until_signal(signals: std.sys.SignalWatcher, state: ServerState, accept: || -> ()) needs { Site, Downloads, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+fn run_until_signal(signals: std.sys.SignalWatcher, socket: std.os.Fd, state: ServerState, accept: || -> ()) needs { Site, Downloads, Manage, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     scope {
         let all = std.tasks.scope_token()
         let connections = fork { accept() }
         let between = fork { work_between() }
+        let tools = fork { accept_tools(socket, CALL_MS) }
         defer {
             all.cancel()
             connections.join_ok()
             between.join_ok()
+            tools.join_ok()
         }
         while std.sys.Signals.wait(signals, .None)?.is_none() {}
         state.drain(STOP_NS)

@@ -39,10 +39,11 @@ fn stop_during_download(port: u16, layer: str, fake: std.sync.Shared<std.sync.Mu
 }
 
 test "serve stops in an orderly way" {
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("tinctura")?
         defer dir.close() ?? ()
         let root = "${dir.path()}/new"
+        let socket = short_path()?
         let layer = sample_layer()
         let fake = new_fake([layer.clone()])
         defer free_fake(move fake)
@@ -50,7 +51,7 @@ test "serve stops in an orderly way" {
         provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Layers(root) } {
             let port = free_port()?
             let (result, stopped) = scope {
-                let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port) }) }
+                let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port), socket: .Some(socket.clone()) }) }
                 let stopped = try stop_during_download(port, layer, fake)
                 std.sys.Signals.Test.inject(.Term)
                 (server.join_ok(), stopped)
@@ -101,15 +102,16 @@ test "text from outside stays on one log line" {
 }
 
 /// Runs `serve` at `listen` and returns what a push gets at each of `asked`, and the log.
-fn push_while_serving(listen: std.sys.SocketAddr, asked: [std.sys.SocketAddr]) -> (Vec<str>, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Signals.TestControl, std.tasks.Tasks } fails { std.sys.IoError } {
+fn push_while_serving(listen: std.sys.SocketAddr, asked: [std.sys.SocketAddr]) -> (Vec<str>, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Signals.TestControl, std.tasks.Tasks } fails { std.sys.IoError } {
     let dir = std.r#test.TempDir.with_prefix("tinctura")?
     defer dir.close() ?? ()
     let root = dir.path().clone()
+    let socket = short_path()?
     let fake = no_upstream()
     defer free_fake(move fake)
     provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Sink } {
         let answers = scope {
-            let server = fork { serve(ServeOptions { data: root.clone(), listen }) }
+            let server = fork { serve(ServeOptions { data: root.clone(), listen, socket: .Some(socket.clone()) }) }
             let answers: Vec<str> = []
             for address in asked {
                 let answer = ""
@@ -135,7 +137,7 @@ test "pushing needs the local address" {
     assert push_address(std.sys.SocketAddr.parse("0.0.0.0:5000")?) == (false, .None)
     assert push_address(std.sys.SocketAddr.parse("[::1]:5000")?) == (true, .None)
     assert push_address(std.sys.SocketAddr.parse("[::]:5000")?) == (false, .None)
-    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
         let port = free_port()?
         let (local, local_log) = push_while_serving(std.sys.SocketAddr.localhost(port), [std.sys.SocketAddr.localhost(port)])?
         assert local == ["allowed"] && local_log.contains("pushing allowed")
@@ -152,4 +154,70 @@ test "pushing needs the local address" {
             break
         }
     }
+}
+
+/// Runs `body` with the port and the socket of a server, and checks that it takes its socket away.
+@inline
+fn with_served<R>(body: |u16, str| -> Result<R, std.sys.IoError>) -> R needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Unix, std.sys.Poll, std.sys.Signals, std.sys.Signals.TestControl, std.tasks.Tasks, std.test.Asserts } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("tinctura")?
+    defer dir.close() ?? ()
+    let root = dir.path().clone()
+    let path = short_path()?
+    let port = free_port()?
+    let fake = no_upstream()
+    defer free_fake(move fake)
+    let result = provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Layers(root) } {
+        scope {
+            let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port), socket: .Some(path.clone()) }) }
+            defer {
+                std.sys.Signals.Test.inject(.Term)
+                let _ = server.join_ok()
+            }
+            assert wait_for_answer(port, "some")
+            body(port, path)?
+        }
+    }
+    assert !std.sys.Fs.exists(path)?
+    result
+}
+
+test "a second server" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let other = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        let (refused, answer) = with_served() { _, path =>
+            let refused = provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(other), Catalog.Files(other), Site.Layers(other) } {
+                serve(ServeOptions { data: other.clone(), listen: std.sys.SocketAddr.localhost(0), socket: .Some(path.clone()) })
+            }
+            .Ok((refused, status(["--json", "--socket", path.clone()])))
+        }?
+        assert refused.0 == 2 && refused.1.contains("\"code\":\"CANNOT_LISTEN\"")
+        assert answer.0 == 0 && answer.1.starts_with("{\"v\":1,\"ok\":true,")
+    }
+}
+
+/// How long 100 answers of the registry take, while `silent` programs hold the socket and say nothing.
+fn time_answers(path: str, port: u16, silent: u64) -> u64 needs { std.sys.Unix, std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let held = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with<std.os.Fd>(move held) { move fd => std.sys.Net.close_quiet(move fd) }
+    for _ in 0..silent { held.push_linear(std.sys.Unix.connect(path)?) }
+    let from = std.sys.Clock.now()
+    for _ in 0..100 { let _ = ask(port, request("GET", "/v2/"))? }
+    std.sys.Clock.now() - from
+}
+
+test "a busy socket does not slow pulls" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
+        let (before, busy) = with_served() { port, path => try { (time_answers(path, port, 0)?, time_answers(path, port, TOOL_PLACES)?) } }?
+        // Another program on this computer can take half a second. Waiting for the socket takes ten.
+        assert busy < before + 500_000_000
+    }
+}
+
+test "serve reads the path of the socket" {
+    assert serve_options(["--data", "/d", "--socket", "/run/t.sock"])?.socket == .Some("/run/t.sock")
+    for args in ["--data /d --socket", "--data /d --socket /a --socket /b"] { assert (try serve_options(args.split(" "))).is_err() }
 }

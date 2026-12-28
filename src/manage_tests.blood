@@ -1,0 +1,14 @@
+namespace tinctura
+
+test "the system says who asked" {
+    let users = "root:x:0:0:root:/root:/bin/sh\n# 7:x:8\nbroken\n:x:9:9::/:\nagent:x:1001:1001::/home/agent:/bin/sh\nagain:x:1001:1001::/:\n"
+    assert user_name(users, 0) == .Some("root") && user_name(users, 1001) == .Some("agent")
+    // A name, and nothing else, must stand before the first colon.
+    for uid in [1u32, 9, 100, 10010] { assert user_name(users, uid).is_none() }
+    provide { std.sys.MemFs } {
+        assert Caller.of(1001) == Caller { uid: 1001, user: "1001" }
+        std.sys.Fs.make_dir_all("/etc")?
+        std.sys.write_text("/etc/passwd", users)?
+        assert Caller.of(1001) == Caller { uid: 1001, user: "agent" }
+    }
+}

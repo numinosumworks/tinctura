@@ -1,0 +1,32 @@
+namespace tinctura
+
+/// Who asked, as the system reports it.
+@derive(std.Eq)
+pub struct Caller { uid: u32, user: str }
+
+/// Answers the tools of agents and the commands. Every change for them goes through here.
+pub shareable service Manage { fn call(who: Caller, call: ToolCall) -> str; }
+
+/// `started` is when the server started, on the clock that nobody can set.
+pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space, std.sys.Fs, std.sys.Clock } {
+    fn call(_who: Caller, call: ToolCall) -> str {
+        match call.tool {
+            "status" => status_answer(root, call, started),
+            _ => failure("UNKNOWN_COMMAND", "This tool does not exist", Step { action: "status", needs: "read" }),
+        }
+    }
+}
+
+/// The user with this number. Without a name for it, the number is the name.
+fn Caller.of(uid: u32) -> Caller needs { std.sys.Fs } {
+    Caller { uid, user: user_name(std.sys.Fs.read_text("/etc/passwd") ?? "", uid) ?? "$uid" }
+}
+
+/// Reads lines such as `root:x:0:0:root:/root:/bin/sh`.
+fn user_name(users: str, uid: u32) -> Option<str> {
+    for line in users.split("\n") {
+        let fields = line.split(":")
+        if fields.len() > 2 && fields[0] != "" && fields[2] == "$uid" { return .Some(fields[0].clone()) }
+    }
+    .None
+}

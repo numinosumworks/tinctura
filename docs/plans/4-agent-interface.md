@@ -203,7 +203,7 @@ One connection carries one request line and one answer line, both JSON. A reques
 
 `status` shows the version, how long Tinctura runs, the limit and space used, how many images are cached, kept and pushed, whether cleanup is stopped and why, and from later tasks the emergency stop, changes left this hour, waiting requests, the owner code and stopped repairs.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -215,8 +215,8 @@ One connection carries one request line and one answer line, both JSON. A reques
 | `a busy socket does not slow pulls` | With 8 silent connections, a pull answers as fast as before |
 | `no server` | Every command gives `SERVER_NOT_RUNNING` with exit status 2 |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `feat: answer commands on a socket`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `feat: answer commands on a socket`.
 
 ## Task 3: `images` and `explain`
 

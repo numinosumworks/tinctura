@@ -1,0 +1,117 @@
+namespace tinctura
+
+/// Where commands look for the server without `--socket`.
+const DEFAULT_SOCKET: str = "/run/tinctura/tinctura.sock"
+
+/// For tools that take nothing.
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct NoArgs {}
+
+@derive(std.Json, Copy)
+struct ImageCounts { cached: u64, pushed: u64, kept: u64 }
+
+/// Why no image is removed.
+@derive(std.Json)
+struct CleanupStopped { code: str, about: str, next: Vec<Step> }
+
+/// The answer to `status`. Sizes are in bytes, and are left out when the store cannot be read.
+@derive(std.Json)
+struct StatusReport {
+    v: u64,
+    ok: bool,
+    version: str,
+    running_seconds: u64,
+    @std.Json(omit_empty)
+    limit: Option<u64>,
+    @std.Json(omit_empty)
+    used: Option<u64>,
+    images: ImageCounts,
+    @std.Json(omit_empty)
+    cleanup_stopped: Option<CleanupStopped>,
+}
+
+fn status_answer(root: str, call: ToolCall, started: u64) -> str needs { Catalog, Space, std.sys.Fs, std.sys.Clock } {
+    if (try std.json.decode<NoArgs>(if call.args == "" { "{}" } else { call.args.clone() })).is_err() { return wrong_call("status takes no arguments") }
+    let space: Option<SpaceState> = try Space.state()
+    let (cached, pushed) = Catalog.counts()
+    let kept = try { read_keep(root)?.images.len() } catch { KeepDamaged { .. } => 0 }
+    let stopped = Catalog.doubt().map { move d => CleanupStopped { code: d.code, about: d.about, next: [Step { action: "stop tinctura serve, then doctor --repair", needs: "owner" }] } }
+    std.json.encode(StatusReport {
+        v: 1,
+        ok: true,
+        version: VERSION,
+        running_seconds: (std.sys.Clock.now() - started) / 1_000_000_000,
+        limit: space.map { move s => s.limit },
+        used: space.map { move s => s.used },
+        images: ImageCounts { cached, pushed, kept },
+        cleanup_stopped: stopped,
+    })
+}
+
+fn status_text(r: StatusReport) -> str {
+    let lines: Vec<str> = ["Tinctura ${r.version}, running for ${r.running_seconds / 60} minutes"]
+    if r.used is .Some(used) && r.limit is .Some(limit) { lines.push("Used: ${size_text(used)} of ${size_text(limit)}") } else { lines.push("Used: not known, because the store cannot be read") }
+    lines.push("Images: ${r.images.cached} cached, ${r.images.pushed} pushed, ${r.images.kept} kept")
+    if r.cleanup_stopped is .Some(stopped) { lines.push("Cleanup stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
+    std.text.join(lines, "\n")
+}
+
+/// Text from outside in quotes, so that it cannot control the terminal.
+fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// How a command reaches the server and answers.
+@derive(std.Eq)
+struct ToolOptions { socket: str, json: bool }
+
+/// Reads `[--socket PATH] [--json]`.
+fn tool_options(args: [str]) -> ToolOptions fails { WrongUse } {
+    let options = ToolOptions { socket: "", json: false }
+    let at: u64 = 0
+    while at < args.len() {
+        if args[at] == "--json" {
+            options.json = true
+        } else if args[at] == "--socket" && at + 1 < args.len() && args[at + 1] != "" && options.socket == "" {
+            at += 1
+            options.socket = args[at].clone()
+        } else {
+            fail WrongUse {}
+        }
+        at += 1
+    }
+    if options.socket == "" { options.socket = DEFAULT_SOCKET }
+    options
+}
+
+/// Runs `tinctura status` and returns the exit status and what to print.
+pub fn status(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let options = try { tool_options(args)? } catch {
+        WrongUse { .. } => return (2, failure("WRONG_USE", "Use: tinctura status [--socket PATH] [--json]", Step { action: "status", needs: "read" })),
+    }
+    let (code, answer) = ask_tool(options.socket, ToolCall { tool: "status" })
+    if code != 0 || options.json { return (code, answer) }
+    match try std.json.decode<StatusReport>(answer) {
+        .Ok(report) => (0, status_text(report)),
+        // A server of another version can answer in another way.
+        .Err(_) => (0, answer),
+    }
+}
+
+@derive(std.Json, Copy)
+struct AnyAnswer { ok: bool }
+
+/// Asks the server. The exit status is 0 when it did what was asked, and 2 otherwise.
+fn ask_tool(socket: str, call: ToolCall) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let answer = ask_server(socket, call)?
+        let is_ok = (std.json.decode<AnyAnswer>(answer) ?? AnyAnswer { ok: false }).ok
+        (if is_ok { 0 } else { 2 }, answer)
+    } catch {
+        ServerSilent { .. } => (2, failure("SERVER_NOT_RUNNING", "Nothing answers at $socket", Step { action: "start tinctura serve, or name its socket with --socket", needs: "operate" })),
+        NotAllowed { .. } => (2, failure("NOT_ALLOWED", "This user may not open $socket", Step { action: "add the user to the group of the socket", needs: "owner" })),
+    }
+}
