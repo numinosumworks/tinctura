@@ -771,6 +771,25 @@ test "a repair looks again" {
     }
 }
 
+test "a repair during a check" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere } {
+        let heal = new_heal()
+        defer free_heal(move heal)
+        for version in ["1", "2"] { damage("/data", save_bytes("/data", "u", version)?)? }
+        std.sys.write_text("/data/uploads/x", "half")?
+        let mended = Fault.DamagedBlob { digest: Digest.of("1") }
+        // The check asks about unfinished saves after it has read all data.
+        check_store("/data", heal) { _ =>
+            replace_fault(heal, mended, .None)
+            true
+        }
+        assert last_check(heal).map({ move r => r.faults }) == .Some([Fault.DamagedBlob { digest: Digest.of("2") }])
+        // The next check looks again.
+        check_store("/data", heal) { _ => true }
+        assert last_check(heal).map({ move r => r.faults.len() }) == .Some(2)
+    }
+}
+
 test "lost data is asked for until it is there" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         let heal = new_heal()

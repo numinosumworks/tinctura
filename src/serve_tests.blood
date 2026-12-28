@@ -181,6 +181,19 @@ fn with_served<R>(body: |u16, str| -> Result<R, std.sys.IoError>) -> R needs { s
     result
 }
 
+test "only its user can open the data folder" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        make_data_folder(dir.join("above/data/")?)?
+        assert std.sys.Fs.stat(dir.join("above/data")?)?.mode % 0o1000 == 0o700
+        // One that exists stays as the owner made it.
+        std.sys.Fs.create_dir_mode(dir.join("open")?, 0o755)?
+        make_data_folder(dir.join("open")?)?
+        assert std.sys.Fs.stat(dir.join("open")?)?.mode % 0o1000 == 0o755
+    }
+}
+
 test "a second server" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("tinctura")?

@@ -46,10 +46,12 @@ struct HealState {
     /// What was repaired since the start and when, on the clock that nobody can set.
     repaired: Vec<(str, u64)>,
     lost: Vec<Lost>,
+    /// What was repaired since the current check began. It may have seen the fault before that.
+    mended: Vec<Fault>,
 }
 
 fn new_heal() -> std.sync.Shared<std.sync.Mutex<HealState>> {
-    std.sync.Shared.new_mutex<HealState>(HealState { is_asked: false, is_running: false, last: .None, saves: Map.new(), repaired: [], lost: [] })
+    std.sync.Shared.new_mutex<HealState>(HealState { is_asked: false, is_running: false, last: .None, saves: Map.new(), repaired: [], lost: [], mended: [] })
 }
 
 fn free_heal(move heal: std.sync.Shared<std.sync.Mutex<HealState>>) { std.sync.Shared.release_mutex<HealState>(move heal) }
@@ -80,6 +82,7 @@ fn heal_store(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, he
 
 /// Looks at everything, one file at a time, and remembers what it found.
 fn check_store(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, knows: |str| -> bool) needs { std.sys.Fs, std.sys.Clock } {
+    std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => h.mended = [] }
     let before = std.sys.Clock.now()
     let faults: Vec<Fault> = try {
         scan_slowly(root) { bytes =>
@@ -100,7 +103,8 @@ fn check_store(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, know
     for fault in unread { faults.push(fault.clone()) }
     std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h =>
         h.saves.for_each() { id, save => if now - save.since >= HOUR { faults.push(.LeftoverUpload { id: id.clone() }) } }
-        h.last = .Some(CheckResult { at, faults: faults.clone() })
+        let mended = h.mended.clone()
+        h.last = .Some(CheckResult { at, faults: faults.filter { f => !mended.contains(f) } })
         h.is_running = false
     }
 }
@@ -231,6 +235,7 @@ fn mend(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, fault: Faul
 /// Takes a fault out of the result of the last check, and puts `other` there instead.
 fn replace_fault(heal: std.sync.Shared<std.sync.Mutex<HealState>>, fault: Fault, other: Option<Fault>) {
     std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h =>
+        if other.is_none() { h.mended.push(fault.clone()) }
         if h.last is .Some(last) {
             let faults = last.faults.filter { f => f != fault }
             if other is .Some(new) { faults.push(new.clone()) }
