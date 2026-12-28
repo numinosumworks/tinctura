@@ -11,9 +11,6 @@ pub struct Change {
     via: str = "",
     action: str,
     target: str,
-    /// The number of the request that the owner approved or refused.
-    @std.Json(omit_empty)
-    approval: Option<u64> = .None,
     /// What the preview showed.
     @std.Json(omit_empty)
     lines: Vec<str> = [],

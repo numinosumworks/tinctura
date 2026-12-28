@@ -17,6 +17,8 @@ fn remove_oldest(root: str, mut s: CatalogState) -> Option<u64> needs { Log, std
         let is_recent = image.used.ns > now - HOUR.to_i64() && image.used.ns < now + HOUR.to_i64()
         if is_own(image.name) || kept.contains(key) { safe.push(image.clone()) } else if !is_recent && !was_asked(s, key) { old.push(image.clone()) }
     }
+    // What was deleted can still be restored.
+    for one in s.deleted { safe.push(one.as_image()) }
     let staying: Set<str> = Set.new()
     for image in safe { for d in needs_of(root, mut s, image)? { let _ = staying.insert(d.to_text()) } }
     old.sort_by() { a, b => a.used.ns.cmp(b.used.ns) }
@@ -117,12 +119,27 @@ fn kept_images(root: str) -> Set<str> needs { std.sys.Fs } fails { InDoubt } {
     kept
 }
 
-/// For all data that images need: by how many images.
+/// For all data that images need: by how many images. One that was deleted counts until its 7 days are
+/// over.
 fn count_users(root: str, mut s: CatalogState) -> Map<str, u64> needs { std.sys.Fs } fails { InDoubt } {
+    if s.damaged_entry is .Some(about) { fail InDoubt { about: about.clone(), code: "DELETED_ENTRY_DAMAGED" } }
+    let users = image_users(root, mut s)?
+    let deleted = s.deleted.map { i => i.as_image() }
+    count_needs(root, mut s, deleted, mut users)?
+    users
+}
+
+/// The same without deleted images.
+fn image_users(root: str, mut s: CatalogState) -> Map<str, u64> needs { std.sys.Fs } fails { InDoubt } {
     if s.unread is .Some(about) { fail InDoubt { about: about.clone(), code: "STORE_FAILED" } }
     let images: Vec<CatalogImage> = []
     s.images.for_each() { _, image => images.push(image.clone()) }
     let users: Map<str, u64> = Map.new()
+    count_needs(root, mut s, images, mut users)?
+    users
+}
+
+fn count_needs(root: str, mut s: CatalogState, images: [CatalogImage], mut users: Map<str, u64>) needs { std.sys.Fs } fails { InDoubt } {
     for image in images {
         for d in needs_of(root, mut s, image)? {
             let key = d.to_text()
@@ -130,7 +147,6 @@ fn count_users(root: str, mut s: CatalogState) -> Map<str, u64> needs { std.sys.
             users.insert(key, before + 1)
         }
     }
-    users
 }
 
 /// All data that an image needs, each once: its manifests, configurations and layers.

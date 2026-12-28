@@ -326,7 +326,7 @@ test "only the owner lifts the stop" {
                 // Not even through the one check, when it does not come from the page.
                 let state = new_manage()
                 defer free_manage(move state)
-                let around = change(root, state, Caller { uid: 0, user: "owner" }, "", .None, { => .Ok(Effects { action: LIFT, target: "changes", lines: ["x"] }) }, { => .Ok(()) })
+                let around = change(root, state, Caller { uid: 0, user: "owner" }, "", { => .Ok(Effects { action: LIFT, target: "changes", lines: ["x"] }) }, { => .Ok(()) })
                 assert change_answer(around, "").contains("CHANGES_PAUSED")
                 assert text_of("$root/paused.json") == stop && read_change_limit(root) == .Some(10)
                 let page = see_page()?

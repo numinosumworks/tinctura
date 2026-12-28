@@ -396,16 +396,16 @@ test "a change that fails is logged" {
         defer free_manage(move state)
         let who = Caller { uid: 7, user: "owner", via: .Page }
         let plan = "{\"action\":\"test\",\"target\":\"x\",\"lines\":[\"it differs\"]}"
-        // The page has no preview and no limit, but its approval number is logged.
-        for i in 0u64..12 {
-            let result = change("/data", state, who, "", .Some(i), { => .Ok(std.json.decode<Effects>(plan) ?? Effects { action: "", target: "", lines: [] }) }, { => .Err(cannot_change("x")) })
+        // The page has no preview and no limit.
+        for _ in 0u64..12 {
+            let result = change("/data", state, who, "", { => .Ok(std.json.decode<Effects>(plan) ?? Effects { action: "", target: "", lines: [] }) }, { => .Err(cannot_change("x")) })
             assert result is .Refused { .. }
         }
         let log = logged_by_users("/data")?
-        assert log.len() == 24 && log[23].result == "failed: Cannot read or change x" && log[22].approval == .Some(11) && log[22].via == "page" && log[22].user == "owner"
+        assert log.len() == 24 && log[23].result == "failed: Cannot read or change x" && log[22].via == "page" && log[22].user == "owner"
         // The page cannot go around the stop.
         std.sys.write_text("/data/paused.json", "")?
-        let stopped = change("/data", state, who, "", .None, { => .Ok(Effects { action: "test", target: "x", lines: ["it differs"] }) }, { => .Ok(()) })
+        let stopped = change("/data", state, who, "", { => .Ok(Effects { action: "test", target: "x", lines: ["it differs"] }) }, { => .Ok(()) })
         assert change_answer(stopped, "").contains("CHANGES_PAUSED") && logged_by_users("/data")?.len() == 24
     }
 }

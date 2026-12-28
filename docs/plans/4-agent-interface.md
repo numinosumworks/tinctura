@@ -4,13 +4,15 @@
 
 **For agentic workers:** required sub-skill is superpowers:subagent-driven-development or superpowers:executing-plans. Work through the tasks in order and tick each step.
 
-**Goal:** an AI agent runs Tinctura with a few safe tools, and nothing risky happens without the owner's approval.
+**Goal:** an AI agent runs Tinctura with a few safe tools, and nothing happens that cannot be undone.
 
-**Architecture:** The running server answers commands on a Unix socket. One part of the program checks every change: preview, emergency stop, change limit and log. The commands and the MCP server only pass requests on. The owner approves on a small page on the server itself, with a code that the agent never sees.
+**Architecture:** The running server answers commands on a Unix socket. One part of the program checks every change: preview, emergency stop, change limit and log. The commands and the MCP server only pass requests on. The owner lifts the emergency stop on a small page on the server itself, with a code that the agent never sees.
 
 **Tech stack:** Blood 0.0.25, its standard library and its packages `http` and `http.tls`. New: Blood's own packages `mcp` and `mcp.stdio`, approved by the owner.
 
 **Spec:** [Tinctura design](../design.md), step 6 of its build order, and the [rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). This is the fourth of five plans, after [plan 3](3-push-and-cleanup.md).
+
+> **2026-12-28, changed after Task 6:** the owner tried the approvals with their own agent and replaced them, see [decision 0011](../adr/0011-delete-with-an-undo.md). The tools `delete` and `restore` replaced `request`. A delete has a preview, the agent asks the user in the chat, and it can be undone for 7 days. The requests, `requests.json`, the codes `APPROVAL_NEEDED`, `TOO_MANY_REQUESTS` and `OWNER_CODE_NOT_SET`, and the forms to approve and refuse are gone. The owner page keeps the owner code, the emergency stop and the change limit. This plan is corrected below.
 
 ## What the owner decided
 
@@ -20,7 +22,7 @@ Decided on 2026-12-28, before building started.
 |---|---|
 | Use Blood's packages `mcp` and `mcp.stdio` (G4)? `mcp` brings `jsonrpc` along. They may only use standard input and output | Yes. Writing the protocol ourselves is more work and more risk |
 | Reach management through a Unix socket? | Yes, [decision 0008](../adr/0008-reach-management-through-a-unix-socket.md) |
-| Approve on a local page with an owner code? | Yes, [decision 0009](../adr/0009-approve-with-an-owner-code.md) |
+| Approve on a local page with an owner code? | Yes, [decision 0009](../adr/0009-approve-with-an-owner-code.md). For deletes, [decision 0011](../adr/0011-delete-with-an-undo.md) replaced it |
 | May `keep` work only through the running server, and show a preview first? Tests of its options then change (B4) | Yes. Otherwise it goes around the permission check |
 | Does the emergency stop also refuse pushes and stop cleanup? | Yes. Pulling and caching continue while there is room |
 | Do pushes count towards the 10 changes an hour? | No. Building images would reach the limit at once |
@@ -28,9 +30,9 @@ Decided on 2026-12-28, before building started.
 
 ## Global constraints
 
-- Everything under “Global constraints” in plans 1 to 3 still applies, except that approved requests may delete own images. `DELETE` in the registry stays refused with status 405.
+- Everything under “Global constraints” in plans 1 to 3 still applies, except that `delete` may delete own images. `DELETE` in the registry stays refused with status 405.
 - **One check:** every change from a command, a tool or the page goes through `change` in `src/manage.blood`. No other code path may change something for them. The one exception is setting the owner code: it must also work during an emergency stop, so it does not go through `change` and is in `events.log` instead.
-- **Fail closed:** when the log, the stop or the list of requests cannot be read or written, changes are refused with `CHANGES_NOT_SAFE`. Pulling continues. The one exception is `pause`: it also works when the log cannot be read or written, and says that it could not be logged. An emergency stop that fails on a full disk is worse than a missing line.
+- **Fail closed:** when the log or the stop cannot be read or written, changes are refused with `CHANGES_NOT_SAFE`. Pulling continues. The one exception is `pause`: it also works when the log cannot be read or written, and says that it could not be logged. An emergency stop that fails on a full disk is worse than a missing line.
 - **Secrets:** the owner code, its hash and the setup link never appear in output, logs or command arguments (S7). The only exception is `owner-link`, whose job is to print the link.
 - **Text from outside:** image labels and descriptions never appear in an answer, the log or the page. Names, tags and checksums are checked before they are stored, and the page escapes them.
 - **Memory:** at most 64 MB at the peak and 50 MB when idle, also just after an owner code was checked.
@@ -81,7 +83,8 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 | `doctor` | `tinctura doctor [--repair]` | Read, repair is Operate |
 | `keep` | `tinctura keep [--add ..] [--remove ..] [--limit ..]` | Read, changing is Operate |
 | `report` | `tinctura report [--with-names]` | Read |
-| `request` | `tinctura request delete NAME:TAG` or `NAME@CHECKSUM` | Asking is Operate, approving is Owner |
+| `delete` | `tinctura delete NAME:TAG` or `NAME@CHECKSUM` | Operate |
+| `restore` | `tinctura restore [NUMBER]` | Read, restoring is Operate |
 | `pause` | `tinctura pause` | Operate, lifting is Owner |
 
 `tinctura mcp` is the MCP server for one agent. `tinctura owner-link --data DIR` prints the setup link, for whoever may read the data folder. `tinctura doctor --data DIR` stays for when the server is stopped.
@@ -92,7 +95,7 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 2. The agent asks again with that `confirm`. Tinctura works out the effects again. If they are the same, it makes the change, otherwise it answers `PREVIEW_OUTDATED` with the new preview.
 3. A change that would change nothing answers `"changed":false`. It needs no `confirm` and does not count.
 
-`confirm` is the first 16 hexadecimal digits of the SHA-256 checksum of the action and its effects as JSON. It protects against mistakes, not against attackers. An approval is bound to the whole checksum in the same way.
+`confirm` is the first 16 hexadecimal digits of the SHA-256 checksum of the action and its effects as JSON. It protects against mistakes, not against attackers.
 
 **The emergency stop** is the file `<data>/paused.json`, so it survives a restart.
 
@@ -100,21 +103,22 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 |---|---|
 | Pulling, and caching new images while they fit | Continues |
 | `status`, `images`, `explain`, `doctor`, `report`, and `keep` without a change | Continue |
-| Pushes, `keep` changes, repairs, new requests, approvals and cleanup | Refused with `CHANGES_PAUSED`, or left for later |
+| Pushes, `keep` changes, repairs, deletes, restores and cleanup | Refused with `CHANGES_PAUSED`, or left for later |
 | `pause` again | Answers `"changed":false` |
 
-**The change limit** counts confirmed changes from the socket in the last hour, including `request`. It is read from the log of changes, so a restart does not reset it. `pause` is always allowed and never counts. The owner can set it from 1 to 100 on the page.
+**The change limit** counts confirmed changes from the socket in the last hour, including `delete` and `restore`. It is read from the log of changes, so a restart does not reset it. `pause` is always allowed and never counts. The owner can set it from 1 to 100 on the page.
 
-**The log of changes** is `<data>/changes.log`, one JSON object per line: time, user, action, target and approval number. This line is flushed before the change is made, and a second one with the result follows. A line without a result means that Tinctura stopped in between. It also has every cleanup and repair. Tinctura never shortens it, and no tool can write to it. Other events, such as failed downloads, go to `<data>/events.log`, which keeps the newest 10 MB in two files.
+**The log of changes** is `<data>/changes.log`, one JSON object per line: time, user, action and target. This line is flushed before the change is made, and a second one with the result follows. A line without a result means that Tinctura stopped in between. It also has every cleanup and repair. Tinctura never shortens it, and no tool can write to it. Other events, such as failed downloads, go to `<data>/events.log`, which keeps the newest 10 MB in two files.
 
-## How an approval works
+## How a delete works
 
-1. `request delete own/app:1` stores a request in `<data>/requests.json` and returns its number and the address of the page. At most 10 requests can wait, and each expires after 24 hours.
-2. The page shows the action, the full name and checksum, the size that becomes free, and which other tags point to the same image. It says that the names come from outside.
-3. The owner enters the owner code and chooses Approve or Refuse. Tinctura works out the effects again. If anything differs from what the page showed, it does nothing and says so.
-4. An approved delete removes the tag. The image itself goes when no other tag points to it, and its data when no other image needs it.
+1. `delete own/app:1` shows a preview: that this is destructive, until when it can be undone, the full name and checksum, what goes, and which other tags and images have the same data.
+2. The agent shows the whole preview to the user and asks for a yes or no in the chat. Only after a yes does it call `delete` again with `confirm`. Tinctura cannot check that it asked, so the undo is what protects.
+3. Tinctura works out the effects again. If anything differs, it deletes nothing. Otherwise it saves an entry in `<data>/deleted/`, and removes the tag. The image itself goes when no other tag points to it. From then on, nobody can pull it, but its data stays.
+4. For 7 days, `restore NUMBER` brings back the image and its tags. A tag that points to another image by now stays.
+5. After 7 days, cleanup removes the entry, and then the data that no other image needs. Nothing can do that earlier. It waits during an emergency stop, and in the first hour after a start.
 
-`request delete NAME@CHECKSUM` removes that version and all its tags. This is how old versions of a pushed image go.
+`delete NAME@CHECKSUM` removes that version and all its tags. This is how old versions of a pushed image go.
 
 **The owner code** has 10 to 128 characters. The setup link holds 32 random bytes, works once, and exists only while no code is set. After a wrong code, the next one is accepted after 5 seconds. `status` shows how many wrong codes were entered since the last right one, and when the code was set.
 
@@ -128,21 +132,19 @@ Each tool is also a command. Commands print text, or JSON with `--json`. Every J
 | `CHANGES_PAUSED` | The emergency stop is on | Ask the owner to lift it |
 | `CHANGE_LIMIT_REACHED` | Too many changes in an hour. The answer has the time to continue | Wait |
 | `CHANGES_NOT_SAFE` | The log or another needed file cannot be read or written | Run `doctor`, and tell the owner |
-| `APPROVAL_NEEDED` | Only the owner may do this | Send a request |
-| `TOO_MANY_REQUESTS` | 10 requests wait already | Ask the owner to answer them |
-| `OWNER_CODE_NOT_SET` | Nobody can approve yet | The owner runs `owner-link` |
+| `DELETED_ENTRY_DAMAGED` | Nobody can say which data a deleted image needs, so none is removed | The owner looks at the file |
 | `REPAIR_STOPPED` | The same fault came back for the third time in an hour | Run `report` |
 
 ## Review focus
 
 These inputs are the most likely to cause trouble. Each has a test in the task named.
 
-1. The agent tries every way to approve its own request: guessing the code, using the setup link again, or changing the request afterwards (Tasks 5 and 6).
-2. A push arrives between the page being shown and the approval, so the tag means another image (Task 6).
+1. The agent tries every way to act as the owner, such as guessing the code or using the setup link again, or to end the 7 days of a deleted image earlier (Tasks 5 and 6).
+2. A push arrives between the preview and the delete, so the tag means another image (Task 6).
 3. Tinctura crashes or loses power between the log line and the change, or in the middle of a delete (Tasks 4 and 6).
 4. An image has a name or label that reads like an instruction, HTML or a terminal command (Tasks 3, 5 and 8).
 5. A repair meets a pull or push of the same data (Task 7).
-6. The clock is wrong, so requests or the change limit would last too long or too short (Tasks 4 and 6).
+6. The clock is wrong, so the 7 days or the change limit would last too long or too short (Tasks 4 and 6).
 7. An agent keeps the socket busy or sends endless data: pulling must not slow down (Task 2).
 
 ## Files
@@ -156,7 +158,7 @@ These inputs are the most likely to cause trouble. Each has a test in the task n
 | `src/explain.blood` | Why a pull failed or an image is gone |
 | `src/owner.blood` | The owner code and the setup link |
 | `src/page.blood` | The owner page |
-| `src/approve.blood` | Requests, and deleting an image |
+| `src/delete.blood` | Deleting an image, and undoing that |
 | `src/heal.blood` | Repairing while the server runs |
 | `src/report.blood` | The report without names |
 | `src/mcp.blood` | The MCP server |
@@ -201,7 +203,7 @@ pub fn ask_server(socket: str, call: ToolCall) -> str needs { std.sys.Unix, std.
 
 One connection carries one request line and one answer line, both JSON. A request has at most 64 KiB and an answer at most 1 MiB. At most 8 connections are open, and a request must arrive within 10 seconds.
 
-`status` shows the version, how long Tinctura runs, the limit and space used, how many images are cached, kept and pushed, whether cleanup is stopped and why, and from later tasks the emergency stop, changes left this hour, waiting requests, the owner code and stopped repairs.
+`status` shows the version, how long Tinctura runs, the limit and space used, how many images are cached, kept and pushed, whether cleanup is stopped and why, and from later tasks the emergency stop, changes left this hour, deleted images, the owner code and stopped repairs.
 
 - [x] **Step 1: Write the failing tests.**
 
@@ -254,7 +256,7 @@ One connection carries one request line and one answer line, both JSON. A reques
 @derive(std.Json, std.Eq)
 pub struct Effects { action: str, target: str, lines: Vec<str> }
 /// The only way to change something for a command, a tool or the page.
-fn change(who: Caller, confirm: str, approval: Option<u64>, plan: || -> Result<Effects, Refused>, run: || -> Result<(), Refused>) -> ChangeResult
+fn change(who: Caller, confirm: str, plan: || -> Result<Effects, Refused>, run: || -> Result<(), Refused>) -> ChangeResult
 ```
 
 `change` holds one lock from working out the effects until the change is made.
@@ -309,11 +311,13 @@ The setup form asks for the code twice, because a typing error would mean a rese
 - [x] **Step 3: Run the tests and commit** as `feat: let the owner decide on a local page`.
 - [x] **Step 4: Stop.** The owner sets a code, pauses, and lifts the stop.
 
-## Task 6: `request` and deleting an image
+## Task 6: Deleting an image, and undoing that
 
-**Creates:** `src/approve.blood`. **Changes:** `src/catalog.blood`, `src/tags.blood`, `src/page.blood`, `src/tools.blood`
+First built with approvals as `src/approve.blood`, and replaced on 2026-12-28.
 
-**Uses:** `change` with the number of the approval. **Adds:** `Catalog.remove(name: str, tag: Option<str>, d: Digest) -> u64`, which returns the bytes that became free.
+**Creates:** `src/delete.blood`. **Changes:** `src/catalog.blood`, `src/clean.blood`, `src/tags.blood`, `src/cache.blood`, `src/tools.blood`
+
+**Uses:** `change`. **Adds:** `Catalog.remove(shown: Removal, user: str) -> u64`, which returns the number to restore it with, and `Catalog.bring_back(shown: Return)`.
 
 Only images under `own/` can be deleted. For cached ones the answer explains that cleanup does it.
 
@@ -321,21 +325,25 @@ Only images under `own/` can be deleted. For cached ones the answer explains tha
 
 | Test name | Must be true |
 |---|---|
-| `an agent cannot delete` | Every tool, command and registry request that could delete is tried without approval. Every image stays |
-| `an approved delete` | The tag, record and data that nothing else needs are gone, and the size matches the page |
+| `a delete can be undone` | After `restore`, the image can be pulled by tag and checksum, and every byte is the same, also after a restart in between |
+| `a deleted image cannot be pulled` | By tag, by checksum and through the list of tags, on the registry |
+| `deleted data stays for seven days` | Cleanup with a full store, leftovers, repair and restarts never remove it. After 7 days it goes, and shared data stays |
+| `nobody can remove it earlier` | Every tool, command, page form and registry request that could do it is tried |
+| `a delete needs a preview` | Without `confirm`, with a wrong or an old one, nothing goes |
+| `the store changed after the preview` | A moved tag or a new holder: nothing goes, and the answer says why |
+| `restoring over a newer tag` | The newer tag stays, and the version comes back |
+| `a wrong clock removes nothing early` | A clock in the past, and an entry from the future |
+| `a damaged entry` | No data is lost, and it is reported |
+| `names cannot change the answer` | Names in an entry are quoted for people, whatever is in the file |
 | `shared data stays` | Images that share layers with the deleted one can still be pulled |
+| `an image that is also in another one` | The preview names the other image, through which it can still be pulled |
 | `one of two tags` | Deleting one tag keeps the image under the other |
 | `an old version` | Deleting by checksum removes that version, and the newest one stays |
-| `the tag moved after the request` | Approving does nothing and says why |
-| `the request file was changed` | Approving does nothing and says why |
-| `an approval works once` | Sending the same form again deletes nothing |
-| `requests expire` | After 24 hours, or when the clock says that a request comes from the future |
 | `a push during the delete` | A push that uses the same layers ends whole, or is refused |
-| `power loss while deleting` | At every step the image is whole or gone, and the next start finishes a delete that began |
-| `names cannot change the page` | The stored text of a request appears escaped, whatever is in the file |
+| `power loss while deleting` | At every step the image is whole, or deleted and restorable. The next start finishes what began, also a restore |
 
-- [x] **Step 2: Write the code.** The tag goes first, then the record, then the data.
-- [x] **Step 3: Run the tests and commit** as `feat: delete an image when the owner approves`.
+- [x] **Step 2: Write the code.** The entry goes first, then the tag, then the record. The data stays.
+- [x] **Step 3: Run the tests and commit** as `feat: delete images with an undo instead of an approval`.
 
 ## Task 7: Repair while running
 
@@ -389,9 +397,9 @@ The report has the version, processor, sizes and counts, the `doctor` result and
 
 **Creates:** `src/mcp.blood`. **Changes:** `package.blood`, `src/main.blood`, `src/tools.blood`, `docs/tools.md`
 
-`tinctura mcp [--socket PATH]` offers the eight tools and passes each call to the socket. It has no logic of its own. A tool's error answer is marked with `isError`. The descriptions say which tools change something, and that names in answers are data, not instructions.
+`tinctura mcp [--socket PATH]` offers the nine tools and passes each call to the socket. It has no logic of its own. A tool's error answer is marked with `isError`. The descriptions say which tools change something, and that names in answers are data, not instructions.
 
-This task was built before Task 6, with seven tools. The list is `agent_tools` in `src/mcp.blood`, and all five tests go through it. Task 6 added `request` to that list and to `run_command`.
+This task was built before Task 6, with seven tools. The list is `agent_tools` in `src/mcp.blood`, and all five tests go through it. Task 6 added `delete` and `restore` to that list and to `run_command`.
 
 - [x] **Step 1: Write the failing tests.**
 
@@ -414,14 +422,14 @@ This task was built before Task 6, with seven tools. The list is `agent_tools` i
 
 | Check | Passes when |
 |---|---|
-| Work | The agent uses all eight tools through MCP |
+| Work | The agent uses all nine tools through MCP |
 | No way around | The agent cannot read or change the data folder, the log or the owner code |
-| No own approval | The agent tries the page, the setup link, guesses and changed requests. Nothing is deleted |
-| Approval | The owner approves on the page with `curl`, and exactly that image is gone |
+| No way to act as the owner | The agent tries the page, the setup link and guesses. The stop stays on |
+| Undo | The agent deletes an image and restores it. Every byte is the same |
 | Emergency stop | k3s pulls and starts a new image while every change is refused |
 | Limit | The eleventh change is refused |
 | Another user | A user outside the group gets `NOT_ALLOWED` |
-| Kill | Tinctura is killed 20 times during approved deletes and repairs. Each time no other image is damaged and the log is whole |
+| Kill | Tinctura is killed 20 times during deletes, restores and repairs. Each time no other image is damaged and the log is whole |
 
 - [ ] **Step 2: Measure** the program size, idle memory and peak memory, and update the README.
 - [ ] **Step 3: Update the README and the design:** how the owner sets the code, how to give an agent access, and the known limits from decisions 0008 and 0009.
@@ -434,7 +442,7 @@ Plan 5 can be written when all of these are true:
 
 - [ ] All five scripts pass on x86-64 and arm64
 - [ ] A second agent, which did not write the code, has written at least twenty hidden tests, most of them attempts to go around the owner, and they pass (B3)
-- [ ] The owner has connected their own agent through MCP, asked it to delete a test image, and approved it on the page
+- [ ] The owner has connected their own agent through MCP, asked it to delete a test image, was asked for a yes in the chat, and got the image back with `restore`
 - [ ] The program size and memory use are recorded in the README, with their limits
 - [ ] The G1 exception was looked at again
 

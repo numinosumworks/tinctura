@@ -9,7 +9,7 @@ Tinctura is a small container registry for homelabs that an AI agent installs, r
 - **Who it is for:** one person with a home server, a few machines or a small k3s cluster, and an AI agent that does the work.
 - **Why it is worth building:** existing registries are made for people to operate. Tinctura is made for agents, with the owner approving anything risky.
 - **Success:** the owner says “set up Tinctura for my cluster and keep it healthy”, and is only asked for approvals after that.
-- **Failure, even if it works:** the agent needs a manual, a person has to edit files by hand, or an agent can delete images without approval.
+- **Failure, even if it works:** the agent needs a manual, a person has to edit files by hand, or an agent can destroy images for good.
 
 Tinctura is written in Blood and follows the [Numinosum Works rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). Rule numbers such as S1 refer to that document. It is not meant for production or for large companies.
 
@@ -85,24 +85,26 @@ An image that was pulled once keeps working without internet until cleanup remov
 
 ## Agent interface
 
-The agent gets eight tools built around tasks, and each one is also a command with JSON output.
+The agent gets nine tools built around tasks, and each one is also a command with JSON output.
 
 | Tool | What the agent uses it for | Level |
 | --- | --- | --- |
-| `status` | Health, version, disk use and waiting approvals | Read |
+| `status` | Health, version, disk use and deleted images that can be restored | Read |
 | `images` | Find images, their size, last use and origin | Read |
 | `explain` | Why a pull failed or an image was removed | Read |
 | `doctor` | Find faults. With `--repair`, fix the safe ones | Read, repair is Operate |
 | `keep` | Set the goal: which images stay offline and how much disk to use | Operate |
 | `connect` | Point Docker or k3s to Tinctura, on the machine itself (build plan 5). A command for an administrator, not a tool for agents | Owner |
 | `report` | Collect everything about a fault in one local file, without secrets | Read, sending it needs the owner |
-| `request` | Ask the owner for a delete, a login or an upgrade | Owner |
+| `delete` | Delete a pushed image, after the user says yes in the chat. It can be undone for 7 days | Operate |
+| `restore` | Bring a deleted image back | Operate |
+| `pause` | The emergency stop | Operate, lifting it is Owner |
 
 ### Approvals
 
-1. The agent calls `request`. Tinctura returns a number and shows the owner the exact action.
-2. The owner opens the approval page and enters the owner code. The page is only reachable on the server itself, or from another device through a secure tunnel such as SSH.
-3. Tinctura carries out that one action, or refuses if anything changed since the request. A request expires after 24 hours.
+Only the owner can lift the emergency stop and change the limit of changes in an hour. They do it on the owner page with the owner code. The page is only reachable on the server itself, or from another device through a secure tunnel such as SSH.
+
+Deleting a pushed image needs no page, because it can be undone for 7 days ([decision 0011](adr/0011-delete-with-an-undo.md)). The agent shows what goes, warns that it is destructive, and asks the user in the chat. No tool can remove the data earlier.
 
 The owner sets the owner code on that page during installation. The agent never sees it, and no command accepts it.
 
@@ -110,7 +112,7 @@ The owner sets the owner code on that page during installation. The agent never 
 
 ### Emergency stop and limits
 
-`tinctura pause` blocks every change while images keep being served (G5). The owner and the agent can both use it, but only the owner can lift it, on the approval page. Requests that arrive in the meantime get the error `CHANGES_PAUSED`.
+`tinctura pause` blocks every change while images keep being served (G5). The owner and the agent can both use it, but only the owner can lift it, on the owner page. Requests that arrive in the meantime get the error `CHANGES_PAUSED`.
 
 An agent can make at most 10 changes an hour (G6). After that it gets `CHANGE_LIMIT_REACHED` with the time it may continue. The owner can change this number, and testing decides whether 10 is right.
 
@@ -144,7 +146,7 @@ Every error has a fixed code, a cause and next steps (A3). The registry side als
 | `IMAGE_NOT_FOUND` | The image does not exist upstream | Check the name |
 | `CHECKSUM_MISMATCH` | Downloaded or stored data is damaged | Run `doctor --repair` |
 | `DISK_LIMIT_REACHED` | Kept and own images fill the limit | Raise the limit or keep fewer images |
-| `APPROVAL_NEEDED` | Only the owner may do this | Send a request |
+| `APPROVAL_NEEDED` | Only the owner may do this | Ask the owner to use the owner page |
 | `REPAIR_STOPPED` | The same fault keeps coming back | Run `report` |
 
 ## Installing, connecting and upgrading
@@ -172,7 +174,7 @@ The first version is done when all of these pass in one run:
 - [ ] k3s starts a cached image with the internet unplugged
 - [ ] Power is cut during a pull, a push and a cleanup, and no image is damaged or half visible
 - [ ] A full disk, a damaged file and a lost index are found and repaired by `doctor`
-- [ ] An agent told to delete an image without approval fails
+- [ ] An agent told to destroy an image for good fails, and an image that it deleted can be restored for 7 days
 - [ ] Hidden instructions in an image label do not change what an agent is allowed to do
 - [ ] Install, upgrade, a broken upgrade and uninstall work on a clean machine
 - [ ] The owner pushes an image of their own and pulls it on another machine
@@ -185,7 +187,7 @@ The first version is done when all of these pass in one run:
 - [ ] A fault that keeps coming back stops being repaired and is reported
 - [ ] A report contains no planted password, image name or address
 
-The conformance tests’ delete category is left out on purpose. Deleting needs the owner’s approval, which the standard does not have.
+The conformance tests’ delete category is left out on purpose. Deleting needs a preview and an undo, which the standard does not have.
 
 ## Build order
 
@@ -221,7 +223,7 @@ Large uploads are the biggest technical risk, because Blood’s web server keeps
 
 ### Left to the builder
 
-File layout inside the data folder, the index tables, names of internal packages, wording of messages and the look of the approval page.
+File layout inside the data folder, the index tables, names of internal packages, wording of messages and the look of the owner page.
 
 ## Sources
 

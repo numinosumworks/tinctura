@@ -39,15 +39,23 @@ struct StatusReport {
     change_limit: u64,
     @std.Json(omit_empty)
     change_limit_damaged: Option<Stopped>,
-    /// Left out when the list of requests cannot be read. Then no change is possible.
-    @std.Json(omit_empty)
-    waiting_requests: Option<u64>,
+    deleted: DeletedCount,
     owner_code: OwnerReport,
     /// What the last check found and is still there. Left out before the first check.
     @std.Json(omit_empty)
     faults: Option<u64>,
     @std.Json(omit_empty)
     repair_stopped: Option<Stopped>,
+}
+
+/// The deleted images that can be restored, and how many bytes only they need. `next_removal` is when the
+/// next one is removed for good.
+@derive(std.Json, std.JsonSchema)
+struct DeletedCount {
+    count: u64,
+    size: u64,
+    @std.Json(omit_empty)
+    next_removal: str,
 }
 
 /// The emergency stop. Without `since` and `by`, its file cannot be read.
@@ -80,12 +88,19 @@ fn status_answer(root: str, call: ToolCall, started: u64, left: Option<u64>, rep
         paused: read_pause(root).map { move p => PausedReport { about: if p.time == "" { "paused.json cannot be read, so this counts as a stop" } else { "only pulling continues" }, since: p.time, by: p.user, next: [ask_to_lift()] } },
         changes_left: left,
         change_limit: change_limit(root),
-        waiting_requests: (try read_requests(root)).ok().map { move list => list.waiting.len() },
+        deleted: count_deleted(),
         change_limit_damaged: if read_change_limit(root).is_some() { .None } else { .Some(Stopped { code: "CHANGE_LIMIT_DAMAGED", about: CHANGE_LIMIT_FILE, next: [Step { action: "set the change limit again on the owner page", needs: "owner" }] }) },
         owner_code: owner_report(root),
         faults: repairs.0,
         repair_stopped: repairs.1.clone(),
     })
+}
+
+fn count_deleted() -> DeletedCount needs { Catalog } {
+    let (found, size) = Catalog.deleted()
+    let first: Option<std.time.Timestamp> = .None
+    for one in found { if first is .None || (first is .Some(at) && one.until.ns < at.ns) { first = .Some(one.until) } }
+    DeletedCount { count: found.len(), size, next_removal: if first is .Some(at) { std.time.format_rfc3339(at) } else { "" } }
 }
 
 fn status_text(r: StatusReport) -> str {
@@ -102,7 +117,7 @@ fn status_text(r: StatusReport) -> str {
     }
     lines.push(if r.changes_left is .Some(left) { "Changes left this hour: $left of ${r.change_limit}" } else { "No changes are possible, because changes.log cannot be read" })
     if r.change_limit_damaged is .Some(d) { lines.push("Change limit: ${d.code} ${quoted(d.about)}, so it is ${r.change_limit}. Next: ${d.next[0].action}") }
-    if r.waiting_requests is .Some(count) { if count > 0 { lines.push("Requests that wait for the owner: $count. Next: request") } } else { lines.push("No changes are possible, because $REQUESTS_FILE cannot be read") }
+    if r.deleted.count > 0 { lines.push("Deleted images that can be restored: ${r.deleted.count}, ${size_text(r.deleted.size)}. The next one is removed for good at ${quoted(r.deleted.next_removal)}. Next: restore") }
     lines.push(owner_text(r.owner_code))
     std.text.join(lines, "\n")
 }
@@ -209,9 +224,9 @@ fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.
         "doctor" => ask_doctor(args),
         "report" => collect(args),
         "keep" => keep(args),
-        "request" => ask_owner(args),
+        "delete" => delete(args),
+        "restore" => restore(args),
         "pause" => stop_changes(args),
-        "delete" => (2, failure("APPROVAL_NEEDED", "Only the owner can delete an image", ask_to_delete())),
         _ => (2, failure("UNKNOWN_COMMAND", "This command does not exist", Step { action: "version", needs: "read" })),
     }
 }
@@ -302,24 +317,34 @@ pub fn stop_changes(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net,
     } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura pause [--socket PATH] [--json]", Step { action: "pause", needs: "operate" })) }
 }
 
-/// Runs `tinctura request` in the same way. The owner answers on the page, never here.
-pub fn ask_owner(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// Runs `tinctura delete` in the same way. The first answer only shows what goes.
+pub fn delete(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         let options = tool_options(args)?
-        run_tool(options, request_call(options.rest)?) { answer =>
-            let report: Option<RequestReport> = try std.json.decode<RequestReport>(answer)
-            if report is .Some(r) { return .Some(request_text(r)) }
-            (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) }
-        }
-    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura request [delete NAME:TAG | delete NAME@CHECKSUM] [--confirm VALUE] [--socket PATH] [--json]", Step { action: "request", needs: "read" })) }
+        let (image, confirm) = one_value(options.rest)?
+        run_tool(options, ToolCall { tool: DELETE, args: std.json.encode(DeleteArgs { image }), confirm }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura delete NAME:TAG | NAME@CHECKSUM [--confirm VALUE] [--socket PATH] [--json]", Step { action: "images", needs: "read" })) }
 }
 
-fn request_call(rest: [str]) -> ToolCall fails { WrongUse } {
-    if rest.is_empty() { return ToolCall { tool: "request" } }
-    let is_confirmed = rest.len() == 4 && rest[2] == "--confirm" && rest[3] != ""
-    // Two dashes also work, as with the options of the other commands.
-    if !(rest[0] == "delete" || rest[0] == "--delete") || !(rest.len() == 2 || is_confirmed) { fail WrongUse {} }
-    ToolCall { tool: "request", args: std.json.encode(RequestArgs { delete: .Some(rest[1].clone()) }), confirm: if is_confirmed { rest[3].clone() } else { "" } }
+/// Runs `tinctura restore` in the same way. Without a number, it shows what can be restored.
+pub fn restore(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = tool_options(args)?
+        if options.rest.is_empty() { return run_tool(options, ToolCall { tool: RESTORE }) { answer => (try std.json.decode<RestoreList>(answer)).ok().map { move l => restore_text(l) } } }
+        // The number also works as the option that it is for agents.
+        let rest = if options.rest[0] == "--number" { options.rest.slice(1, options.rest.len()) } else { options.rest.clone() }
+        let (text, confirm) = one_value(rest)?
+        let read: Option<u64> = try std.num.parse_u64(text)
+        let .Some(number) = read else { fail WrongUse {} }
+        run_tool(options, ToolCall { tool: RESTORE, args: std.json.encode(RestoreArgs { number: .Some(number) }), confirm }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura restore [NUMBER] [--confirm VALUE] [--socket PATH] [--json]", Step { action: RESTORE, needs: "read" })) }
+}
+
+/// Reads `VALUE [--confirm VALUE]`.
+fn one_value(rest: [str]) -> (str, str) fails { WrongUse } {
+    let is_confirmed = rest.len() == 3 && rest[1] == "--confirm" && rest[2] != ""
+    if !(rest.len() == 1 || is_confirmed) || rest[0].starts_with("-") { fail WrongUse {} }
+    (rest[0].clone(), if is_confirmed { rest[2].clone() } else { "" })
 }
 
 /// Runs `tinctura keep` in the same way. A change is only shown, until it is asked for again with the
@@ -375,6 +400,7 @@ fn change_text(a: ChangeAnswer, socket: str) -> str {
         lines.push("Nothing to change")
     }
     for warning in a.warnings { lines.push("Warning: $warning") }
+    if a.changed { for step in a.next { lines.push("To undo it: tinctura ${step.action}") } }
     if a.confirm != "" {
         let place = if socket == DEFAULT_SOCKET { "" } else { " --socket ${shell_word(socket)}" }
         lines.push("To confirm: tinctura ${a.next[0].action}$place")

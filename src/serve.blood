@@ -83,7 +83,6 @@ pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalo
         let link = prepare_link(options.data, address)?
         log_event(Event { event: "owner page", about: address.clone(), cause: if link.is_some() { "no owner code is set yet. Run tinctura owner-link" } else { "" } })
         provide { Owner.Files(options.data, link), Manage.Server(options.data, std.sys.Clock.now()) } {
-            Manage.page_is_at(address)
             serve_until_stopped(options, socket, page)
         }
     } catch {

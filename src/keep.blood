@@ -141,7 +141,7 @@ fn keep_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, w
         .Remove { image } => ("keep remove", image.clone(), "--remove $image"),
         .Limit { bytes } => ("keep limit", "limit", "--limit ${if bytes is .Some(size) { "${size / GB}GB" } else { "default" }}"),
     }
-    let result = change(root, state, who, call.confirm, .None, { => try { Effects { action: action.clone(), target: target.clone(), lines: keep_lines(root, wanted)? } } }, { => try save_keep(root, wanted) })
+    let result = change(root, state, who, call.confirm, { => try { Effects { action: action.clone(), target: target.clone(), lines: keep_lines(root, wanted)? } } }, { => try save_keep(root, wanted) })
     change_answer(result, "keep $option")
 }
 

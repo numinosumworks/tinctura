@@ -61,6 +61,7 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Spac
                     image_reply(root, state, fills, image, "${image.stored()}@${digest.to_text()}", digest)?
                 }
                 .Layer { name, digest } => {
+                    if Catalog.hides(digest) { return not_found("BLOB_UNKNOWN", "$name@${digest.to_text()}") }
                     Catalog.asked(digest)
                     layer_or_download(root, image_name(name, req.ns)?, digest, req.range)?
                 }
@@ -169,6 +170,8 @@ fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fill
 fn own_reply(root: str, target: Target, range: Option<str>) -> Reply needs { Catalog, Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InvalidName } {
     let (name, what, d) = match target {
         .Layer { name, digest } => {
+            // Machines can also ask for a manifest in this way.
+            if Catalog.hides(digest) { return not_found("BLOB_UNKNOWN", image_key(name, digest)) }
             Catalog.asked(digest)
             return layer_reply(root, image_key(name, digest), digest, range)?
         }

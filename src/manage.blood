@@ -19,13 +19,6 @@ pub shareable service Manage {
     fn lift(shown: str) -> ChangeResult;
     /// Sets the change limit in the same way.
     fn set_change_limit(limit: str, shown: str) -> ChangeResult;
-    /// The requests that wait for the owner.
-    fn requests() -> Vec<ShownRequest> fails { Refused };
-    /// Approves or refuses the request with this number. Only the page calls this, after the right owner
-    /// code. `shown` is `ShownRequest.checksum` of what the owner saw.
-    fn answer(number: str, shown: str, approves: bool) -> ChangeResult;
-    /// Notes where the owner page is, for the answers of `request`.
-    fn page_is_at(address: str);
     /// Checks the stored data and repairs it, until the surrounding scope is cancelled. `knows` tells
     /// whether an upload can still continue, and `restore` downloads data again.
     fn heal(knows: |str| -> bool, restore: |Lost| -> ());
@@ -49,7 +42,8 @@ pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space,
             "doctor" => doctor_answer(root, state, health, who, call),
             "report" => collect_answer(root, health, call),
             "keep" => keep_answer(root, state, who, call),
-            "request" => request_answer(root, state, who, call),
+            "delete" => delete_answer(root, state, who, call),
+            "restore" => restore_answer(root, state, who, call),
             "pause" => pause_answer(root, state, who, call),
             _ => failure("UNKNOWN_COMMAND", "This tool does not exist", Step { action: "status", needs: "read" }),
         }
@@ -58,21 +52,13 @@ pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space,
     fn owner_view() -> OwnerView { read_view(root) }
 
     fn lift(shown: str) -> ChangeResult {
-        change(root, state, the_owner(), "", .None, { => plan_lift(root, shown) }, { => try end_pause(root) })
+        change(root, state, the_owner(), "", { => plan_lift(root, shown) }, { => try end_pause(root) })
     }
 
     fn set_change_limit(limit: str, shown: str) -> ChangeResult {
         let wanted = std.num.parse_u64(limit) ?? 0
-        change(root, state, the_owner(), "", .None, { => plan_change_limit(root, wanted, shown) }, { => try save_choice(root, CHANGE_LIMIT_FILE, std.json.encode(ChangeLimit { changes_an_hour: wanted })) })
+        change(root, state, the_owner(), "", { => plan_change_limit(root, wanted, shown) }, { => try save_choice(root, CHANGE_LIMIT_FILE, std.json.encode(ChangeLimit { changes_an_hour: wanted })) })
     }
-
-    fn requests() -> Vec<ShownRequest> fails { Refused } { shown_requests(root)? }
-
-    fn answer(number: str, shown: str, approves: bool) -> ChangeResult {
-        change(root, state, the_owner(), "", .Some(std.num.parse_u64(number) ?? 0), { => plan_answer(root, number, shown, approves) }, { => try answer_request(root, number, shown, approves) })
-    }
-
-    fn page_is_at(address: str) { std.sync.Shared.with_mutex<ManageState, ()>(state) { mut s => s.page = "http://$address" } }
 
     fn heal(knows: |str| -> bool, restore: |Lost| -> ()) { heal_store(root, state, health, knows, restore) }
 }
@@ -102,8 +88,6 @@ struct ManageState {
     logged: Option<Vec<i64>>,
     /// Since the start, on the clock that nobody can set.
     running: Vec<i64>,
-    /// The address of the owner page.
-    page: str = "http://127.0.0.1:5001",
 }
 
 fn new_manage() -> std.sync.Shared<std.sync.Mutex<ManageState>> { std.sync.Shared.new_mutex<ManageState>(ManageState { logged: .None, running: [] }) }
@@ -132,7 +116,7 @@ pub enum ChangeResult {
 /// The only way to change something for a command, a tool or the page. It holds one lock from working
 /// out the effects until the result is logged. Tools must confirm the preview and have a limit. The
 /// owner on the page has neither.
-fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, confirm: str, approval: Option<u64>, plan: || -> Result<Effects, Refused>, run: || -> Result<(), Refused>) -> ChangeResult needs { Log, std.sys.Fs, std.sys.Clock } {
+fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, confirm: str, plan: || -> Result<Effects, Refused>, run: || -> Result<(), Refused>) -> ChangeResult needs { Log, std.sys.Fs, std.sys.Clock } {
     std.sync.Shared.with_mutex<ManageState, ChangeResult>(state) { mut s =>
         let planned = plan()
         // Stopping must work at once, and again without an error.
@@ -140,12 +124,10 @@ fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: C
         // Only the owner lifts the stop, and also learns what is wrong with the form.
         let is_lift = who.via == .Page && if planned is .Ok(e) { e.action == LIFT } else { true }
         if !is_pause && !is_lift && read_pause(root).is_some() { return .Refused { why: Refused { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, next: [ask_to_lift()] } } }
-        if !is_pause && (try read_requests(root)) is .Err(why) { return .Refused { why } }
         let effects = match planned {
             .Ok(e) => e.clone(),
             .Err(why) => return .Refused { why: why.clone() },
         }
-        if effects.action == DELETE && (who.via != .Page || approval.is_none()) { return .Refused { why: approval_needed() } }
         if effects.lines.is_empty() { return .Unchanged }
         let has_limit = who.via == .Socket && !is_pause
         if has_limit {
@@ -159,7 +141,7 @@ fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: C
             }
         }
         let via = match who.via { .Socket => VIA_SOCKET, .Page => "page" }
-        let line = Change { user: who.user.clone(), via, action: effects.action.clone(), target: effects.target.clone(), approval, lines: effects.lines.clone() }
+        let line = Change { user: who.user.clone(), via, action: effects.action.clone(), target: effects.target.clone(), lines: effects.lines.clone() }
         let now = std.sys.Clock.wall().ns
         let is_logged = log_change(line.clone())
         // A stop that fails on a full disk is worse than a line missing in the log.
@@ -188,10 +170,6 @@ fn confirm_value(effects: Effects) -> str { Digest.of(std.json.encode(effects)).
 fn not_safe() -> Refused {
     Refused { code: "CHANGES_NOT_SAFE", cause: "The log of changes cannot be read or written, so nothing was changed", next: [Step { action: "doctor", needs: "read" }, Step { action: "tell the owner to check changes.log and the free space", needs: "owner" }] }
 }
-
-fn approval_needed() -> Refused { Refused { code: "APPROVAL_NEEDED", cause: "Only the owner can delete an image", next: [ask_to_delete()] } }
-
-fn ask_to_delete() -> Step { Step { action: "request delete own/NAME:TAG", needs: "operate" } }
 
 const VIA_SOCKET: str = "socket"
 
@@ -267,9 +245,13 @@ fn change_answer(result: ChangeResult, command: str) -> str {
         .Unchanged => ChangeAnswer { v: 1, ok: true },
         .Preview { effects, confirm } => ChangeAnswer { v: 1, ok: true, effects: .Some(effects.clone()), confirm: confirm.clone(), next: [Step { action: "$command --confirm $confirm", needs: "operate" }] },
         .Outdated { effects, confirm } => ChangeAnswer { v: 1, ok: false, code: "PREVIEW_OUTDATED", cause: "The effects are not those of the preview that was confirmed, so nothing was changed", effects: .Some(effects.clone()), confirm: confirm.clone(), next: [Step { action: "$command --confirm $confirm", needs: "operate" }] },
-        .Done { effects, is_logged } => ChangeAnswer { v: 1, ok: true, changed: true, effects: .Some(effects.clone()), warnings: if is_logged { [] } else { [NOT_LOGGED] } },
+        .Done { effects, is_logged } => return done_answer(effects, is_logged, []),
         .Refused { why } => ChangeAnswer { v: 1, ok: false, code: why.code.clone(), cause: why.cause.clone(), until: why.until.clone(), next: why.next.clone() },
     })
+}
+
+fn done_answer(effects: Effects, is_logged: bool, next: Vec<Step>) -> str {
+    std.json.encode(ChangeAnswer { v: 1, ok: true, changed: true, effects: .Some(effects.clone()), warnings: if is_logged { [] } else { [NOT_LOGGED] }, next: next.clone() })
 }
 
 const NOT_LOGGED: str = "This could not be logged, because changes.log cannot be written"
@@ -294,7 +276,7 @@ fn read_pause(root: str) -> Option<Pause> needs { std.sys.Fs } {
 
 fn pause_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, call: ToolCall) -> str needs { Log, std.sys.Fs, std.sys.Clock } {
     if (try std.json.decode<NoArgs>(if call.args == "" { "{}" } else { call.args.clone() })).is_err() { return wrong_call("pause takes no arguments") }
-    let result = change(root, state, who, "", .None, { =>
+    let result = change(root, state, who, "", { =>
         let lines: Vec<str> = if read_pause(root).is_some() { [] } else { ["Pushes, changes and cleanup stop until the owner lifts this", "Pulling continues"] }
         .Ok(Effects { action: PAUSE, target: "changes", lines })
     }, { => try save_pause(root, Pause { time: std.time.format_rfc3339(std.sys.Clock.wall()), user: who.user.clone() }) })
@@ -346,6 +328,8 @@ fn OwnerView.checksum(v: OwnerView) -> str { Digest.of(std.json.encode(v)).hex()
 fn refuse_old_form(root: str, shown: str) needs { std.sys.Fs } fails { Refused } {
     if read_view(root).checksum() != shown { fail old_form() }
 }
+
+fn old_form() -> Refused { Refused { code: "PREVIEW_OUTDATED", cause: "Something changed after this form was shown, so it did nothing", next: [Step { action: "open the owner page again", needs: "owner" }] } }
 
 fn plan_lift(root: str, shown: str) -> Result<Effects, Refused> needs { std.sys.Fs } {
     try {
