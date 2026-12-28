@@ -1,6 +1,6 @@
 # 0001. Store images as files with a small index
 
-- **Status:** Accepted
+- **Status:** Accepted. [Decision 0006](0006-keep-the-index-in-memory.md) replaces the SQLite index
 - **Date:** 2026-12-27
 
 ## Context

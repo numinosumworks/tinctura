@@ -12,15 +12,15 @@
 
 **Spec:** [Tinctura design](../design.md), steps 4 and 5 of its build order, and the [rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). This is the third of five plans. [Plan 1](1-proof-and-image-store.md) built the store and [plan 2](2-pull-and-cache.md) pulling.
 
-## For the owner to decide first
+## What the owner decided
 
-Building starts when the owner has merged this plan and answered these. The plan is written for the recommended answers.
+Decided on 2026-12-28, before building started.
 
-| Question | Recommended | Otherwise |
-|---|---|---|
-| Keep the list of images in memory, without SQLite? [Decision 0006](../adr/0006-keep-the-index-in-memory.md) | Yes | Approve Blood's package `bsqlite` (G4). Task 1 changes, the other tasks stay the same |
-| Do pushed images get names that start with `own/`? [Decision 0007](../adr/0007-names-of-pushed-images.md) | Yes | Choose another first part. It must be one that Docker Hub cannot give to someone |
-| Does an older version stay when you push the same tag again? | Yes, until plan 4 lets the owner approve its removal | Let cleanup remove it. This deletes something you pushed without asking you |
+| Question | Answer |
+|---|---|
+| Keep the list of images in memory, without SQLite? | Yes, [decision 0006](../adr/0006-keep-the-index-in-memory.md) |
+| Do pushed images get names that start with `own/`? | Yes, [decision 0007](../adr/0007-names-of-pushed-images.md) |
+| Does an older version stay when you push the same tag again? | Yes, until plan 4 lets the owner approve its removal |
 
 ## Global constraints
 
@@ -150,8 +150,9 @@ These inputs are the most likely to cause trouble. Each has a test in the task n
 pub enum Named { Own { name: str }, Cached { image: ImageName } }
 pub fn read_name(path: str, ns: Option<str>) -> Named fails { InvalidName, UpstreamNotAllowed }
 pub fn references(bytes: [u8]) -> References fails { BadManifest }
-pub struct References { parts: Vec<Part>, subject: Option<Digest>, artifact_type: str }
+pub struct References { parts: Vec<Part>, is_index: bool, subject: Option<Digest>, artifact_type: str }
 pub shareable service Catalog {
+    fn load();
     fn add(name: str, tag: Option<str>, d: Digest) fails { std.sys.IoError, InvalidName, NotStored, BadManifest };
     fn used(name: str, d: Digest);
     fn referrers(name: str, subject: Digest) -> Vec<Digest>;
@@ -163,7 +164,7 @@ An image’s record is the empty file `<data>/images/<name>/_images/<checksum>`.
 
 `references` also returns the build records that `read_manifest` leaves out. Otherwise cleanup would think that they belong to nothing.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -176,9 +177,9 @@ An image’s record is the empty file `<data>/images/<name>/_images/<checksum>`.
 | `last use is written at most once a minute` | A hundred pulls in a minute change the file once |
 | `power loss while adding an image` | At every step the tag points to the old or the new image, and a record never names a missing manifest of a pushed image |
 
-- [ ] **Step 2: Write the code.** The list is read before Tinctura accepts connections.
-- [ ] **Step 3: Measure** the start time and idle memory with 1,000 images of 15 layers, and write both in the pull request.
-- [ ] **Step 4: Run the tests and commit** as `feat: keep a list of stored images`.
+- [x] **Step 2: Write the code.** The list is read before Tinctura accepts connections.
+- [x] **Step 3: Measure** the start time and idle memory with 1,000 images of 15 layers, and write both in the pull request.
+- [x] **Step 4: Run the tests and commit** as `feat: keep a list of stored images`.
 
 ## Task 2: Receive data, only from the server itself
 

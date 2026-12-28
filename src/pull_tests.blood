@@ -44,7 +44,7 @@ test "manifest by tag and by checksum" {
         let root = dir.path().clone()
         let manifest = save_image(root)?
         let d = Digest.of(manifest).to_text()
-        provide { Registry.False(no_upstream()), Downloads.Live(root), Site.Cache(root) } {
+        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             for answer in ask_store(root, [("GET", "/v2/docker.io/library/app/manifests/1", ""), ("GET", "/v2/docker.io/library/app/manifests/$d", "")])? {
                 assert status_of(answer) == "200"
                 assert body_of(answer) == manifest
@@ -64,7 +64,7 @@ test "head has no body" {
         save_image(root)?
         let blob = "/v2/docker.io/library/app/blobs/${Digest.of(LAYER).to_text()}"
         let manifest = "/v2/docker.io/library/app/manifests/1"
-        provide { Registry.False(no_upstream()), Downloads.Live(root), Site.Cache(root) } {
+        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             let answers = ask_store(root, [("GET", blob.clone(), ""), ("HEAD", blob, ""), ("GET", manifest.clone(), ""), ("HEAD", manifest, "")])?
             for i in [0u64, 2] {
                 assert body_of(answers[i]).len() > 0
@@ -81,7 +81,7 @@ test "part of a layer" {
         let root = dir.path().clone()
         save_image(root)?
         let path = "/v2/docker.io/library/app/blobs/${Digest.of(LAYER).to_text()}"
-        provide { Registry.False(no_upstream()), Downloads.Live(root), Site.Cache(root) } {
+        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             for (range, status, body, header) in [
                 ("bytes=5-", "206", "56789", "Content-Range: bytes 5-9/10\r\n"),
                 ("bytes=2-4", "206", "234", "Content-Range: bytes 2-4/10\r\n"),
@@ -111,7 +111,7 @@ test "missing data is reported in a pull" {
         let root = dir.path().clone()
         save_image(root)?
         let unknown = Digest.of("unknown").to_text()
-        provide { Registry.False(no_upstream()), Downloads.Live(root), Site.Cache(root) } {
+        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             let answers = ask_store(root, [
                 ("GET", "/v2/docker.io/library/app/manifests/2", ""),
                 ("GET", "/v2/docker.io/library/app/manifests/$unknown", ""),
@@ -144,7 +144,7 @@ test "bad names touch no files in a pull" {
     ] {
         assert (try read_target(path)).is_err()
     }
-    provide { std.sys.Host, std.tasks.PoolTasks, Registry.False(no_upstream()), Downloads.Live("/does/not/exist"), Site.Cache("/does/not/exist") } {
+    provide { std.sys.Host, std.tasks.PoolTasks, Registry.False(no_upstream()), Downloads.Live("/does/not/exist"), Catalog.Files("/does/not/exist"), Site.Cache("/does/not/exist") } {
         for path in "/v2/../../etc/passwd/manifests/x /v2/%2e%2e/%2e%2e/etc/passwd/manifests/x /v2/..%2f..%2fetc/passwd/manifests/x".split(" ") {
             assert status_of(ask_store("", [("GET", path.clone(), "")])?[0]) == "400"
         }
@@ -158,7 +158,7 @@ test "damaged manifest is not served" {
         let root = dir.path().clone()
         let manifest = save_image(root)?
         std.sys.write_text(blob_path(root, Digest.of(manifest)), manifest.replace("\"size\":10", "\"size\":11"))?
-        provide { Registry.False(no_upstream()), Downloads.Live(root), Site.Cache(root) } {
+        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             let answers = ask_store(root, [("GET", "/v2/docker.io/library/app/manifests/1", "")])?
             assert status_of(answers[0]) == "502"
             assert answers[0].contains("\"code\":\"CHECKSUM_MISMATCH\"")
@@ -172,7 +172,7 @@ test "a layer is not served as a manifest" {
         defer dir.close() ?? ()
         let root = dir.path().clone()
         save_image(root)?
-        provide { Registry.False(no_upstream()), Downloads.Live(root), Site.Cache(root) } {
+        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             assert status_of(ask_store(root, [("GET", "/v2/docker.io/library/app/manifests/${Digest.of(LAYER).to_text()}", "")])?[0]) == "404"
         }
     }

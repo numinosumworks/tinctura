@@ -1,0 +1,228 @@
+namespace tinctura
+
+layer Log.Nowhere: Log {
+    fn line(_text: str) {}
+}
+
+/// Saves a version of the image for three processors, without any name.
+fn save_version(root: str, version: str) -> Digest needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch } {
+    for cpu in "amd64 arm64 riscv64".split(" ") {
+        for file in image_files(version, cpu) { let _ = save_bytes(root, Digest.of(file).hex(), file)? }
+    }
+    save_bytes(root, "${version}index", index_of(version))?
+}
+
+/// Everything in the list, as text that can be compared.
+fn listing(s: CatalogState) -> Vec<str> {
+    let rows: Vec<str> = []
+    s.images.for_each() { key, image => rows.push("$key ${image.used.ns}") }
+    s.manifests.for_each() { key, m => rows.push("$key ${m.is_index} ${std.text.join(m.parts.map { p => p.digest.to_text() }, ",")}") }
+    rows.sort()
+    rows
+}
+
+/// The images that have a record in the store, with their last use.
+fn records(root: str) -> Vec<(str, i64)> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let found: Vec<(str, i64)> = []
+    provide { Log.Nowhere } {
+        for name in names_below(root, "images", "_images") {
+            for file in std.sys.Fs.list("$root/${record_folder(name)}")? {
+                found.push(("$name@sha256:${file.name}", std.sys.Fs.stat("$root/${record_folder(name)}/${file.name}")?.modified.ns))
+            }
+        }
+    }
+    found
+}
+
+fn empty_catalog() -> CatalogState { CatalogState { images: Map.new(), manifests: Map.new() } }
+
+fn meaning(path: str, ns: Option<str>) -> str {
+    try {
+        match read_name(path, ns)? {
+            .Own { name } => "own $name",
+            .Cached { image } => image.stored(),
+        }
+    } catch {
+        InvalidName { .. } => "invalid",
+        UpstreamNotAllowed { host } => "refused $host",
+    }
+}
+
+test "own names follow the table" {
+    assert meaning("own/myapp", .None) == "own own/myapp"
+    assert meaning("own/team/myapp", .None) == "own own/team/myapp"
+    assert meaning("own/myapp", .Some("docker.io")) == "docker.io/own/myapp"
+    assert meaning("own/myapp", .Some("example.com")) == "refused example.com"
+    assert meaning("own", .None) == "docker.io/library/own"
+    assert meaning("owner/myapp", .None) == "docker.io/owner/myapp"
+    assert meaning("nginx", .None) == "docker.io/library/nginx"
+    assert meaning("own/../etc", .None) == "invalid"
+}
+
+test "everything a manifest refers to is read" {
+    let subject = "\"subject\":{\"digest\":\"${sum("s")}\",\"size\":1}"
+    let image = references(std.bytes.of_str("{\"config\":{\"mediaType\":\"kind\",\"digest\":\"${sum("c")}\",\"size\":1},\"layers\":[{\"digest\":\"${sum("l")}\",\"size\":2}],$subject}"))?
+    assert image.parts.map { p => p.digest.to_text() } == [sum("l"), sum("c")]
+    assert image.subject == .Some(Digest.of("s")) && image.artifact_type == "kind" && !image.is_index
+    // The build record of the processor "unknown" counts too.
+    let index = references(std.bytes.of_str("{\"artifactType\":\"a\",\"manifests\":[{\"digest\":\"${sum("i")}\",\"size\":1},{\"digest\":\"${sum("b")}\",\"size\":1,\"platform\":{\"architecture\":\"unknown\"}}]}"))?
+    assert index.parts.len() == 2 && index.is_index && index.artifact_type == "a" && index.subject.is_none()
+}
+
+test "own images are never asked for upstream" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+            let d = Digest.of(index_of("v1")).to_text()
+            for what in ["manifests/1", "manifests/$d", "blobs/$d"] {
+                let reply = Site.answer(Request { method: .Get, path: "/v2/own/app/$what", ns: .None, range: .None })
+                assert reply.status == 404
+                assert reply.body is .Bytes { data } && std.text.from_utf8_lossy(data).contains("IMAGE_NOT_FOUND")
+            }
+            assert asked(fake) == 0 && counts(fake).0 == 0
+        }
+    }
+}
+
+test "own and cached images do not clash" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "public")
+        let own = save_version(root, "mine")?
+        provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+            Catalog.add("own/app", .Some("1"), own)?
+            let answers: Vec<str> = []
+            for (path, host) in [("own/app", ""), ("library/app", ""), ("own/app", "docker.io")] {
+                let ns: Option<str> = if host == "" { .None } else { .Some(host.clone()) }
+                let reply = Site.answer(Request { method: .Get, path: "/v2/$path/manifests/1", ns, range: .None })
+                if reply.body is .Bytes { data } { answers.push(std.text.from_utf8_lossy(data)) }
+            }
+            assert answers == [index_of("mine"), index_of("public"), index_of("public")]
+        }
+    }
+}
+
+test "the list survives a restart" {
+    provide { std.sys.Host, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let before = empty_catalog()
+        add_image(root, mut before, "own/images/tags/app", .Some("1"), save_version(root, "v1")?)?
+        add_image(root, mut before, "docker.io/library/app", .None, save_version(root, "v2")?)?
+        let after = empty_catalog()
+        load_images(root, mut after)
+        // Two images, two indexes and six manifests.
+        assert listing(before).len() == 10
+        assert listing(after) == listing(before)
+    }
+}
+
+test "images from plan 2 are found" {
+    provide { std.sys.Host, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let d = save_version(root, "v1")?
+        set_tag(root, "docker.io/library/app", "1", d)?
+        set_tag(root, "docker.io/library/app", "latest", d)?
+        let s = empty_catalog()
+        load_images(root, mut s)
+        let found = records(root)?
+        assert found.len() == 1 && found[0].0 == image_key("docker.io/library/app", d)
+        assert s.images.contains(image_key("docker.io/library/app", d))
+    }
+}
+
+test "a request by checksum inside an index" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { std.sys.Clock.Test } {
+            provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+                let results = with_cache() { => (pull("1", "v1", "amd64"), wait_for_tag(root, "1", "v1"), pull("1", "v1", "arm64")) }
+                assert results == ("", true, "")
+            }
+            let found = records(root)?
+            assert found.len() == 1 && found[0].0 == image_key("docker.io/library/app", Digest.of(index_of("v1")))
+        }
+    }
+}
+
+test "last use is written at most once a minute" {
+    provide { std.sys.Host, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let d = save_version(root, "v1")?
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.seconds(1000))
+            let s = empty_catalog()
+            add_image(root, mut s, "own/app", .None, d)?
+            let seen: Vec<i64> = []
+            for _ in 0..200 {
+                std.sys.Clock.Test.advance(std.time.millis(600))
+                note_use(root, mut s, "own/app", d)?
+                let used = records(root)?[0].1 / 1_000_000_000
+                if !seen.contains(used) { seen.push(used) }
+            }
+            // Two minutes of pulls, after the first save at 1000 seconds.
+            assert seen == [1000, 1060, 1120]
+        }
+    }
+}
+
+test "power loss while adding an image" {
+    let kept_old: u64 = 0
+    let has_new: u64 = 0
+    let failed: u64 = 0
+    // Writes are counted from the first save, which takes more than 200 of them.
+    for eio_at in 200..=400 {
+        for seed in 0..16 {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, Log.Nowhere } {
+                let (old, new) = provide { std.sys.SimFs } {
+                    let old = save_bytes("/data", "u1", image_files("old", "amd64")[3])?
+                    let new = save_bytes("/data", "u2", image_files("new", "amd64")[3])?
+                    let s = empty_catalog()
+                    add_image("/data", mut s, "own/app", .Some("1"), old)?
+                    (old, new)
+                }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                let added = provide { std.sys.SimFs } {
+                    let s = empty_catalog()
+                    try {
+                        add_image("/data", mut s, "own/app", .Some("1"), new)?
+                        true
+                    } catch { std.sys.IoError { .. } => false, _ => ? }
+                }
+                std.sim.Disk.crash(seed)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                provide { std.sys.SimFs } {
+                    let now = read_tag("/data", "own/app", "1")?
+                    assert now == new || (now == old && !added)
+                    let names = records("/data")?.map { r => r.0.clone() }
+                    // The record is there before the tag, so no tag points to an unknown image.
+                    assert names.contains(image_key("own/app", now))
+                    for name in names { assert name == image_key("own/app", old) || name == image_key("own/app", new) }
+                    if now == new { has_new += 1 } else { kept_old += 1 }
+                    if !added { failed += 1 }
+                }
+            }
+        }
+    }
+    // Shows that the faults hit the save both before and after the tag moved.
+    assert kept_old > 0 && has_new > 0 && failed > 0
+}

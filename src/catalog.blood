@@ -1,0 +1,218 @@
+namespace tinctura
+
+/// The images in the store: what each one refers to, and when it was last used.
+pub shareable service Catalog {
+    /// Reads the list from the store. Called once, before the first request, by whoever holds the lock.
+    fn load();
+    /// Records the image `d` as `name`, and lets `tag` point to it. After power loss, the tag points
+    /// to the old or the new image.
+    fn add(name: str, tag: Option<str>, d: Digest) fails { std.sys.IoError, InvalidName, NotStored, BadManifest };
+    /// Notes that a machine asked for the manifest `d` of `name`. It can be a part of a larger image.
+    fn used(name: str, d: Digest);
+    /// The images of `name` that say they belong to `subject`.
+    fn referrers(name: str, subject: Digest) -> Vec<Digest>;
+}
+
+/// Each image is the empty file `<root>/images/<name>/_images/<checksum>`. Its modification time is
+/// the last use. Everything else is read from the manifests.
+pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<CatalogState>> = new_catalog()
+    defer free_catalog(move state)
+
+    fn load() {
+        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => load_images(root, mut s) }
+    }
+
+    fn add(name: str, tag: Option<str>, d: Digest) fails { std.sys.IoError, InvalidName, NotStored, BadManifest } {
+        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => add_image(root, mut s, name, tag, d)? }
+    }
+
+    fn used(name: str, d: Digest) {
+        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s =>
+            // The machine still gets its image when this fails.
+            try { note_use(root, mut s, name, d)? } catch {
+                std.sys.IoError { .. } | InvalidName { .. } | NotStored { .. } | BadManifest { .. } =>
+                    log_event(Event { event: "last use not saved", about: "$name@${d.to_text()}", code: "STORE_FAILED" }),
+            }
+        }
+    }
+
+    fn referrers(name: str, subject: Digest) -> Vec<Digest> {
+        std.sync.Shared.with_mutex<CatalogState, Vec<Digest>>(state) { mut s =>
+            let found: Vec<Digest> = []
+            s.images.for_each() { _, image =>
+                if image.name == name {
+                    if s.manifests.get_view(image.digest.to_text()) is .Some(m) {
+                        if m.subject == .Some(subject.clone()) { found.push(image.digest.clone()) }
+                    }
+                }
+            }
+            found
+        }
+    }
+}
+
+struct CatalogState {
+    /// By name and checksum.
+    images: Map<str, CatalogImage>,
+    /// What each manifest that was read refers to, by checksum.
+    manifests: Map<str, References>,
+}
+
+@derive(std.Eq)
+struct CatalogImage { name: str, digest: Digest, used: std.time.Timestamp }
+
+/// The last use is saved at most this often, to spare the disk.
+const USE_NS: i64 = 60_000_000_000
+
+fn new_catalog() -> std.sync.Shared<std.sync.Mutex<CatalogState>> {
+    std.sync.Shared.new_mutex<CatalogState>(CatalogState { images: Map.new(), manifests: Map.new() })
+}
+
+fn free_catalog(move state: std.sync.Shared<std.sync.Mutex<CatalogState>>) { std.sync.Shared.release_mutex<CatalogState>(move state) }
+
+fn image_key(name: str, d: Digest) -> str { "$name@${d.to_text()}" }
+
+fn record_folder(name: str) -> str { "images/$name/_images" }
+
+fn record_path(root: str, name: str, d: Digest) -> str { "$root/${record_folder(name)}/${d.hex()}" }
+
+fn add_image(root: str, mut s: CatalogState, name: str, tag: Option<str>, d: Digest) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InvalidName, NotStored, BadManifest } {
+    check_stored_name(name)?
+    learn(root, mut s, d)?
+    if !s.images.contains(image_key(name, d)) { record(root, mut s, name, d)? }
+    if tag is .Some(t) { set_tag(root, name, t, d)? }
+}
+
+fn note_use(root: str, mut s: CatalogState, name: str, d: Digest) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InvalidName, NotStored, BadManifest } {
+    let now = std.sys.Clock.wall()
+    learn(root, mut s, d)?
+    let asked: Vec<CatalogImage> = []
+    s.images.for_each() { _, image => if image.name == name && refers_to(s, image.digest, d) { asked.push(image.clone()) } }
+    if asked.is_empty() {
+        check_stored_name(name)?
+        record(root, mut s, name, d)?
+    }
+    for image in asked {
+        // A clock that was set back must not stop this for a long time.
+        if now.ns >= image.used.ns && now.ns - image.used.ns < USE_NS { continue }
+        std.sys.Fs.set_times(record_path(root, name, image.digest), .Omit, .At { value: now })?
+        s.images.insert(image_key(name, image.digest), CatalogImage { name: name.clone(), digest: image.digest.clone(), used: now })
+    }
+}
+
+/// Saves that the image exists. The file and its folders survive power loss.
+fn record(root: str, mut s: CatalogState, name: str, d: Digest) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let now = std.sys.Clock.wall()
+    let path = record_path(root, name, d)
+    make_flushed_folder(root, record_folder(name))?
+    std.sys.Fs.close(std.sys.Fs.open(path, .Append)?)?
+    std.sys.Fs.set_times(path, .Omit, .At { value: now })?
+    flush_folder("$root/${record_folder(name)}")?
+    s.images.insert(image_key(name, d), CatalogImage { name: name.clone(), digest: d.clone(), used: now })
+}
+
+/// Whether `d` is the image `image`, or a manifest inside it.
+fn refers_to(s: CatalogState, image: Digest, d: Digest) -> bool {
+    let listed: Vec<Digest> = [image.clone()]
+    let seen: Set<str> = Set.new()
+    let at: u64 = 0
+    while at < listed.len() {
+        let next = listed[at].clone()
+        at += 1
+        if next == d { return true }
+        if !seen.insert(next.to_text()) { continue }
+        if s.manifests.get_view(next.to_text()) is .Some(m) {
+            if m.is_index { for part in m.parts { listed.push(part.digest.clone()) } }
+        }
+    }
+    false
+}
+
+/// Reads what the manifest `d` refers to, and the manifests inside it that are stored.
+fn learn(root: str, mut s: CatalogState, d: Digest) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, NotStored, BadManifest } {
+    if s.manifests.contains(d.to_text()) { return }
+    let first = stored_references(root, d)?
+    let waiting: Vec<Digest> = if first.is_index { first.parts.map { p => p.digest.clone() } } else { [] }
+    s.manifests.insert(d.to_text(), first)
+    let at: u64 = 0
+    while at < waiting.len() {
+        let next = waiting[at].clone()
+        at += 1
+        if s.manifests.contains(next.to_text()) { continue }
+        let found = try { stored_references(root, next)? } catch {
+            // Only the processors that a machine asked for are stored.
+            NotStored { .. } => continue,
+            BadManifest { .. } | std.sys.IoError { .. } => {
+                log_damaged(next.to_text())
+                continue
+            }
+        }
+        if found.is_index { for part in found.parts { waiting.push(part.digest.clone()) } }
+        s.manifests.insert(next.to_text(), found)
+    }
+}
+
+/// What a stored manifest refers to. Damaged data is a `BadManifest`.
+fn stored_references(root: str, d: Digest) -> References needs { std.sys.Fs } fails { std.sys.IoError, NotStored, BadManifest } {
+    if !has_blob(root, d)? { fail NotStored { digest: d.clone() } }
+    let path = blob_path(root, d)
+    if std.sys.Fs.stat(path)?.len > MAX_MANIFEST { fail BadManifest { cause: "too large" } }
+    let data = std.sys.Fs.read(path)?
+    if Digest.of(data) != d { fail BadManifest { cause: "damaged" } }
+    references(data)?
+}
+
+/// Reads all records, and makes them for tags that have none, such as those from build plan 2.
+fn load_images(root: str, mut s: CatalogState) needs { Log, std.sys.Fs, std.sys.Clock } {
+    for name in names_below(root, "images", "_images") {
+        for file in list_logged(root, record_folder(name)) {
+            try {
+                let d = Digest.parse("sha256:${file.name}")?
+                let used = std.sys.Fs.stat(record_path(root, name, d))?.modified
+                s.images.insert(image_key(name, d), CatalogImage { name: name.clone(), digest: d.clone(), used })
+                learn(root, mut s, d)?
+            } catch {
+                // Tinctura did not make this file.
+                InvalidDigest { .. } => continue,
+                NotStored { .. } | BadManifest { .. } | std.sys.IoError { .. } => log_damaged("$name@sha256:${file.name}"),
+            }
+        }
+    }
+    for name in names_below(root, "tags", "_tags") {
+        for file in list_logged(root, "tags/$name/_tags") {
+            try {
+                let d = read_tag(root, name, file.name)?
+                add_image(root, mut s, name, .None, d)?
+            } catch {
+                // A tag without data is known to `doctor`, and the image is fetched again when needed.
+                NotStored { .. } | TagNotFound { .. } => continue,
+                _ => log_damaged("$name:${file.name}"),
+            }
+        }
+    }
+}
+
+/// Every image name that has a folder `leaf` below `<root>/<top>`.
+fn names_below(root: str, top: str, leaf: str) -> Vec<str> needs { Log, std.sys.Fs, std.sys.Clock } {
+    let names: Vec<str> = []
+    let waiting: Vec<str> = [top.clone()]
+    while !waiting.is_empty() {
+        let path = waiting.pop() ?? ""
+        for entry in list_logged(root, path) {
+            if entry.kind != .Dir { continue }
+            if entry.name != leaf { waiting.push("$path/${entry.name}") }
+            if entry.name == leaf && path != top { names.push(path[top.len() + 1..path.len()].clone()) }
+        }
+    }
+    names.sort()
+    names
+}
+
+/// What a folder holds. One that cannot be read is logged and taken as empty.
+fn list_logged(root: str, path: str) -> Vec<std.sys.DirEntry> needs { Log, std.sys.Fs, std.sys.Clock } {
+    let faults: Vec<Fault> = []
+    let entries = list_folder(root, path, mut faults)
+    if !faults.is_empty() { log_event(Event { event: "folder cannot be read", about: path.clone(), code: "FOLDER_UNREADABLE" }) }
+    entries
+}

@@ -9,5 +9,5 @@ The important choices in this project, and why they were made. How and when to w
 | [0003](0003-keep-management-off-the-network.md) | Keep management off the network | Accepted |
 | [0004](0004-handle-uploads-below-the-web-server.md) | Handle uploads below Blood's web server | Accepted |
 | [0005](0005-pass-data-on-while-downloading.md) | Pass image data on while it is downloading | Accepted |
-| [0006](0006-keep-the-index-in-memory.md) | Keep the index in memory | Proposed |
-| [0007](0007-names-of-pushed-images.md) | Names of pushed images start with `own/` | Proposed |
+| [0006](0006-keep-the-index-in-memory.md) | Keep the index in memory | Accepted |
+| [0007](0007-names-of-pushed-images.md) | Names of pushed images start with `own/` | Accepted |

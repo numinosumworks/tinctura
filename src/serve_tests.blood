@@ -47,7 +47,7 @@ test "serve stops in an orderly way" {
         let fake = new_fake([layer.clone()])
         defer free_fake(move fake)
         tell(fake, true, "")
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Layers(root) } {
             let port = free_port()?
             let (result, stopped) = scope {
                 let server = fork { serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(port) }) }
@@ -76,7 +76,7 @@ test "serve needs the store for itself" {
         defer free_fake(move fake)
         let .Some(lock) = try_lock(root)? else { return }
         defer lock.release()
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Layers(root) } {
             let (status, text) = serve(ServeOptions { data: root.clone(), listen: std.sys.SocketAddr.localhost(0) })
             assert status == 2 && text.contains("\"code\":\"STORE_IN_USE\"")
         }
