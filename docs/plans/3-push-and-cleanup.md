@@ -263,7 +263,7 @@ An upload’s number is made from 128 random bits and looked up in memory. It is
 | `GET /v2/own/../referrers/<checksum>` | 200 with an index, also when it is empty. Filters by `artifactType`. An answer above 1 MB continues on a next page |
 | The same for a cached image | 404. Clients then use the older way, which already works |
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -276,8 +276,8 @@ An upload’s number is made from 128 random bits and looked up in memory. It is
 | `referrers are listed` | Images with a `subject` are found, also when the subject itself is missing, with their annotations and filtered by kind |
 | `power loss while an image becomes visible` | At every step the tag gives the whole old or the whole new image |
 
-- [ ] **Step 2: Write the code,** and delete `blood-lint.json`. `list_tags` is used now.
-- [ ] **Step 3: Run the tests and commit** as `feat: store pushed images`.
+- [x] **Step 2: Write the code,** and delete `blood-lint.json`. `list_tags` is used now.
+- [x] **Step 3: Run the tests and commit** as `feat: store pushed images`.
 
 ## Task 5: The official tests and real pushes
 

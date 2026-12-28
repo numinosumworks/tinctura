@@ -43,6 +43,7 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Log,
     fn answer(req: Request) -> Reply {
         if read_upload(req.path) is .Some((name, id)) { return upload_reply(uploads, name, id) }
         try {
+            if read_list(req.path) is .Some(list) { return list_reply(root, req, list)? }
             let target = read_target(req.path)?
             let name = match target { .Tag { name, .. } | .Manifest { name, .. } | .Layer { name, .. } => name.clone() }
             if read_name(name, req.ns)? is .Own { .. } { return own_reply(root, target, req.range)? }
@@ -66,7 +67,10 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Log,
         }
     }
 
-    fn receive(req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply { push_reply(root, uploads, req, piece) }
+    fn receive(req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply {
+        if read_upload(req.path).is_some() { return push_reply(root, uploads, req, piece) }
+        manifest_push_reply(root, req, piece)
+    }
 
     fn work() { fill_images(root, state, fills, uploads) }
 }
@@ -212,13 +216,7 @@ fn fetch_manifest(root: str, name: ImageName, d: Digest) needs { Registry, std.s
         let data = Registry.manifest(name, d)?
         if Digest.of(data) != d { fail .Damaged }
         let _ = read_manifest(data)?
-        let save = begin_save(root, std.enc.hex_str(std.sys.Random.bytes(16)?))?
-        let written = try save.append(data)
-        if written is .Err(e) {
-            save.abort() ?? ()
-            fail e
-        }
-        let _ = save.commit(d)?
+        save_whole(root, data, d)?
     } catch {
         std.sys.IoError { .. } | std.os.Errno { .. } => fail .Store,
         DigestMismatch { .. } => fail .Damaged,

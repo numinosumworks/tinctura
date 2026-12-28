@@ -42,17 +42,6 @@ linear struct Conn {
     keep_alive: bool,
 }
 
-/// Answers requests on `listener`, also pushes, and does the work between requests, until the
-/// surrounding scope is cancelled.
-pub fn serve_on(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
-    scope {
-        let connections = fork { accept_on(listener, true, limits, state) }
-        let between = fork { work_between() }
-        connections.join_ok()
-        between.join_ok()
-    }
-}
-
 /// Answers requests on `listener`. Several of these can share `state` and with it the places.
 fn accept_on(listener: std.os.Fd, may_push: bool, limits: Limits, state: ServerState) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     // One worker more than there are places, so that there is always one to turn machines away.
