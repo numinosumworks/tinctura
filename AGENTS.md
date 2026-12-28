@@ -1,6 +1,6 @@
 # Instructions for agents
 
-Tinctura is a container registry for homelabs, written in Blood. Build plans [1](docs/plans/1-proof-and-image-store.md), [2](docs/plans/2-pull-and-cache.md) and [3](docs/plans/3-push-and-cleanup.md) are done. Build plan 4, the interface for agents, is not written yet.
+Tinctura is a container registry for homelabs, written in Blood. Build plans [1](docs/plans/1-proof-and-image-store.md), [2](docs/plans/2-pull-and-cache.md) and [3](docs/plans/3-push-and-cleanup.md) are done. Build plan [4](docs/plans/4-agent-interface.md), the interface for agents, waits for the owner's decisions. Do not start it before they are in the plan.
 
 ## Before you change anything
 
