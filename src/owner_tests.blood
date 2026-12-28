@@ -1,0 +1,191 @@
+namespace tinctura
+
+const LINK: str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+/// Ten characters, but more bytes.
+const CODE: str = "ÄÖÜäöüß-42"
+
+fn owner_file(root: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text("$root/owner.json") ?? "" }
+
+fn wait_seconds(seconds: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.seconds(seconds)) }
+
+test "only the right code works" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Owner.Files("/data", .Some(LINK)) } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert Owner.check(CODE) == .NotSet
+        for wrong in ["", "ÄÖÜäöüß-4", std.text.repeat("x", 129), std.text.repeat("ä", 129)] {
+            assert Owner.set_code(LINK, wrong) == .WrongLength && Owner.report().state == "not set"
+        }
+        assert !has_code_length("123456789") && has_code_length(std.text.repeat("ä", 128))
+        assert Owner.set_code(LINK, CODE) == .Done && Owner.check(CODE) == .Right
+        let saved = owner_file("/data")
+        for wrong in ["", "ÄÖÜäöüß-4", "ÄÖÜäöüß-43", "$CODE ", std.text.repeat("x", 129)] {
+            assert Owner.check(wrong) == .Wrong
+            wait_seconds(5)
+        }
+        assert owner_file("/data") == saved && Owner.check(CODE) == .Right
+    }
+}
+
+test "guessing is slow" {
+    provide { std.sys.MemFs, std.sys.Clock.TestControl = std.sys.Clock.Test, std.sys.Clock = Clock.Shifted, std.sys.Random.Live, Log.Nowhere, Space.Endless, Disk.False(500 * GB), Catalog.Files("/data"), Manage.Server("/data", 0), Owner.Files("/data", .Some(LINK)) } {
+        std.sys.Fs.make_dir_all("/data")?
+        let me = Caller { uid: 1, user: "agent" }
+        assert Owner.set_code(LINK, CODE) == .Done
+        assert Owner.check("not the right one") == .Wrong
+        // Neither time nor the count moves on while codes are refused, and the time of day does not matter.
+        set_clock_ahead(1)?
+        assert Owner.check(CODE) == .TooSoon && Owner.check("not the right one") == .TooSoon
+        wait_seconds(4)
+        assert Owner.check(CODE) == .TooSoon
+        assert Manage.call(me, ToolCall { tool: "status" }).contains("\"wrong_codes\":1}")
+        wait_seconds(1)
+        assert Owner.check("short") == .Wrong
+        let answer = Manage.call(me, ToolCall { tool: "status" })
+        assert answer.contains("\"wrong_codes\":2}")
+        assert status_text(std.json.decode<StatusReport>(answer)?).contains(". Wrong codes since the last right one: 2")
+        wait_seconds(5)
+        assert Owner.check(CODE) == .Right
+        assert Manage.call(me, ToolCall { tool: "status" }).contains("\"wrong_codes\":0}")
+    }
+}
+
+test "wrong codes are logged" {
+    let fake = no_upstream()
+    defer free_fake(move fake)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Registry.False(fake.share()), Owner.Files("/data", .None) } {
+        std.sys.Fs.make_dir_all("/data")?
+        save_owner("/data", OwnerFile { salt: std.text.repeat("ab", 16), hash: std.text.repeat("cd", 32), time: "2026-01-01T00:00:00Z" })?
+        // Counting does not work now, but the code is refused all the same.
+        std.sys.Fs.make_dir_all("/data/wrong-codes/x")?
+        assert Owner.check("short") == .Wrong && Owner.check("short") == .TooSoon
+        assert Owner.report().wrong_codes == .None
+    }
+    let log = log_of(fake)
+    assert log.split("\"code\":\"OWNER_CODE_WRONG\"").len() == 2 && log.contains("status does not count it")
+}
+
+test "a new start replaces the link" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        std.sys.Fs.make_dir_all("/data")?
+        let first = prepare_link("/data", "127.0.0.1:5001")? ?? ""
+        let second = prepare_link("/data", "127.0.0.1:5001")? ?? ""
+        assert first.len() == 64 && second.len() == 64 && first != second
+        assert std.sys.Fs.read_text("/data/owner-link")? == "http://127.0.0.1:5001/setup?link=$second\n"
+        provide { Owner.Files("/data", .Some(second.clone())) } {
+            assert Owner.is_link(second)
+            for wrong in ["", first, second[0..63].clone(), "${second}0"] { assert !Owner.is_link(wrong) && Owner.set_code(wrong, CODE) == .WrongLink }
+            assert owner_file("/data") == ""
+        }
+    }
+}
+
+test "a damaged owner file" {
+    let good = "\"salt\":\"${std.text.repeat("ab", 16)}\",\"hash\":\"${std.text.repeat("cd", 32)}\""
+    let time = "\"time\":\"2026-01-01T00:00:00Z\""
+    let damaged = ["", "{", "{}", "{$good}", "{$good,\"time\":\"today\"}", "{\"salt\":\"\",\"hash\":\"\",$time}", "{\"salt\":\"${std.text.repeat("ab", 16)}\",\"hash\":\"\",$time}", "{\"salt\":\"zz\",\"hash\":\"zz\",$time}", "{$good,$time}${std.text.repeat(" ", 5000)}", "folder", "link"]
+    for text in damaged {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Owner.Files("/data", .Some(LINK)) } {
+            std.sys.Fs.make_dir_all("/data")?
+            std.sys.write_text("/data/owner-link", "old")?
+            if text == "folder" { std.sys.Fs.make_dir_all("/data/owner.json")? } else if text == "link" { std.sys.Fs.symlink("/nowhere", "/data/owner.json")? } else { std.sys.write_text("/data/owner.json", text)? }
+            assert Owner.check(CODE) == .Damaged && !Owner.is_link(LINK) && Owner.set_code(LINK, CODE) == .WrongLink
+            assert prepare_link("/data", "127.0.0.1:5001")? == .None && !std.sys.Fs.exists("/data/owner-link")?
+            assert std.sys.Fs.exists("/data/owner.json")? && (text == "folder" || text == "link" || owner_file("/data") == text)
+            let report = Owner.report()
+            assert report.state == "damaged" && report.code == "OWNER_CODE_DAMAGED" && report.next[0].action.contains("remove owner.json")
+            let (code, answer) = owner_link(["--data", "/data"])
+            assert code == 2 && answer.contains("\"code\":\"OWNER_CODE_DAMAGED\"") && answer.contains("remove owner.json")
+        }
+    }
+}
+
+test "power loss while saving the code" {
+    let file = OwnerFile { salt: std.text.repeat("ab", 16), hash: std.text.repeat("cd", 32), time: "2026-01-01T00:00:00Z" }
+    let without: u64 = 0
+    let with_code: u64 = 0
+    for eio_at in 1..=30 {
+        for seed in 0..8 {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+                let old = provide { std.sys.SimFs } {
+                    std.sys.Fs.make_dir_all("/data")?
+                    prepare_link("/data", "127.0.0.1:5001")?
+                }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                let is_done = provide { std.sys.SimFs } { (try save_owner("/data", file)).is_ok() }
+                std.sim.Disk.crash(seed)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                provide { std.sys.SimFs } {
+                    let link = prepare_link("/data", "127.0.0.1:5001")?
+                    match read_owner("/data") {
+                        .Set { salt, hash, .. } => {
+                            with_code += 1
+                            assert std.enc.hex_str(salt) == file.salt && std.enc.hex_str(hash) == file.hash
+                            assert link == .None && !std.sys.Fs.exists("/data/owner-link")?
+                        }
+                        .NotSet => {
+                            without += 1
+                            assert !is_done && link != .None && link != old
+                            assert std.sys.Fs.read_text("/data/owner-link")?.contains(link ?? "none")
+                        }
+                        .Damaged => { assert false }
+                    }
+                }
+            }
+        }
+    }
+    // Shows that the power went both before and after the change.
+    assert without > 0 && with_code > 0
+}
+
+test "a code that cannot be saved" {
+    for eio_at in 1..=30 {
+        provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Test, std.sys.Random.Live } {
+            std.sys.Fs.make_dir_all("/data")?
+            let file = OwnerFile { salt: std.text.repeat("ab", 16), hash: std.text.repeat("cd", 32), time: "2026-01-01T00:00:00Z" }
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+            let is_done = (try save_owner("/data", file)).is_ok()
+            std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+            // It never says that a code is set when there is none.
+            assert !is_done || read_owner("/data") is .Set { .. }
+            for entry in std.sys.Fs.list("/data")? { assert entry.name == "owner.json" }
+        }
+    }
+}
+
+test "a full disk is reported" {
+    let fake = no_upstream()
+    defer free_fake(move fake)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Registry.False(fake.share()), Owner.Files("/missing", .Some(LINK)) } {
+        assert Owner.set_code(LINK, CODE) == .NotSaved && Owner.report().state == "not set" && Owner.is_link(LINK)
+    }
+    assert log_of(fake).contains("\"event\":\"owner code not saved\",\"about\":\"owner.json\",\"code\":\"STORE_FAILED\"")
+}
+
+test "only this user can read the files" {
+    provide { std.sys.Host, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let link = prepare_link(root, "127.0.0.1:5001")?
+        assert std.sys.Fs.lstat("$root/owner-link")?.mode & 0o777 == 0o600
+        // An older file with other permissions is replaced as well.
+        std.sys.write_text("$root/wrong-codes", "7\n")?
+        provide { Owner.Files(root, link.clone()) } {
+            assert Owner.set_code(link ?? "", CODE) == .Done && Owner.check("short") == .Wrong
+            assert Owner.report().wrong_codes == .Some(1)
+        }
+        for name in ["owner.json", "wrong-codes"] { assert std.sys.Fs.lstat("$root/$name")?.mode & 0o777 == 0o600 }
+        // The strength is fixed: 19 MiB, 2 rounds and 1 thread.
+        let file = std.json.decode<OwnerFile>(owner_file(root))?
+        let salt = std.enc.hex_decode_vec(file.salt)?
+        assert salt.len() == 16 && file.hash == std.enc.hex_str(std.crypto.argon2id(std.bytes.of_str(CODE), salt, 19_456, 2, 1, 32)?)
+    }
+}
+
+test "owner-link refuses wrong use" {
+    provide { std.sys.MemFs } {
+        for args in ["", "--data", "--data ", "--code x", "--data /a --json", "/a"] { assert owner_link(args.split(" ")).1.contains("\"code\":\"WRONG_USE\"") }
+        assert owner_link(["--data", "/typo"]).1.contains("\"code\":\"DATA_UNREADABLE\"") && !std.sys.Fs.exists("/typo")?
+    }
+}

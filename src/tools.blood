@@ -36,6 +36,10 @@ struct StatusReport {
     /// Left out when the log of changes cannot be read. Then no change is possible.
     @std.Json(omit_empty)
     changes_left: Option<u64>,
+    change_limit: u64,
+    @std.Json(omit_empty)
+    change_limit_damaged: Option<Stopped>,
+    owner_code: OwnerReport,
 }
 
 /// The emergency stop. Without `since` and `by`, its file cannot be read.
@@ -67,6 +71,9 @@ fn status_answer(root: str, call: ToolCall, started: u64, left: Option<u64>) -> 
         log_stopped: Log.stopped().map { move file => Stopped { code: "STORE_FAILED", about: file, next: [Step { action: "check the free space and who owns the file", needs: "owner" }] } },
         paused: read_pause(root).map { move p => PausedReport { about: if p.time == "" { "paused.json cannot be read, so this counts as a stop" } else { "only pulling continues" }, since: p.time, by: p.user, next: [ask_to_lift()] } },
         changes_left: left,
+        change_limit: change_limit(root),
+        change_limit_damaged: if read_change_limit(root).is_some() { .None } else { .Some(Stopped { code: "CHANGE_LIMIT_DAMAGED", about: CHANGE_LIMIT_FILE, next: [Step { action: "set the change limit again on the owner page", needs: "owner" }] }) },
+        owner_code: owner_report(root),
     })
 }
 
@@ -80,7 +87,9 @@ fn status_text(r: StatusReport) -> str {
         let who = if p.since == "" { "" } else { " since ${quoted(p.since)} by ${quoted(p.by)}" }
         lines.push("Changes are paused$who: ${p.about}. Next: ${p.next[0].action}")
     }
-    lines.push(if r.changes_left is .Some(left) { "Changes left this hour: $left" } else { "No changes are possible, because changes.log cannot be read" })
+    lines.push(if r.changes_left is .Some(left) { "Changes left this hour: $left of ${r.change_limit}" } else { "No changes are possible, because changes.log cannot be read" })
+    if r.change_limit_damaged is .Some(d) { lines.push("Change limit: ${d.code} ${quoted(d.about)}, so it is ${r.change_limit}. Next: ${d.next[0].action}") }
+    lines.push(owner_text(r.owner_code))
     std.text.join(lines, "\n")
 }
 

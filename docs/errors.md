@@ -10,7 +10,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `IMAGE_NOT_FOUND` | Neither the store nor the upstream registry has the image. Private images also give this | Check the name and tag |
 | `INVALID_NAME` | The request is not a valid registry request | Check the name |
 | `INVALID_RANGE` | A machine asked for a part of a layer that does not exist | Pull again |
-| `CHANGES_PAUSED` | The emergency stop is on, so pushes and changes are refused and cleanup waits. Pulling continues. A `paused.json` that cannot be read counts as a stop | The owner lifts it. Until the owner page exists: remove `paused.json` from the data folder |
+| `CHANGES_PAUSED` | The emergency stop is on, so pushes and changes are refused and cleanup waits. Pulling continues. A `paused.json` that cannot be read counts as a stop | The owner lifts it on the [owner page](tools.md#the-owner-page) |
 | `NAME_NOT_OWN` | A pushed image has a name that does not start with `own/` | Use a name such as `127.0.0.1:5000/own/app` |
 | `MANIFEST_NOT_USABLE` | A pushed manifest is not a manifest, is of an unknown kind, or says something that is not true | Build the image again |
 | `MANIFEST_TOO_LARGE` | A pushed manifest has more than 4 MiB | Use fewer layers or labels |
@@ -30,16 +30,20 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 
 | Code | Cause | Repair |
 |---|---|---|
-| `CANNOT_LISTEN` | The address does not belong to this computer, or another program uses the port. For the socket: another server uses it, something else has that name, or the path is longer than about 90 characters | Choose another address with `--listen`, or another path with `--socket` |
-| `CHANGES_NOT_SAFE` | The file `changes.log` in the data folder cannot be read or written, so nothing was changed. Pulling, pushing and cleanup continue. `tinctura pause` is the exception: it still works, and says that it could not be logged | Check the free space and who owns the file. Tell the owner |
-| `CHANGE_LIMIT_REACHED` | Tools made 10 changes in the last hour. A time in the log up to an hour in the future also counts. A later one does not, because the clock was wrong then | Wait until the time in `until` |
+| `CANNOT_LISTEN` | The address does not belong to this computer, or another program uses the port. For the socket: another server uses it, something else has that name, or the path is longer than about 90 characters | Choose another address with `--listen` or `--owner-page`, or another path with `--socket` |
+| `CHANGES_NOT_SAFE` | The file `changes.log` in the data folder cannot be read or written, so nothing was changed. Pulling, pushing and cleanup continue. `tinctura pause` is the exception: it still works, and says that it could not be logged. The owner cannot lift the stop until the log works again | Check the free space and who owns the file. Tell the owner |
+| `CHANGE_LIMIT_DAMAGED` | The file `change-limit.json` in the data folder cannot be read, so tools can make 10 changes in an hour | The owner sets the change limit again on the owner page. If that fails, remove `change-limit.json` from the data folder first |
+| `CHANGE_LIMIT_REACHED` | Tools made as many changes in the last hour as the owner allows. Without another choice, these are 10. A time in the log up to an hour in the future also counts. A later one does not, because the clock was wrong then | Wait until the time in `until` |
 | `DATA_UNREADABLE` | The data folder cannot be read or changed. After `tinctura pause`, this means that the stop is not on | Check that the folder exists and belongs to Tinctura's user |
 | `KEEP_LIST_DAMAGED` | The file `keep.json` in the data folder cannot be read. Until it can, no image is removed. This code is also in the log | Move `keep.json` out of the data folder and set the kept images again |
 | `NOT_ALLOWED` | This user may not open the socket of the server | The owner adds the user to the group of the socket |
-| `PREVIEW_OUTDATED` | The value `confirm` does not belong to what the change would do now, for example because something else changed in between. Nothing was changed | Look at the new preview in the answer, and confirm that one |
-| `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time | Start `tinctura serve`, or give the path of its socket with `--socket` |
+| `OWNER_CODE_DAMAGED` | The file `owner.json` in the data folder cannot be read. Until it can, no owner code is accepted and none can be set. This code is also in the log | The owner stops `tinctura serve`, removes `owner.json`, starts it again and sets a new code |
+| `OWNER_CODE_SET` | An owner code is set already, so there is no setup link | Nothing to do. If the code is forgotten, do the same as for `OWNER_CODE_DAMAGED` |
+| `OWNER_CODE_WRONG` | Only in the log: somebody entered a wrong owner code. For 5 seconds, no code is accepted | Ask the owner whether it was them. If not, see [the owner page](tools.md#the-owner-page) |
+| `PREVIEW_OUTDATED` | The value `confirm` does not belong to what the change would do now, for example because something else changed in between. Nothing was changed. On the owner page: something changed after the form was shown | Look at the new preview in the answer, and confirm that one. On the owner page, open the page again |
+| `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time. For `owner-link`: no server uses the data folder, so there is no setup link | Start `tinctura serve`, or give the path of its socket with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder | Stop the other one first |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `keep`, `pause` or `serve` |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `keep`, `pause`, `owner-link` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
 
 ## From `tinctura doctor`

@@ -44,6 +44,19 @@ A program can also use the socket itself. It sends one line of JSON, such as `{"
 | `paused.next[].action` | text, optional | The step |
 | `paused.next[].needs` | text, optional | The level it needs |
 | `changes_left` | number, optional | How many changes tools can still make this hour. Left out when `changes.log` cannot be read, and then no change is possible |
+| `change_limit` | number | How many changes tools can make in an hour. Only the owner can set another number |
+| `change_limit_damaged.code` | text, optional | `CHANGE_LIMIT_DAMAGED`. The number that the owner chose cannot be read, so it is 10 |
+| `change_limit_damaged.about` | text, optional | The file in the data folder |
+| `change_limit_damaged.next` | list, optional | What to do next |
+| `change_limit_damaged.next[].action` | text, optional | The step |
+| `change_limit_damaged.next[].needs` | text, optional | The level it needs |
+| `owner_code.state` | text | `set`, `not set` or `damaged`. With `damaged`, no code is accepted |
+| `owner_code.since` | text, optional | When the owner code was set |
+| `owner_code.wrong_codes` | number, optional | How many wrong codes were entered since the last right one. Tell the owner when it grows without them. Left out when no code is set or the number cannot be read |
+| `owner_code.code` | text, optional | Why no code is accepted |
+| `owner_code.next` | list, optional | What to do next |
+| `owner_code.next[].action` | text, optional | The step |
+| `owner_code.next[].needs` | text, optional | The level it needs |
 
 ## `images`
 
@@ -107,7 +120,7 @@ It says what Tinctura knows about an image, and what went wrong with it: failed 
 
 A change that would change nothing answers `"changed":false` without a value `confirm`. It needs no confirmation and does not count.
 
-Tools can make 10 changes in an hour, all users together. Then the answer is `CHANGE_LIMIT_REACHED`, and `until` says when the next one is possible. A restart or another time of day does not reset this. When a change cannot be logged, it is refused with `CHANGES_NOT_SAFE`. Only `pause` works without the log.
+Tools can make 10 changes in an hour, all users together, or as many as the owner chose. Then the answer is `CHANGE_LIMIT_REACHED`, and `until` says when the next one is possible. A restart or another time of day does not reset this. When a change cannot be logged, it is refused with `CHANGES_NOT_SAFE`. Only `pause` works without the log.
 
 ## `keep`
 
@@ -147,7 +160,7 @@ A report has the fields from `limit` to `warnings`. The answer to a change has t
 
 `tinctura pause [--socket PATH] [--json]`. Needs the level Operate.
 
-This is the emergency stop. It works at once, needs no confirmation and does not count towards the limit. Only the owner can lift it. Until the owner page exists, the owner does that by removing `paused.json` from the data folder.
+This is the emergency stop. It works at once, needs no confirmation and does not count towards the limit. Only the owner can lift it, on [the owner page](#the-owner-page). No tool and no command does that.
 
 Pulling continues, and new images are still cached while there is room. `status`, `images`, `explain`, and `keep` without a change also work. Pushes and changes are refused with `CHANGES_PAUSED`, and cleanup removes nothing. All of this stays so after a restart. A second `pause` answers `"changed":false`.
 
@@ -167,6 +180,25 @@ It also works when `changes.log` cannot be written, and then `warnings` says so.
 | `next` | list, optional | What to do next |
 | `next[].action` | text, optional | The step |
 | `next[].needs` | text, optional | The level it needs |
+
+## The owner page
+
+`tinctura serve` shows a small page for the owner at `127.0.0.1:5001`, or at the address given with `--owner-page`. Only addresses that start with `127.` are accepted, so the page is never open to the network. From another device, the owner reaches it through a tunnel, such as `ssh -L 5001:127.0.0.1:5001 SERVER`.
+
+The owner sets the owner code there, with 10 to 128 characters. No tool and no command accepts the code, and an agent must never ask for it. After a wrong code, no code is accepted for 5 seconds.
+
+With the code, the owner does two things there that no tool can do:
+
+- Lift the emergency stop. While it is on, nothing else can be changed on the page.
+- Set the change limit, from 1 to 100 changes in an hour. It is in `change-limit.json` in the data folder and stays after a restart. When that file cannot be read, the limit is 10, and `status` says so.
+
+Both are in `changes.log`, with the user `owner` and `via` `page`. They do not count towards the limit. When the log cannot be written, both are refused. When something changed after the page was shown, its form does nothing and says so.
+
+**When the page keeps refusing the right code,** it says that a wrong one was entered in the last 5 seconds. If that was not the owner, a program on the server may be entering codes all the time. `owner_code.wrong_codes` in `status` then keeps growing, and `events.log` has the times. The owner stops that program. If it cannot be found, the owner restarts `tinctura serve` and enters the code at once, because the 5 seconds do not outlast a restart.
+
+`tinctura owner-link --data DIR` prints the link with which the code is set. It needs a running server and the right to read the data folder. The link works once, and only while no code is set. Each start of `tinctura serve` replaces it. Do not store it or send it to anyone except the owner.
+
+A forgotten code cannot be shown. To set a new one, stop `tinctura serve`, remove `owner.json` from the data folder and start it again.
 
 ## The logs
 

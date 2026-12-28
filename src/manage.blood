@@ -8,8 +8,18 @@ pub enum Via { Socket, Page }
 @derive(std.Eq)
 pub struct Caller { uid: u32, user: str, via: Via = .Socket }
 
-/// Answers the tools of agents and the commands. Every change for them goes through here.
-pub shareable service Manage { fn call(who: Caller, call: ToolCall) -> str; }
+/// Answers the tools of agents and the commands, and changes what the owner decides on the page. Every
+/// change for them goes through here.
+pub shareable service Manage {
+    fn call(who: Caller, call: ToolCall) -> str;
+    /// What the owner page shows.
+    fn owner_view() -> OwnerView;
+    /// Lifts the emergency stop. Only the page calls this, after the right owner code. `shown` is
+    /// `OwnerView.checksum` of what the owner saw.
+    fn lift(shown: str) -> ChangeResult;
+    /// Sets the change limit in the same way.
+    fn set_change_limit(limit: str, shown: str) -> ChangeResult;
+}
 
 /// `started` is when the server started, on the clock that nobody can set.
 pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space, Disk, Log, std.sys.Fs, std.sys.Clock } {
@@ -29,6 +39,17 @@ pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space,
             _ => failure("UNKNOWN_COMMAND", "This tool does not exist", Step { action: "status", needs: "read" }),
         }
     }
+
+    fn owner_view() -> OwnerView { read_view(root) }
+
+    fn lift(shown: str) -> ChangeResult {
+        change(root, state, the_owner(), "", .None, { => plan_lift(root, shown) }, { => try end_pause(root) })
+    }
+
+    fn set_change_limit(limit: str, shown: str) -> ChangeResult {
+        let wanted = std.num.parse_u64(limit) ?? 0
+        change(root, state, the_owner(), "", .None, { => plan_change_limit(root, wanted, shown) }, { => try save_choice(root, CHANGE_LIMIT_FILE, std.json.encode(ChangeLimit { changes_an_hour: wanted })) })
+    }
 }
 
 /// The user with this number. Without a name for it, the number is the name.
@@ -45,10 +66,10 @@ fn user_name(users: str, uid: u32) -> Option<str> {
     .None
 }
 
-/// How many changes tools can make in an hour.
+/// How many changes tools can make in an hour, until the owner sets another number.
 const CHANGES_AN_HOUR: u64 = 10
-/// More changes than this never matter for the limit.
-const REMEMBERED_CHANGES: u64 = 100
+/// The highest number that the owner can set. More changes than this never matter for the limit.
+const MAX_CHANGES_AN_HOUR: u64 = 100
 
 /// When the newest changes that count were made, oldest first.
 struct ManageState {
@@ -89,7 +110,9 @@ fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: C
         let planned = plan()
         // Stopping must work at once, and again without an error.
         let is_pause = if planned is .Ok(e) { e.action == PAUSE } else { false }
-        if !is_pause && read_pause(root).is_some() { return .Refused { why: Refused { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, next: [ask_to_lift()] } } }
+        // Only the owner lifts the stop, and also learns what is wrong with the form.
+        let is_lift = who.via == .Page && if planned is .Ok(e) { e.action == LIFT } else { true }
+        if !is_pause && !is_lift && read_pause(root).is_some() { return .Refused { why: Refused { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, next: [ask_to_lift()] } } }
         let effects = match planned {
             .Ok(e) => e.clone(),
             .Err(why) => return .Refused { why: why.clone() },
@@ -103,7 +126,7 @@ fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: C
             let (left, until) = try { changes_left(root, mut s)? } catch { std.sys.IoError { .. } => return .Refused { why: not_safe() } }
             if left == 0 {
                 let time = std.time.format_rfc3339(until)
-                return .Refused { why: Refused { code: "CHANGE_LIMIT_REACHED", cause: "At most $CHANGES_AN_HOUR changes can be made in an hour", until: time, next: [Step { action: "wait until $time", needs: "operate" }] } }
+                return .Refused { why: Refused { code: "CHANGE_LIMIT_REACHED", cause: "At most ${change_limit(root)} changes can be made in an hour", until: time, next: [Step { action: "wait until $time", needs: "operate" }] } }
             }
         }
         let via = match who.via { .Socket => VIA_SOCKET, .Page => "page" }
@@ -141,7 +164,7 @@ const VIA_SOCKET: str = "socket"
 
 fn remember_time(mut times: Vec<i64>, at: i64) {
     times.push(at)
-    if times.len() > REMEMBERED_CHANGES { times = times.slice(1, times.len()) }
+    if times.len() > MAX_CHANGES_AN_HOUR { times = times.slice(1, times.len()) }
 }
 
 /// How many changes are left this hour, and when the next one is possible. The log knows the changes
@@ -151,21 +174,22 @@ fn changes_left(root: str, mut s: ManageState) -> (u64, std.time.Timestamp) need
     let logged = if s.logged is .Some(times) { times.clone() } else { logged_changes(root)? }
     s.logged = .Some(logged.clone())
     let wall = std.sys.Clock.wall().ns
-    let (by_log, log_wait) = in_last_hour(logged, wall)
-    let (by_clock, clock_wait) = in_last_hour(s.running, std.sys.Clock.now().to_i64())
+    let limit = change_limit(root)
+    let (by_log, log_wait) = in_last_hour(logged, wall, limit)
+    let (by_clock, clock_wait) = in_last_hour(s.running, std.sys.Clock.now().to_i64(), limit)
     let used = std.num.max(by_log, by_clock)
     let wait = std.num.min(std.num.max(log_wait, clock_wait), HOUR.to_i64())
-    (if used < CHANGES_AN_HOUR { CHANGES_AN_HOUR - used } else { 0 }, std.time.Timestamp { ns: wall + wait })
+    (if used < limit { limit - used } else { 0 }, std.time.Timestamp { ns: wall + wait })
 }
 
 /// How many of these times are less than an hour ago, and how long it takes until another change
 /// fits. A time up to an hour in the future counts too. A later one means that the clock was wrong.
-fn in_last_hour(times: [i64], now: i64) -> (u64, i64) {
+fn in_last_hour(times: [i64], now: i64, limit: u64) -> (u64, i64) {
     let recent: Vec<i64> = []
     for t in times { if t > now - HOUR.to_i64() && t <= now + HOUR.to_i64() { recent.push(t) } }
     recent.sort()
-    if recent.len() < CHANGES_AN_HOUR { return (recent.len(), 0) }
-    (recent.len(), recent[recent.len() - CHANGES_AN_HOUR] - now + HOUR.to_i64())
+    if recent.len() < limit { return (recent.len(), 0) }
+    (recent.len(), recent[recent.len() - limit] - now + HOUR.to_i64())
 }
 
 /// When the newest changes that count were logged. Each has a line without a result.
@@ -264,3 +288,82 @@ fn save_choice(root: str, file: str, text: str) needs { std.sys.Fs } fails { Ref
 }
 
 fn cannot_change(path: str) -> Refused { Refused { code: "DATA_UNREADABLE", cause: "Cannot read or change $path", next: [Step { action: "check the data folder", needs: "owner" }] } }
+
+/// The page asks for the owner code and not for a user, so the log says `owner`.
+fn the_owner() -> Caller { Caller { uid: 0, user: "owner", via: .Page } }
+
+/// Lifting the emergency stop.
+const LIFT: str = "lift"
+
+/// What the owner page shows and its forms can change.
+@derive(std.Json)
+pub struct OwnerView {
+    paused: Option<Pause>,
+    /// `.None` when it cannot be read.
+    change_limit: Option<u64>,
+}
+
+fn read_view(root: str) -> OwnerView needs { std.sys.Fs } { OwnerView { paused: read_pause(root), change_limit: read_change_limit(root) } }
+
+/// A form has this of what the page showed. When it differs later, the form does nothing.
+fn OwnerView.checksum(v: OwnerView) -> str { Digest.of(std.json.encode(v)).hex() }
+
+fn refuse_old_form(root: str, shown: str) needs { std.sys.Fs } fails { Refused } {
+    if read_view(root).checksum() != shown {
+        fail Refused { code: "PREVIEW_OUTDATED", cause: "Something changed after this form was shown, so it did nothing", next: [Step { action: "open the owner page again", needs: "owner" }] }
+    }
+}
+
+fn plan_lift(root: str, shown: str) -> Result<Effects, Refused> needs { std.sys.Fs } {
+    try {
+        refuse_old_form(root, shown)?
+        let lines: Vec<str> = if read_pause(root) is .Some(p) { ["The emergency stop ends${stop_origin(p)}", "Pushes, changes and cleanup continue"] } else { [] }
+        Effects { action: LIFT, target: "changes", lines }
+    }
+}
+
+/// Who stopped, as far as it is known.
+fn stop_origin(p: Pause) -> str { if p.time == "" { ", and its file could not be read" } else { ", which ${p.user} switched on at ${p.time}" } }
+
+fn end_pause(root: str) needs { std.sys.Fs } fails { Refused } {
+    try {
+        std.sys.Fs.remove("$root/paused.json")?
+        flush_folder(root)?
+    } catch {
+        std.sys.IoError { path, .. } => {
+            if read_pause(root).is_some() { fail cannot_change(path) }
+            fail Refused { code: "DATA_UNREADABLE", cause: "The emergency stop is off, but a power loss can bring it back, because $path cannot be written", next: [Step { action: "check the data folder", needs: "owner" }] }
+        }
+    }
+}
+
+const CHANGE_LIMIT_FILE: str = "change-limit.json"
+
+/// What the owner chose, in `<data>/change-limit.json`.
+@derive(std.Json, Copy)
+struct ChangeLimit { changes_an_hour: u64 }
+
+fn is_change_limit(limit: u64) -> bool { limit >= 1 && limit <= MAX_CHANGES_AN_HOUR }
+
+/// The change limit, or `.None` when its file cannot be read.
+fn read_change_limit(root: str) -> Option<u64> needs { std.sys.Fs } {
+    try {
+        let limit = std.json.decode<ChangeLimit>(std.sys.Fs.read_text("$root/$CHANGE_LIMIT_FILE")?)?.changes_an_hour
+        if is_change_limit(limit) { .Some(limit) } else { .None }
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => .Some(CHANGES_AN_HOUR),
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .None,
+    }
+}
+
+fn change_limit(root: str) -> u64 needs { std.sys.Fs } { read_change_limit(root) ?? CHANGES_AN_HOUR }
+
+fn plan_change_limit(root: str, wanted: u64, shown: str) -> Result<Effects, Refused> needs { std.sys.Fs } {
+    try {
+        refuse_old_form(root, shown)?
+        if !is_change_limit(wanted) { fail Refused { code: "WRONG_USE", cause: "The change limit must be a number from 1 to $MAX_CHANGES_AN_HOUR", next: [Step { action: "enter another number", needs: "owner" }] } }
+        let now = read_change_limit(root)
+        let before = if now is .Some(limit) { "$limit" } else { "$CHANGES_AN_HOUR, because $CHANGE_LIMIT_FILE could not be read" }
+        Effects { action: "change limit", target: "changes", lines: if now == .Some(wanted) { [] } else { ["Tools can make $wanted changes in an hour. Before, it was $before"] } }
+    }
+}

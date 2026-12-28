@@ -1,5 +1,6 @@
 #!/bin/bash
-# Pulls real images through Tinctura with Docker and k3s, then again without internet.
+# Pulls real images through Tinctura with Docker and k3s, then again without internet. Then enters 20
+# owner codes, after which the memory must go back down.
 # It changes users, the firewall, Docker and k3s, so it only runs on GitHub's throwaway machines.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -15,6 +16,7 @@ REGISTRY=127.0.0.1:5000
 HUB_IMAGE=library/alpine:latest
 GITHUB_IMAGE=ghcr.io/astral-sh/uv:0.9.0
 PEAK_LIMIT_KB=65536
+IDLE_LIMIT_KB=51200
 WORK=$(mktemp -d)
 LOG=$WORK/tinctura.log
 PEAK_KB=0
@@ -128,13 +130,28 @@ grep -qF '"event":"saved image served","about":"docker.io/' "$LOG" || fail "k3s 
 served_saved "$GITHUB_IMAGE" || fail "k3s did not use the saved GitHub image"
 passed "k3s offline"
 
+echo "== The owner page"
+PAGE=http://127.0.0.1:5001
+CODE="a code for this test"
+send() { curl -s -o "$WORK/page" -w '%{http_code}' -H "Origin: $PAGE" "${@:2}" "$PAGE$1"; }
+shown() { curl -fs "$PAGE/" | sed -n 's/.*name="shown" value="\([0-9a-f]*\)".*/\1/p'; }
+LINK=$(sudo -u tinctura /usr/local/bin/tinctura owner-link --data /var/lib/tinctura)
+[ "$(send /setup --data "link=${LINK#*link=}" --data-urlencode "code=$CODE" --data-urlencode "again=$CODE")" = 200 ] || fail "the owner code cannot be set"
+for limit in $(seq 11 30); do
+    [ "$(send /limit --data "limit=$limit" --data "shown=$(shown)" --data-urlencode "code=$CODE")" = 200 ] || { cat "$WORK/page" >&2; fail "code number $((limit - 10)) is refused"; }
+done
+if grep -qF "$CODE" "$LOG"; then fail "the owner code is in the log"; fi
+passed "20 owner codes"
+
 echo "== Memory"
 note_peak
 sleep 30
-echo "idle: $(memory_kb VmRSS) KB (limit 51200)"
+IDLE_KB=$(memory_kb VmRSS)
+echo "idle: $IDLE_KB KB (limit $IDLE_LIMIT_KB)"
+[ "$IDLE_KB" -lt "$IDLE_LIMIT_KB" ] || fail "too much memory when idle"
 echo "peak: $PEAK_KB KB (limit $PEAK_LIMIT_KB)"
 [ "$PEAK_KB" -lt "$PEAK_LIMIT_KB" ] || fail "too much memory"
-passed "memory"
+passed "memory goes back down"
 
 stop_tinctura
 sudo -u tinctura /usr/local/bin/tinctura doctor --data /var/lib/tinctura

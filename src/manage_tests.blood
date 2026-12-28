@@ -505,3 +505,84 @@ test "the log names the real user" {
         for args in ["x", "--data /d"] { assert stop_changes(args.split(" ")).0 == 2 }
     }
 }
+
+/// Sets the change limit as the owner does on the page.
+fn choose_limit(limit: str) -> ChangeResult needs { Manage } { Manage.set_change_limit(limit, Manage.owner_view().checksum()) }
+
+test "the owner sets the change limit" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Manage.Server("/data", 0) } {
+            for i in 0u64..10 { assert change_as("a", i + 1).contains("\"changed\":true") }
+            assert change_as("a", 11).contains("At most 10 changes") && choose_limit("12") is .Done { .. }
+            assert left_now()? == .Some(2)
+        }
+        // After a restart too. The owner's own changes do not count.
+        provide { Manage.Server("/data", 0) } {
+            for i in 10u64..12 { assert change_as("a", i + 1).contains("\"changed\":true") }
+            let refused = change_as("a", 13)
+            assert refused.contains("CHANGE_LIMIT_REACHED") && refused.contains("At most 12 changes")
+            // The highest one still counts them all, and with the lowest one all must be an hour ago.
+            assert choose_limit("100") is .Done { .. } && left_now()? == .Some(88)
+            for i in 12u64..100 { assert change_as("a", i + 1).contains("\"changed\":true") }
+            assert change_as("a", 101).contains("CHANGE_LIMIT_REACHED")
+            wait_minutes(30)
+            assert choose_limit("1") is .Done { .. } && left_now()? == .Some(0)
+            assert when(std.json.decode<ChangeAnswer>(change_as("a", 101))?.until) == std.sys.Clock.wall().ns + 30 * MINUTE.to_i64()
+            wait_minutes(30)
+            assert change_as("a", 101).contains("\"changed\":true") && change_as("a", 102).contains("CHANGE_LIMIT_REACHED")
+        }
+    }
+}
+
+test "a change limit that cannot be read" {
+    for text in ["", "{", "{}", "25", "{\"changes_an_hour\":0}", "{\"changes_an_hour\":101}", "{\"changes_an_hour\":-1}", "{\"changes_an_hour\":\"25\"}", "folder"] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+            std.sys.Fs.make_dir_all("/data")?
+            if text == "folder" { std.sys.Fs.make_dir_all("/data/change-limit.json")? } else { std.sys.write_text("/data/change-limit.json", text)? }
+            let status = call_tool("status", "")
+            let differs = provide { std.sys.SystemFs } { differs_from_docs("status", status)? }
+            assert differs == "" && status.contains("\"changes_left\":10,\"change_limit\":10,\"change_limit_damaged\":{\"code\":\"CHANGE_LIMIT_DAMAGED\"")
+            assert status_text(std.json.decode<StatusReport>(status)?).contains("Change limit: CHANGE_LIMIT_DAMAGED \"change-limit.json\", so it is 10. Next: set the change limit again on the owner page")
+            if text != "folder" {
+                // The same number as now also repairs the file.
+                assert choose_limit("10") is .Done { .. } && !call_tool("status", "").contains("change_limit_damaged") && choose_limit("10") is .Unchanged
+            }
+        }
+    }
+}
+
+test "power loss while the owner decides" {
+    let done: u64 = 0
+    let nothing: u64 = 0
+    for tool in ["limit", "lift"] {
+        for eio_at in 0..=30 {
+            for seed in 0..6 {
+                provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB) } {
+                    provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+                        std.sys.Fs.make_dir_all("/data")?
+                        assert choose_limit("20") is .Done { .. }
+                        if tool == "lift" { assert call_tool("pause", "").contains("\"changed\":true") }
+                    }
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                    let is_made = provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+                        let shown = Manage.owner_view().checksum()
+                        (if tool == "lift" { Manage.lift(shown) } else { Manage.set_change_limit("30", shown) }) is .Done { .. }
+                    }
+                    std.sim.Disk.crash(seed)
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                    provide { std.sys.SimFs } {
+                        let limit = read_change_limit("/data")
+                        let is_there = if tool == "lift" { read_pause("/data").is_none() } else { limit == .Some(30) }
+                        // The old one or the new one, never a damaged one, and what the owner saw as done stays.
+                        assert (limit == .Some(20) || limit == .Some(30)) && (is_there || !is_made)
+                        let action = if tool == "lift" { LIFT } else { "change limit" }
+                        assert !is_there || logged_by_users("/data")?.any { c => c.action == action && c.via == "page" && c.result == "" && (tool == "lift" || c.lines[0].contains("30")) }
+                        if is_there { done += 1 } else { nothing += 1 }
+                    }
+                }
+            }
+        }
+    }
+    assert done > 0 && nothing > 0
+}
