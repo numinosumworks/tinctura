@@ -1,0 +1,290 @@
+namespace tinctura
+
+/// What `push_reply` answers when `pieces` arrive one after another. With `is_cut`, the connection
+/// breaks after them.
+fn push(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, method: http.Method, target: str, range: Option<str>, pieces: [str], is_cut: bool) -> Reply needs { Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let at: u64 = 0
+    push_reply("/data", uploads, push_request(method, target, range)) { =>
+        at += 1
+        if at <= pieces.len() { return .Ok(.Some(std.bytes.of_str(pieces[at - 1]))) }
+        if is_cut { .Err(std.sys.IoError { kind: .UnexpectedEof, path: "" }) } else { .Ok(.None) }
+    }
+}
+
+fn push_request(method: http.Method, target: str, range: Option<str>) -> Request {
+    let parts = target.split("?")
+    let query: Vec<(str, str)> = []
+    if parts.len() > 1 {
+        for pair in parts[1].split("&") { query.push((pair.split("=")[0].clone(), pair.split("=")[1].clone())) }
+    }
+    Request { method, path: parts[0].clone(), ns: .None, range: .None, query, content_range: range.clone() }
+}
+
+/// Starts an upload and returns its address.
+fn start(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, name: str) -> str needs { Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let reply = push(uploads, .Post, "/v2/$name/blobs/uploads/", .None, [], false)
+    assert reply.status == 202
+    header_of(reply.headers, "Location")
+}
+
+fn header_of(text: str, name: str) -> str {
+    for line in text.split("\r\n") { if line.starts_with("$name: ") { return line[name.len() + 2..line.len()].clone() } }
+    ""
+}
+
+fn code_of(reply: Reply) -> str {
+    let .Bytes { data } = reply.body else { return "" }
+    for code in ["CHECKSUM_MISMATCH", "NAME_NOT_OWN", "UPLOAD_NOT_FOUND", "UPLOAD_OUT_OF_ORDER", "TOO_MANY_UPLOADS", "STORE_FAILED", "INVALID_NAME", "NOT_SUPPORTED"] {
+        if std.text.from_utf8_lossy(data).contains("\"code\":\"$code\"") { return code.clone() }
+    }
+    ""
+}
+
+/// The saved size that a `GET` on the upload tells.
+fn asked_range(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, address: str) -> str {
+    let .Some((name, id)) = read_upload(address) else { return "" }
+    let reply = upload_reply(uploads, name, id)
+    if reply.status == 204 { header_of(reply.headers, "Range") } else { "${reply.status}" }
+}
+
+fn stored_text(data: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(blob_path("/data", Digest.of(data))) ?? "" }
+
+test "push a layer in every way" {
+    let data = sample_data(1000000)
+    let d = Digest.of(data)
+    let ways: Vec<Vec<(str, str, str)>> = [
+        [("PATCH", "Transfer-Encoding: chunked\r\n", chunked(data, 70001)), ("PUT", "Content-Length: 0\r\n", "")],
+        [("PATCH", "Content-Range: 0-399999\r\nContent-Length: 400000\r\n", data[0..400000].clone()), ("PATCH", "Content-Range: 400000-999999\r\nContent-Length: 600000\r\n", data[400000..1000000].clone()), ("PUT", "Content-Length: 0\r\n", "")],
+        [("PATCH", "Content-Length: 400000\r\n", data[0..400000].clone()), ("PUT", "Content-Range: 400000-999999\r\nContent-Length: 600000\r\n", data[400000..1000000].clone())],
+        [("PUT", "Content-Length: 1000000\r\n", data.clone())],
+    ]
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for steps in ways {
+            let dir = std.r#test.TempDir.with_prefix("tinctura")?
+            defer dir.close() ?? ()
+            let root = dir.path().clone()
+            provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+                let (last, pulled, again) = with_server(Limits {}, { port => try {
+                    let address = header_of(ask(port, "POST /v2/own/a/blobs/uploads/?digest=${d.to_text()} HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?, "Location")
+                    let last = ""
+                    for (method, headers, body) in steps {
+                        let query = if method == "PUT" { "?digest=${d.to_text().replace(":", "%3A")}" } else { "" }
+                        last = ask(port, "$method $address$query HTTP/1.1\r\nHost: a\r\n${headers}Connection: close\r\n\r\n$body")?
+                    }
+                    let mount = ask(port, "POST /v2/own/b/blobs/uploads/?mount=${d.to_text()}&from=own/a HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?
+                    (last, ask(port, request("GET", header_of(last, "Location")))?, mount)
+                } })?
+                assert status_of(last) == "201" && header_of(last, "Docker-Content-Digest") == d.to_text()
+                assert body_of(pulled) == data
+                assert status_of(again) == "201" && header_of(again, "Location") == "/v2/own/b/blobs/${d.to_text()}"
+                assert count_files("$root/uploads")? == 0 && count_files("$root/blobs")? == 1
+            }
+        }
+    }
+}
+
+test "a layer that is not stored is not mounted" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let d = save_bytes("/data", "u1", "hello")?.to_text()
+        let missing = Digest.of("other").to_text()
+        for (query, status) in [("mount=$d&from=own/b", 201u16), ("mount=$d", 202), ("mount=$missing&from=own/b", 202), ("mount=sha256:x&from=own/b", 202)] {
+            assert push(uploads, .Post, "/v2/own/a/blobs/uploads/?$query", .None, [], false).status == status
+        }
+    }
+}
+
+test "pieces must be in order" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = start(uploads, "own/a")
+        assert push(uploads, .Patch, address, .Some("0-4"), ["hello"], false).status == 202
+        for range in ["6-8", "0-4", "4-8", "5-4", "5", "-5", "x-y", "5-8-9", "99999999999999999999-5", ""] {
+            let refused = push(uploads, .Patch, address, .Some(range.clone()), ["WRONG"], false)
+            assert refused.status == 416 && code_of(refused) == "UPLOAD_OUT_OF_ORDER"
+            assert header_of(refused.headers, "Range") == "0-4" && asked_range(uploads, address) == "0-4"
+        }
+        assert push(uploads, .Patch, address, .Some("5-10"), [" world"], false).status == 202
+        assert push(uploads, .Put, "$address?digest=${Digest.of("hello world").to_text()}", .None, [], false).status == 201
+        assert stored_text("hello world") == "hello world"
+    }
+}
+
+test "a wrong checksum stores nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = start(uploads, "own/a")
+        for query in ["", "?digest=sha256:x", "?other=1"] { assert push(uploads, .Put, "$address$query", .None, ["hello"], false).status == 400 }
+        assert push(uploads, .Patch, address, .None, ["hello"], false).status == 202
+        let refused = push(uploads, .Put, "$address?digest=${Digest.of("other").to_text()}", .None, [], false)
+        assert refused.status == 400 && code_of(refused) == "CHECKSUM_MISMATCH"
+        assert count_files("/data")? == 0
+        assert asked_range(uploads, address) == "404"
+    }
+}
+
+test "a broken connection can continue" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = start(uploads, "own/a")
+        assert asked_range(uploads, address) == "0-0"
+        let _ = push(uploads, .Patch, address, .None, ["hel", "lo"], true)
+        assert asked_range(uploads, address) == "0-4"
+        // The connection can also break in the last request.
+        let put = "$address?digest=${Digest.of("hello world").to_text()}"
+        let _ = push(uploads, .Put, put, .Some("5-10"), [" wor"], true)
+        assert asked_range(uploads, address) == "0-8" && stored_text("hello world") == ""
+        assert push(uploads, .Put, put, .Some("9-10"), ["ld"], false).status == 201
+        assert stored_text("hello world") == "hello world"
+    }
+}
+
+test "only own names can be pushed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        for name in ["library/nginx", "ghcr.io/a/b", "quay.io/a", "nginx", "own", "owner/a"] {
+            let refused = push(uploads, .Post, "/v2/$name/blobs/uploads/", .None, [], false)
+            assert refused.status == 403 && code_of(refused) == "NAME_NOT_OWN"
+        }
+        for name in ["own/../a", "own/A", "own/", "own/a%2fb"] { assert push(uploads, .Post, "/v2/$name/blobs/uploads/", .None, [], false).status == 400 }
+        let mirrored = push_request(.Post, "/v2/own/a/blobs/uploads/", .None)
+        mirrored.ns = .Some("docker.io")
+        assert push_reply("/data", uploads, mirrored) { => .Ok(.None) }.status == 403
+        assert start(uploads, "own/blobs/uploads/a").starts_with("/v2/own/blobs/uploads/a/blobs/uploads/")
+    }
+}
+
+test "an upload belongs to its name" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = start(uploads, "own/a")
+        let other = address.replace("own/a", "own/b")
+        assert code_of(push(uploads, .Patch, other, .None, ["x"], false)) == "UPLOAD_NOT_FOUND"
+        assert asked_range(uploads, other) == "404" && asked_range(uploads, address) == "0-0"
+    }
+}
+
+test "one request at a time" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = start(uploads, "own/a")
+        let at: u64 = 0
+        let second = ""
+        // The second request comes while the first one is between two pieces.
+        let first = push_reply("/data", uploads, push_request(.Patch, address, .None)) { =>
+            at += 1
+            if at == 2 { second = code_of(push(uploads, .Patch, address, .None, ["WRONG"], false)) }
+            if at <= 2 { .Ok(.Some(std.bytes.of_str("abc"))) } else { .Ok(.None) }
+        }
+        assert first.status == 202 && second == "UPLOAD_OUT_OF_ORDER"
+        assert push(uploads, .Put, "$address?digest=${Digest.of("abcabc").to_text()}", .None, [], false).status == 201
+    }
+}
+
+test "uploads are limited" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let first = start(uploads, "own/a")
+        for _ in 1..64 { let _ = start(uploads, "own/a") }
+        let refused = push(uploads, .Post, "/v2/own/a/blobs/uploads/", .None, [], false)
+        assert refused.status == 429 && code_of(refused) == "TOO_MANY_UPLOADS"
+        std.sys.Clock.Test.advance(std.time.seconds(1800))
+        assert push(uploads, .Patch, first, .None, ["hello"], false).status == 202
+        std.sys.Clock.Test.advance(std.time.seconds(1801))
+        expire_uploads(uploads)
+        // Only the one that got data is left.
+        assert asked_range(uploads, first) == "0-4" && count_files("/data/uploads")? == 1
+        for _ in 1..64 { let _ = start(uploads, "own/a") }
+        std.sys.Clock.Test.advance(std.time.seconds(1801))
+        expire_uploads(uploads)
+        assert asked_range(uploads, first) == "404" && count_files("/data/uploads")? == 0
+    }
+}
+
+test "an upload in use does not expire" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = start(uploads, "own/a")
+        let sent = false
+        let reply = push_reply("/data", uploads, push_request(.Put, "$address?digest=${Digest.of("hello").to_text()}", .None)) { =>
+            std.sys.Clock.Test.advance(std.time.seconds(7200))
+            expire_uploads(uploads)
+            if sent { return .Ok(.None) }
+            sent = true
+            .Ok(.Some(std.bytes.of_str("hello")))
+        }
+        assert reply.status == 201 && stored_text("hello") == "hello"
+    }
+}
+
+test "bad upload numbers touch no files" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.join("store")?
+        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+            for id in ["../x", "%2e%2e%2fx", "..%2Fx", "%252e%252e%252fx", "x", "00000000000000000000000000000000", ".", "%00"] {
+                for method in ["GET", "PATCH", "PUT"] {
+                    let query = if method == "PUT" { "?digest=${Digest.of("x").to_text()}" } else { "" }
+                    let answer = with_server(Limits {}, { port => try { ask(port, "$method /v2/own/a/blobs/uploads/$id$query HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")? } })?
+                    assert status_of(answer) == "404" && answer.contains("\"code\":\"UPLOAD_NOT_FOUND\"")
+                }
+            }
+            assert !std.sys.Fs.exists(root)?
+        }
+    }
+}
+
+test "power loss during a push" {
+    let d = Digest.of("hello world")
+    let complete: u64 = 0
+    let absent: u64 = 0
+    for eio_at in 1..=30 {
+        for seed in 0..16 {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                let stored = provide { std.sys.SimFs } {
+                    let uploads = new_uploads()
+                    defer free_uploads(move uploads)
+                    let address = start(uploads, "own/a")
+                    let _ = push(uploads, .Patch, address, .None, ["hel", "lo"], false)
+                    let _ = push(uploads, .Patch, address, .None, [" wo"], false)
+                    push(uploads, .Put, "$address?digest=${d.to_text()}", .None, ["rld"], false).status == 201
+                }
+                std.sim.Disk.crash(seed)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                provide { std.sys.SimFs } {
+                    let present = has_blob("/data", d)?
+                    assert present || !stored
+                    if present { assert stored_text("hello world") == "hello world" }
+                    if stored { complete += 1 } else { absent += 1 }
+                }
+            }
+        }
+    }
+    // Shows that the faults hit some pushes and spared others.
+    assert complete > 0 && absent > 0
+}
+
+test "a full disk ends the push" {
+    provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 4 })
+        provide { std.sys.SimFs } {
+            let uploads = new_uploads()
+            defer free_uploads(move uploads)
+            let address = start(uploads, "own/a")
+            let refused = push(uploads, .Patch, address, .None, ["hel", "lo"], false)
+            assert refused.status == 500 && code_of(refused) == "STORE_FAILED"
+            assert asked_range(uploads, address) == "404" && count_files("/data/uploads")? == 0
+        }
+    }
+}

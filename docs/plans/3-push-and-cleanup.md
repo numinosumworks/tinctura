@@ -232,7 +232,7 @@ The server reads a body only when the answer needs it, piece by piece, as [decis
 
 An upload’s number is made from 128 random bits and looked up in memory. It is never used to build a path from a request. Between two requests, Tinctura keeps the size and the running checksum, so data is never read twice.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -247,9 +247,9 @@ An upload’s number is made from 128 random bits and looked up in memory. It is
 | `bad upload numbers touch no files` | `../x`, its encoded forms and random text give 404, and no file is opened |
 | `power loss during a push` | At every step the layer is complete or absent |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Measure** the peak memory while four 1 GB layers are pushed at the same time, on Linux in a container with 1 CPU and 1 GB of memory. It must stay under 64 MB.
-- [ ] **Step 4: Run the tests and commit** as `feat: store pushed layers`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Measure** the peak memory while four 1 GB layers are pushed at the same time, on Linux in a container with 1 CPU and 1 GB of memory. It must stay under 64 MB.
+- [x] **Step 4: Run the tests and commit** as `feat: store pushed layers`.
 
 ## Task 4: Push manifests, list tags and referrers
 
