@@ -5,7 +5,7 @@
 Can Tinctura get a screen for people without losing what keeps it small and safe? We built two throwaway programs and tried to break them.
 
 - **`tinctura ui`, in the terminal: it works.** It stays far below every limit, and no control character from the server reached the terminal. It needs an exception from the owner, because its packages call the operating system directly.
-- **`tinctura web`, in the browser: it works, but it does not fit the rules.** It prints a secret, which S7 forbids without exception. With the safer kind of link, another user of the same computer could get in.
+- **`tinctura web`, in the browser: it works, but it does not fit the rules.** It prints a link with a key, and S7 forbids secrets in output without exception. With the safer kind of link, another user of the same computer could get in, but only under one condition: while the page is in use, the owner's browser also opens an address on `127.0.0.1` that this other user runs.
 
 The programs are not part of Tinctura. Both only ask the running server through its socket, like the commands do, and never open the data folder.
 
@@ -17,10 +17,26 @@ The programs are not part of Tinctura. Both only ask the running server through 
 | Extra size of the program | 1 MB | 565,080 bytes | 198,384 bytes |
 | Time to the first screen or page | 0.5 s | 9 to 77 ms in 11 runs. Over SSH 89 to 288 ms in 5 runs | 18 to 75 ms in 10 runs |
 
-- **Memory** is `VmHWM` from `/proc/PID/status`. For `ui`, 10 runs scrolled through the list, explained an image and stayed open for about 10 seconds (`measure.sh`), and one stayed open for 5 minutes (`long.sh`). For `web`, each run loaded 101 pages (`web2.sh`). Memory was not measured over SSH.
+- **Memory** is `VmHWM` from `/proc/PID/status`. For `ui`, 10 runs scrolled through the list, explained an image and stayed open for about 10 seconds, and one stayed open for 5 minutes. For `web`, each run loaded 101 pages. Memory was not measured over SSH.
 - **Size** is `ls -l` of one release build each: 3,084,080 bytes without a screen, 3,649,160 with `ui` and 3,282,464 with `web`.
 - **Time** is from the start of the program until the list was there. For `web`, it includes one request with `curl`.
 - **Processor:** in 290 seconds with the screen open and nobody typing, `ui` used 0.67 s and the server 7.84 s, measured once. The screen asks for `status` and 500 images every 2 seconds. A real one should ask less often.
+
+### How each number was measured
+
+`bin-ui` and `bin-web` are the two programs, and `SOCKET` is the socket of the running server. "The recorder" is a small Python program. It opens a terminal of 80x24, starts the program in it, types keys, saves every byte and notes when the first screen is there.
+
+| Number | Main command |
+|---|---|
+| Size | `blood build tinctura.main -o bin-ui`, then `ls -l bin-ui` |
+| Memory of `ui` | The recorder runs `bin-ui ui SOCKET`, then `grep VmHWM /proc/PID/status` just before it types `q` |
+| Memory of `web` | `bin-web web SOCKET link 5710`, then 101 times `curl -s -o /dev/null LINK`, half of them for one image, then `grep VmHWM /proc/PID/status` |
+| Time of `ui` | The recorder runs `bin-ui ui SOCKET`, until the status line and the line with the keys have arrived |
+| Time of `ui` over SSH | The same with `ssh -t -F /dev/null -p 5722 alice@127.0.0.1 "bin-ui ui SOCKET"`, so it includes the login |
+| Time of `web` | `date +%s%N` before `bin-web` starts and after the first `curl` of its link |
+| Processor | `awk '{print $14+$15}' /proc/PID/stat`, 290 seconds apart, in steps of 10 ms |
+| Waiting time with a socket that never answers | `curl -w '%{time_total}' http://127.0.0.1:5713/` while another `curl` loads the page |
+| Lines of the packages | `find FOLDER -name '*.blood' ! -name '*_tests.blood' -exec cat {} + \| wc -l` |
 
 ## The terminal interface
 
@@ -35,7 +51,7 @@ It shows a status line, a list that scrolls, and `explain` for one image, in a w
 
 ### Is the terminal usable afterwards?
 
-Each way to end was tried once (`ends.sh`, `ssh.sh`).
+Each way to end was tried once. The recorder pressed the keys or sent the signal, such as `kill -HUP PID`, and compared the settings of the terminal before and after. For the lost connections, we ended the `sshd` of the user, stopped the container with `docker pause`, or sent SIGHUP to `ssh`.
 
 | End | Terminal afterwards |
 |---|---|
@@ -48,7 +64,7 @@ After a normal end over SSH, the terminal was as before, apart from one flag tha
 
 ### Text that tries to control the terminal
 
-A false server put control characters into every name, tag, cause and user: escape sequences, 8-bit forms, a title change, a link, a clipboard write, CR, backspace, direction marks and broken UTF-8. We recorded every byte that reached the terminal, at 80x24 and 400x60 (`hostile.sh`).
+A false server put control characters into every name, tag, cause and user: escape sequences, 8-bit forms, a title change, a link, a clipboard write, CR, backspace, direction marks and broken UTF-8. We recorded every byte that reached the terminal, at 80x24 and 400x60, with the recorder and `bin-ui ui FALSE_SOCKET`. Then a script listed every control sequence and looked for the ones of the false server.
 
 | Program | Control characters from the server | Its text, as plain text |
 |---|---|---|
@@ -80,7 +96,7 @@ It needs no new package, access, grant or FFI, because Tinctura already uses `ht
 
 ### Attempts to get in
 
-Run with `web.sh` in the container, and with a separate Chrome for tests on the Mac through an SSH tunnel.
+We ran them with `curl` in the container, such as `curl -H 'Host: evil.example' LINK`, or `su mallory -c 'curl LINK'` for another Linux user. The attempts from other web pages used a separate Chrome for tests on the Mac, through an SSH tunnel.
 
 | Attempt | Result |
 |---|---|
@@ -90,12 +106,12 @@ Run with `web.sh` in the container, and with a separate Chrome for tests on the 
 | Another Linux user without the key | 403 |
 | **Another Linux user with a lasting link that leaked** | **Gets in** |
 | Using the once-only link again | 403 |
-| **Another local server that the same browser visits** | **Receives the cookie of the once-only link. Another Linux user got in with it** |
+| **Another local server that the same browser visits** | **Receives the cookie of the once-only link. Another Linux user got in with it, while the page was still running** |
 | Another web page: `fetch`, picture or frame | All blocked, also when it knows the link |
 | HTML and scripts in names, tags and causes | Shown as text. No script ran |
 | A script and a picture that we added to the page ourselves | Blocked by the Content Security Policy |
 
-**Why the cookie leaks:** browsers do not separate cookies by port. Every server on `127.0.0.1` gets the cookies of all others there, also when another user runs it. `HttpOnly` and `SameSite=Strict` do not prevent it.
+**Why the cookie leaks:** browsers do not separate cookies by port. Every server on `127.0.0.1` that the browser opens gets the cookies of all others there, also when another user runs it. So the owner's browser must open an address of that user while the page is in use. A user who only waits gets nothing. We tested this in two steps: a server of our own on the Mac received the cookie from the browser, and then another Linux user in the container used it with `curl`. `HttpOnly` and `SameSite=Strict` do not prevent it.
 
 ### Where the key can be found
 
@@ -112,10 +128,10 @@ Run with `web.sh` in the container, and with a separate Chrome for tests on the 
 
 S7 says: "Secrets must never appear in output, logs or command arguments." No exception is possible.
 
-- **The lasting link breaks it.** Whoever sees the output can read the page until the program stops.
-- **The once-only link breaks it too, by its wording.** It is a secret in the output until somebody opens it. The damage is smaller, but the first to open it gets in, and the cookie leaks as described above.
+- **The lasting link breaks it**, because its key stays valid. Whoever sees the output can read the page until the program stops.
+- **For the once-only link, it is an open question for the owner:** does a key that works once count as a secret? For yes: until somebody opens the link, the output holds a key that lets anyone in, and the rule names no exception. For no: after the first visit, the key in the output is worth nothing.
 
-Whether a link that works once counts as a secret is the owner's decision.
+The leak of the cookie is a separate problem. It stays, whatever the answer is.
 
 ### Other problems
 
@@ -150,7 +166,22 @@ The first two matter most. Without them, a screen cannot show what an owner look
 - Blood 0.0.26, with its packages from the same release
 - Linux 7.2.7 arm64, Debian trixie, in a container with 1 CPU and 1 GB of memory, in a Podman virtual machine on an Apple M3 Pro
 - SSH from macOS 26.7.4 to that container, with a key made for this test
-- The scripts named here are in the test folder, outside the repository. They are deleted after the review
+- The scripts and programs are in a test folder outside the repository. They are deleted after the review
+
+## Which runs have no recording
+
+Every result here was read when the run ended, but we did not keep all the raw data:
+
+| Run | What was kept until the review |
+|---|---|
+| Control characters, with the protection and without our own filter | **No recording.** Later runs wrote over the files. Only the result of the check was read |
+| Control characters, writing past the package | Both recordings |
+| Ends of the program without SSH, server stopped and started, `reset` | No recording |
+| Over SSH | The last of the 5 normal runs, and the 3 lost connections |
+| Memory and time of `ui`, 10 runs | The printed numbers, no recording |
+| Screen open for 5 minutes | The printed numbers, no recording |
+| Memory and time of `web`, attempts with `curl`, the socket that never answers | No recording |
+| Attempts in the browser | What the other local server received, and the messages of the browser |
 
 ## Not checked
 
