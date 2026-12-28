@@ -209,6 +209,28 @@ test "uploads are limited" {
     }
 }
 
+// Another thread can note its time after this one read the clock, and before this one compares them.
+test "a time that is newer than now" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = start(uploads, "own/a")
+        let heal = new_heal()
+        defer free_heal(move heal)
+        std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => h.repaired.push(("x", std.sys.Clock.now())) }
+        let state = ServerState.new()
+        state.full_logged.store(std.sys.Clock.now(), .Release)
+        // This clock always says 0.
+        provide { std.sys.Clock.Fixed } {
+            expire_uploads(uploads)
+            assert recent_repairs("/data", heal)?.lookup("x") == .Some(1)
+            log_full(state)
+        }
+        assert asked_range(uploads, address) != "404" && state.full_logged.load(.Acquire) > 0
+    }
+}
+
 test "an upload in use does not expire" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()

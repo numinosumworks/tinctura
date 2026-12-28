@@ -81,7 +81,7 @@ fn expire_uploads(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>) ne
     let now = std.sys.Clock.now()
     let old = std.sync.Shared.with_mutex<Map<str, Upload>, Vec<Upload>>(uploads) { mut all =>
         let ids: Vec<str> = []
-        all.for_each() { id, u => if !u.is_busy && now - u.last >= HOUR { ids.push(id.clone()) } }
+        all.for_each() { id, u => if !u.is_busy && u.last + HOUR <= now { ids.push(id.clone()) } }
         let old: Vec<Upload> = []
         for id in ids { if all.remove(id) is .Some(u) { old.push(u) } }
         old
