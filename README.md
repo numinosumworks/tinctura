@@ -54,10 +54,12 @@ target/tinctura keep --data ./data --limit 30GB
 target/tinctura keep --data ./data
 ```
 
-Ask the running server how it is doing. [Tools](docs/tools.md) explains the answer:
+Ask the running server how it is doing, what is stored, and why a pull failed or an image is gone. [Tools](docs/tools.md) explains the answer:
 
 ```sh
 target/tinctura status --socket ./data/tinctura.sock
+target/tinctura images --socket ./data/tinctura.sock
+target/tinctura explain nginx:1.29 --socket ./data/tinctura.sock
 ```
 
 Cleanup leaves everything from the last hour alone. When only pushed, kept and very new images are left, a push is refused, and k3s fetches new images from the internet itself. Use it only for testing for now. [Errors](docs/errors.md) explains every error code.

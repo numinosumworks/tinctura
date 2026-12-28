@@ -8,10 +8,12 @@ pub struct Caller { uid: u32, user: str }
 pub shareable service Manage { fn call(who: Caller, call: ToolCall) -> str; }
 
 /// `started` is when the server started, on the clock that nobody can set.
-pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space, std.sys.Fs, std.sys.Clock } {
+pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock } {
     fn call(_who: Caller, call: ToolCall) -> str {
         match call.tool {
             "status" => status_answer(root, call, started),
+            "images" => images_answer(call),
+            "explain" => explain_answer(root, call),
             _ => failure("UNKNOWN_COMMAND", "This tool does not exist", Step { action: "status", needs: "read" }),
         }
     }

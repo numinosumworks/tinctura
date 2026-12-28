@@ -1,0 +1,125 @@
+namespace tinctura
+
+/// A change to what is stored or chosen. It is logged before it happens, without a result, and again
+/// afterwards with one.
+@derive(std.Json)
+pub struct Change {
+    time: str = "",
+    user: str,
+    action: str,
+    target: str,
+    /// The tags that pointed to the target.
+    @std.Json(omit_empty)
+    tags: Vec<str> = [],
+    @std.Json(omit_empty)
+    result: str = "",
+}
+
+/// The name that stands in the log for what Tinctura does by itself.
+const SELF: str = "tinctura"
+
+/// Logs a change with the current time. False means that it is not saved.
+fn log_change(move c: Change) -> bool needs { Log, std.sys.Clock } {
+    c.time = std.time.format_rfc3339(std.sys.Clock.wall())
+    Log.change(std.json.encode(c))
+}
+
+/// The newer of the two files is moved to the place of the older one at this size.
+const MAX_EVENTS: u64 = 5_000_000
+
+/// The files that could not be written the last time.
+struct LogState { failed: Set<str> }
+
+/// Writes events to standard error and `<root>/events.log`, and changes to `<root>/changes.log`.
+/// Only whoever holds the lock of the store may use it.
+pub layer Log.Files(root: str): Log needs { std.sys.Stdio, std.sys.Fs } {
+    let state: std.sync.Shared<std.sync.Mutex<LogState>> = new_log_state()
+    defer free_log_state(move state)
+
+    fn line(text: str) {
+        std.sys.Stdio.eprintln(text)
+        let _ = std.sync.Shared.with_mutex<LogState, bool>(state) { mut s => note_result(mut s, "events.log", try add_event(root, text)) }
+    }
+
+    fn change(text: str) -> bool {
+        std.sys.Stdio.eprintln(text)
+        std.sync.Shared.with_mutex<LogState, bool>(state) { mut s => note_result(mut s, "changes.log", try add_line(root, "changes.log", text, .Flushed)) }
+    }
+
+    fn stopped() -> Option<str> {
+        std.sync.Shared.with_mutex<LogState, Option<str>>(state) { mut s => if s.failed.is_empty() { .None } else { .Some(s.failed.items_view()[0].clone()) } }
+    }
+}
+
+fn new_log_state() -> std.sync.Shared<std.sync.Mutex<LogState>> { std.sync.Shared.new_mutex<LogState>(LogState { failed: Set.new() }) }
+
+fn free_log_state(move state: std.sync.Shared<std.sync.Mutex<LogState>>) { std.sync.Shared.release_mutex<LogState>(move state) }
+
+fn note_result(mut s: LogState, file: str, result: Result<(), std.sys.IoError>) -> bool {
+    if result.is_ok() { let _ = s.failed.remove(file) } else { let _ = s.failed.insert(file.clone()) }
+    result.is_ok()
+}
+
+/// Adds an event. The two files together never have more than twice `MAX_EVENTS`.
+fn add_event(root: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$root/events.log"
+    let size = try { std.sys.Fs.stat(path)?.len } catch {
+        std.sys.IoError { kind: .NotFound, .. } => 0,
+        _ => ?,
+    }
+    if size > 0 && size + text.len() + 2 > MAX_EVENTS { std.sys.Fs.rename(path, "$path.1")? }
+    add_line(root, "events.log", text, .Fast)?
+}
+
+/// Whether a line must survive power loss.
+@derive(std.Eq, Copy)
+enum Saving { Fast, Flushed }
+
+/// Adds a line at the end of a file. A line that was cut off by a crash stays apart from it, and one
+/// that cannot be written whole is taken back.
+fn add_line(root: str, file: str, text: str, how: Saving) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open("$root/$file", .ReadWriteCreate)?
+    defer std.sys.Fs.close(move fd)?
+    let size = std.sys.Fs.size(fd)?
+    let last = std.bytes.Bytes.new()
+    if size > 0 { let _ = std.sys.Fs.read_at(fd, size - 1, 1, mut last)? }
+    let line = std.bytes.of_str(if size > 0 && last.view_of()[0] != '\n' { "\n$text\n" } else { "$text\n" })
+    try {
+        let at: u64 = 0
+        while at < line.len() { at += std.sys.Fs.write_at(fd, size + at, line[at..line.len()])? }
+        if how == .Flushed {
+            std.sys.Fs.sync(fd, .Stable)?
+            if size == 0 { flush_folder(root)? }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Fs.truncate(fd, size) ?? ()
+            fail std.sys.IoError { kind, path }
+        }
+    }
+}
+
+/// Passes each line of a file to `body`. A file that does not exist has none.
+fn each_line(path: str, body: |str| -> ()) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = try { std.sys.Fs.open(path, .Read)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        _ => ?,
+    }
+    defer std.sys.Fs.close(move fd)?
+    let rest = std.bytes.Bytes.new()
+    loop {
+        let from = rest.len()
+        let got = std.sys.Fs.read_some(fd, mut rest)?
+        let start: u64 = 0
+        let end = std.bytes.find_byte(rest.view_of(), from, rest.len(), '\n')
+        while end < rest.len() {
+            body(std.text.from_utf8_lossy(rest.view_of()[start..end]))
+            start = end + 1
+            end = std.bytes.find_byte(rest.view_of(), start, rest.len(), '\n')
+        }
+        if got == 0 { return }
+        let next = std.bytes.Bytes.new()
+        next.push_bytes(rest.view_of()[start..rest.len()])
+        rest = next
+    }
+}

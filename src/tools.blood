@@ -11,9 +11,9 @@ struct NoArgs {}
 @derive(std.Json, Copy)
 struct ImageCounts { cached: u64, pushed: u64, kept: u64 }
 
-/// Why no image is removed.
+/// Why something does not work now, and what to do.
 @derive(std.Json)
-struct CleanupStopped { code: str, about: str, next: Vec<Step> }
+struct Stopped { code: str, about: str, next: Vec<Step> }
 
 /// The answer to `status`. Sizes are in bytes, and are left out when the store cannot be read.
 @derive(std.Json)
@@ -28,15 +28,17 @@ struct StatusReport {
     used: Option<u64>,
     images: ImageCounts,
     @std.Json(omit_empty)
-    cleanup_stopped: Option<CleanupStopped>,
+    cleanup_stopped: Option<Stopped>,
+    @std.Json(omit_empty)
+    log_stopped: Option<Stopped>,
 }
 
-fn status_answer(root: str, call: ToolCall, started: u64) -> str needs { Catalog, Space, std.sys.Fs, std.sys.Clock } {
+fn status_answer(root: str, call: ToolCall, started: u64) -> str needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock } {
     if (try std.json.decode<NoArgs>(if call.args == "" { "{}" } else { call.args.clone() })).is_err() { return wrong_call("status takes no arguments") }
     let space: Option<SpaceState> = try Space.state()
     let (cached, pushed) = Catalog.counts()
     let kept = try { read_keep(root)?.images.len() } catch { KeepDamaged { .. } => 0 }
-    let stopped = Catalog.doubt().map { move d => CleanupStopped { code: d.code, about: d.about, next: [Step { action: "stop tinctura serve, then doctor --repair", needs: "owner" }] } }
+    let stopped = Catalog.doubt().map { move d => Stopped { code: d.code, about: d.about, next: [Step { action: "stop tinctura serve, then doctor --repair", needs: "owner" }] } }
     std.json.encode(StatusReport {
         v: 1,
         ok: true,
@@ -46,6 +48,7 @@ fn status_answer(root: str, call: ToolCall, started: u64) -> str needs { Catalog
         used: space.map { move s => s.used },
         images: ImageCounts { cached, pushed, kept },
         cleanup_stopped: stopped,
+        log_stopped: Log.stopped().map { move file => Stopped { code: "STORE_FAILED", about: file, next: [Step { action: "check the free space and who owns the file", needs: "owner" }] } },
     })
 }
 
@@ -54,6 +57,7 @@ fn status_text(r: StatusReport) -> str {
     if r.used is .Some(used) && r.limit is .Some(limit) { lines.push("Used: ${size_text(used)} of ${size_text(limit)}") } else { lines.push("Used: not known, because the store cannot be read") }
     lines.push("Images: ${r.images.cached} cached, ${r.images.pushed} pushed, ${r.images.kept} kept")
     if r.cleanup_stopped is .Some(stopped) { lines.push("Cleanup stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
+    if r.log_stopped is .Some(stopped) { lines.push("Log stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
     std.text.join(lines, "\n")
 }
 
@@ -64,22 +68,85 @@ fn quoted(text: str) -> str {
     std.text.from_utf8_lossy(out.view_of())
 }
 
-/// How a command reaches the server and answers.
-@derive(std.Eq)
-struct ToolOptions { socket: str, json: bool }
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct ImagesArgs { find: str = "", limit: u64 = SHOWN_IMAGES }
 
-/// Reads `[--socket PATH] [--json]`.
+const SHOWN_IMAGES: u64 = 50
+const MAX_SHOWN_IMAGES: u64 = 500
+/// More tags of one image are only counted, so that the answer is never too long.
+const SHOWN_TAGS: u64 = 10
+
+@derive(std.Json)
+struct ImageEntry {
+    name: str,
+    digest: str,
+    tags: Vec<str>,
+    @std.Json(omit_empty)
+    more_tags: Option<u64>,
+    size: u64,
+    used: str,
+}
+
+fn ImageEntry.of(image: StoredImage) -> ImageEntry {
+    let shown = std.num.min(image.tags.len(), SHOWN_TAGS)
+    ImageEntry {
+        name: image.name.clone(),
+        digest: image.digest.to_text(),
+        tags: image.tags.slice(0, shown),
+        more_tags: if image.tags.len() > shown { .Some(image.tags.len() - shown) } else { .None },
+        size: image.size,
+        used: std.time.format_rfc3339(image.used),
+    }
+}
+
+/// The answer to `images`, the last used first.
+@derive(std.Json)
+struct ImageList { v: u64, ok: bool, images: Vec<ImageEntry>, more: u64, note: str }
+
+const SIZE_NOTE: str = "Each size also counts data that other images share, so the sum can be more than what is used"
+
+fn images_answer(call: ToolCall) -> str needs { Catalog } {
+    let args = try { std.json.decode<ImagesArgs>(if call.args == "" { "{}" } else { call.args.clone() })? } catch { std.json.Bad { .. } => return wrong_images() }
+    if args.limit == 0 || args.limit > MAX_SHOWN_IMAGES { return wrong_images() }
+    let found = Catalog.all().filter { i => i.name.contains(args.find) || i.tags.any { t => "${i.name}:$t".contains(args.find) } }
+    let shown = std.num.min(found.len(), args.limit)
+    std.json.encode(ImageList { v: 1, ok: true, images: found.slice(0, shown).map { i => ImageEntry.of(i) }, more: found.len() - shown, note: SIZE_NOTE })
+}
+
+fn wrong_images() -> str { wrong_call("images takes find, a text, and limit, a number from 1 to $MAX_SHOWN_IMAGES") }
+
+fn images_text(list: ImageList) -> str {
+    let lines: Vec<str> = list.images.map { i => image_line(i) }
+    if lines.is_empty() { return "No images" }
+    if list.more > 0 { lines.push("${list.more} more. Use --limit or --find to see them") }
+    lines.push(list.note.clone())
+    std.text.join(lines, "\n")
+}
+
+fn image_line(image: ImageEntry) -> str {
+    let tags = if image.tags.is_empty() { "without a tag" } else { std.text.join(image.tags, ", ") }
+    let more = if image.more_tags is .Some(count) { " and $count more tags" } else { "" }
+    "${image.name}: $tags$more, ${size_text(image.size)}, last used ${image.used}, ${image.digest}"
+}
+
+/// How a command reaches the server and answers. `rest` is what the command itself must know.
+@derive(std.Eq)
+struct ToolOptions { socket: str, json: bool, rest: Vec<str> = [] }
+
+/// Reads `[--socket PATH] [--json]` out of the arguments.
 fn tool_options(args: [str]) -> ToolOptions fails { WrongUse } {
     let options = ToolOptions { socket: "", json: false }
     let at: u64 = 0
     while at < args.len() {
         if args[at] == "--json" {
             options.json = true
-        } else if args[at] == "--socket" && at + 1 < args.len() && args[at + 1] != "" && options.socket == "" {
+        } else if args[at] == "--socket" {
             at += 1
+            if at == args.len() || args[at] == "" || options.socket != "" { fail WrongUse {} }
             options.socket = args[at].clone()
         } else {
-            fail WrongUse {}
+            options.rest.push(args[at].clone())
         }
         at += 1
     }
@@ -89,16 +156,57 @@ fn tool_options(args: [str]) -> ToolOptions fails { WrongUse } {
 
 /// Runs `tinctura status` and returns the exit status and what to print.
 pub fn status(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
-    let options = try { tool_options(args)? } catch {
-        WrongUse { .. } => return (2, failure("WRONG_USE", "Use: tinctura status [--socket PATH] [--json]", Step { action: "status", needs: "read" })),
+    try {
+        let options = tool_options(args)?
+        if !options.rest.is_empty() { fail WrongUse {} }
+        run_tool(options, ToolCall { tool: "status" }) { answer => (try std.json.decode<StatusReport>(answer)).ok().map { move r => status_text(r) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura status [--socket PATH] [--json]", Step { action: "status", needs: "read" })) }
+}
+
+/// Runs `tinctura images` in the same way.
+pub fn images(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = tool_options(args)?
+        run_tool(options, ToolCall { tool: "images", args: std.json.encode(images_args(options.rest)?) }) { answer => (try std.json.decode<ImageList>(answer)).ok().map { move l => images_text(l) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura images [--find TEXT] [--limit N] [--socket PATH] [--json], with N from 1 to $MAX_SHOWN_IMAGES", Step { action: "images", needs: "read" })) }
+}
+
+fn images_args(rest: [str]) -> ImagesArgs fails { WrongUse } {
+    let find: Option<str> = .None
+    let limit: Option<u64> = .None
+    let at: u64 = 0
+    while at < rest.len() {
+        if at + 1 == rest.len() { fail WrongUse {} }
+        let value = rest[at + 1].clone()
+        if rest[at] == "--find" && find.is_none() {
+            find = .Some(value)
+        } else if rest[at] == "--limit" && limit.is_none() {
+            limit = .Some(std.num.parse_u64(value) ?? 0)
+        } else {
+            fail WrongUse {}
+        }
+        at += 2
     }
-    let (code, answer) = ask_tool(options.socket, ToolCall { tool: "status" })
+    let shown = limit ?? SHOWN_IMAGES
+    if shown == 0 || shown > MAX_SHOWN_IMAGES { fail WrongUse {} }
+    ImagesArgs { find: find ?? "", limit: shown }
+}
+
+/// Runs `tinctura explain` in the same way.
+pub fn explain(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = tool_options(args)?
+        if options.rest.len() != 1 || options.rest[0].starts_with("-") { fail WrongUse {} }
+        run_tool(options, ToolCall { tool: "explain", args: std.json.encode(ExplainArgs { name: options.rest[0].clone() }) }) { answer => (try std.json.decode<Explanation>(answer)).ok().map { move e => explain_text(e) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura explain NAME[:TAG] [--socket PATH] [--json]", Step { action: "explain NAME", needs: "read" })) }
+}
+
+/// Asks the server, and shows its answer as text unless JSON is wanted. A server of another version
+/// can answer in a way that `show` does not know.
+fn run_tool(options: ToolOptions, call: ToolCall, show: |str| -> Option<str>) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let (code, answer) = ask_tool(options.socket, call)
     if code != 0 || options.json { return (code, answer) }
-    match try std.json.decode<StatusReport>(answer) {
-        .Ok(report) => (0, status_text(report)),
-        // A server of another version can answer in another way.
-        .Err(_) => (0, answer),
-    }
+    (0, show(answer) ?? answer)
 }
 
 @derive(std.Json, Copy)

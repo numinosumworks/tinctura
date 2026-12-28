@@ -1,0 +1,83 @@
+namespace tinctura
+
+/// The size of a file, or 0 without one.
+fn size_on_disk(path: str) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => 0 } }
+
+fn lines_of(path: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let lines: Vec<str> = []
+    each_line(path) { line => lines.push(line.clone()) }?
+    lines
+}
+
+test "the event log stays small" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Log.Files("/data") } {
+        std.sys.Fs.make_dir_all("/data")?
+        let filler = std.text.repeat("x", 10_000)
+        let most: u64 = 0
+        for i in 0u64..3000 {
+            log_event(Event { event: "download failed", about: "$i", cause: filler.clone() })
+            if i % 100 == 0 { assert log_change(Change { user: "a", action: "test", target: "$i", result: "done" }) }
+            most = std.num.max(most, size_on_disk("/data/events.log") + size_on_disk("/data/events.log.1"))
+        }
+        assert most <= 10_000_000 && most > 9_000_000
+        let newest = lines_of("/data/events.log")?
+        assert std.json.decode<Event>(newest[newest.len() - 1])?.about == "2999"
+        for line in lines_of("/data/events.log.1")? { assert std.json.decode<Event>(line)?.cause == filler }
+        let changes = lines_of("/data/changes.log")?
+        assert changes.len() == 30
+        for i in 0u64..30 { assert std.json.decode<Change>(changes[i])?.target == "${i * 100}" }
+        assert Log.stopped() == .None
+    }
+}
+
+test "a line that was cut off stays apart" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Log.Files("/data") } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert log_change(Change { user: "a", action: "test", target: "1" })
+        let whole = std.sys.Fs.read_text("/data/changes.log")?
+        std.sys.write_text("/data/changes.log", "$whole{\"time\":\"20")?
+        assert log_change(Change { user: "a", action: "test", target: "2" })
+        let lines = lines_of("/data/changes.log")?
+        assert lines.len() == 3 && lines[1] == "{\"time\":\"20" && std.json.decode<Change>(lines[2])?.target == "2"
+    }
+}
+
+test "a log that cannot be written" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        std.sys.Fs.make_dir_all("$root/events.log")?
+        std.sys.Fs.make_dir_all("$root/changes.log")?
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Manage.Server(root, 0) } {
+            let (pulled, saved) = with_cache() { => (pull("1", "v1", "amd64"), wait_for_tag(root, "1", "v1")) }
+            assert pulled == "" && saved
+            let me = Caller { uid: 1, user: "agent" }
+            let answer = Manage.call(me, ToolCall { tool: "status" })
+            assert differs_from_docs("status", answer)? == "" && answer.contains("\"log_stopped\":{\"code\":\"STORE_FAILED\",\"about\":\"events.log\"")
+            assert status_text(std.json.decode<StatusReport>(answer)?).contains("Log stopped: STORE_FAILED \"events.log\"")
+            let told = Manage.call(me, ToolCall { tool: "explain", args: "{\"name\":\"library/app:1\"}" })
+            assert told.contains("\"stored\":true") && told.contains("\"events_complete\":false")
+            // It says so until it can be written again.
+            std.sys.Fs.remove_tree("$root/events.log")?
+            std.sys.Fs.remove_tree("$root/changes.log")?
+            log_event(Event { event: "test", about: "x" })
+            assert log_change(Change { user: "a", action: "test", target: "x" })
+            assert !Manage.call(me, ToolCall { tool: "status" }).contains("log_stopped")
+        }
+    }
+}
+
+test "cleanup goes on without its log" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Log.Files("/data"), Catalog.Files("/data") } {
+        std.sys.Fs.make_dir_all("/data/changes.log")?
+        add_app("/data", CACHED, "old", "a")?
+        wait_minutes(120)
+        // A full disk needs the space.
+        assert Catalog.remove_oldest() == .Some(size_of("old", "a")) && files_left("/data", "old", "a") == 0
+        assert Log.stopped() == .Some("changes.log")
+    }
+}

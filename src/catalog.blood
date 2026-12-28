@@ -11,6 +11,8 @@ pub shareable service Catalog {
     fn used(name: str, d: Digest);
     /// Whether `d` is an image of `name`, or a manifest inside one.
     fn has(name: str, d: Digest) -> bool;
+    /// All images, the last used first.
+    fn all() -> Vec<StoredImage>;
     /// How many images are cached, and how many were pushed.
     fn counts() -> (u64, u64);
     /// Why nothing may be removed now, if that is so.
@@ -58,6 +60,8 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
             s.unread.is_some() || !images_with(s, name, d).is_empty()
         }
     }
+
+    fn all() -> Vec<StoredImage> { std.sync.Shared.with_mutex<CatalogState, Vec<StoredImage>>(state) { mut s => all_images(root, mut s) } }
 
     fn counts() -> (u64, u64) {
         std.sync.Shared.with_mutex<CatalogState, (u64, u64)>(state) { mut s =>
@@ -148,6 +152,11 @@ struct CatalogState {
     told: Map<str, u64> = Map.new(),
 }
 
+/// An image as others see it. `size` counts all of its data, also what other images share. It is 0
+/// when that cannot be read.
+@derive(std.Eq)
+pub struct StoredImage { name: str, digest: Digest, tags: Vec<str>, size: u64, used: std.time.Timestamp }
+
 @derive(std.Eq)
 struct CatalogImage { name: str, digest: Digest, used: std.time.Timestamp }
 
@@ -189,6 +198,44 @@ fn note_use(root: str, mut s: CatalogState, name: str, d: Digest) needs { Log, s
         if now.ns >= image.used.ns && now.ns - image.used.ns < USE_NS { continue }
         std.sys.Fs.set_times(record_path(root, name, image.digest), .Omit, .At { value: now })?
         s.images.insert(image_key(name, image.digest), CatalogImage { name: name.clone(), digest: image.digest.clone(), used: now })
+    }
+}
+
+fn all_images(root: str, mut s: CatalogState) -> Vec<StoredImage> needs { std.sys.Fs } {
+    let images: Vec<CatalogImage> = []
+    s.images.for_each() { _, image => images.push(image.clone()) }
+    images.sort_by() { a, b => b.used.ns.cmp(a.used.ns) }
+    let tags: Map<str, Vec<str>> = Map.new()
+    let read: Set<str> = Set.new()
+    let sizes: Map<str, u64> = Map.new()
+    let found: Vec<StoredImage> = []
+    for image in images {
+        if read.insert(image.name.clone()) { read_tags(root, image.name, mut tags) }
+        let needed = try { needs_of(root, mut s, image)? } catch { InDoubt { .. } => [] }
+        let size: u64 = 0
+        for d in needed {
+            let key = d.to_text()
+            if !sizes.contains(key) { sizes.insert(key.clone(), size_of_blob(root, d)) }
+            size += sizes.lookup(key) ?? 0
+        }
+        found.push(StoredImage { name: image.name.clone(), digest: image.digest.clone(), tags: tags.lookup(image_key(image.name, image.digest)) ?? [], size, used: image.used })
+    }
+    found
+}
+
+/// 0 when it is not stored, such as for a processor that no machine asked for.
+fn size_of_blob(root: str, d: Digest) -> u64 needs { std.sys.Fs } { try { std.sys.Fs.stat(blob_path(root, d))?.len } catch { std.sys.IoError { .. } => 0 } }
+
+/// Adds the tags of `name` to `tags`, by the image that they point to.
+fn read_tags(root: str, name: str, mut tags: Map<str, Vec<str>>) needs { std.sys.Fs } {
+    for tag in list_tags(root, name) ?? [] {
+        let points_to = (try read_tag(root, name, tag)).ok()
+        if points_to is .Some(d) {
+            let key = image_key(name, d)
+            let known = tags.lookup(key) ?? []
+            known.push(tag.clone())
+            tags.insert(key, known)
+        }
     }
 }
 

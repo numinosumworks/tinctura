@@ -22,7 +22,10 @@ fn read_upload(path: str) -> Option<(str, str)> {
 /// Answers a request that pushes a part of an image.
 fn push_reply(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let .Some((name, id)) = read_upload(req.path) else { return not_supported() }
-    if refuse_name(req, name) is .Some(refused) { return refused }
+    if refuse_name(req, name) is .Some(refused) {
+        log_refused(req, "NAME_NOT_OWN", "only names that start with own/ can be pushed")
+        return refused
+    }
     try {
         if req.method != .Post { return add_data(root, uploads, req, name, id, piece)? }
         if id != "" { return not_supported() }
@@ -37,6 +40,23 @@ fn push_reply(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload
             store_failed()
         }
     }
+}
+
+/// Logs why a push was refused, so that `explain` can tell. Without a valid name, nobody could ask.
+fn log_refused(req: Request, code: str, cause: str) needs { Log, std.sys.Clock } {
+    let about = try {
+        let (name, rest): (str, str) = if read_upload(req.path) is .Some((name, _)) { (name.clone(), "") } else {
+            match read_target(req.path)? {
+                .Tag { name, tag } => (name.clone(), ":$tag"),
+                .Manifest { name, digest } | .Layer { name, digest } => (name.clone(), "@${digest.to_text()}"),
+            }
+        }
+        match read_name(name, req.ns)? {
+            .Own { name: own } => "$own$rest",
+            .Cached { image } => "${image.stored()}$rest",
+        }
+    } catch { InvalidName { .. } | UpstreamNotAllowed { .. } => return }
+    log_event(Event { event: "push refused", about, code: code.clone(), cause: cause.clone() })
 }
 
 /// Why nothing can be pushed as `name`, or `.None` when it is allowed.
@@ -193,7 +213,10 @@ fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u
         .Tag { name, tag } => (name.clone(), .Some(tag.clone()), .None),
         .Manifest { name, digest } => (name.clone(), .None, .Some(digest.clone())),
     }
-    if refuse_name(req, name) is .Some(refused) { return refused }
+    if refuse_name(req, name) is .Some(refused) {
+        log_refused(req, "NAME_NOT_OWN", "only names that start with own/ can be pushed")
+        return refused
+    }
     let bytes = std.bytes.Bytes.new()
     loop {
         match piece() {
@@ -203,6 +226,7 @@ fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u
             .Err(_) => return bad_request(),
         }
         if bytes.len() > MAX_MANIFEST {
+            log_refused(req, "MANIFEST_TOO_LARGE", "a manifest can have at most 4 MiB")
             return error_reply(413, "MANIFEST_INVALID", "MANIFEST_TOO_LARGE", "A manifest can have at most 4 MiB", Step { action: "use fewer layers or labels", needs: "operate" })
         }
     }
@@ -220,8 +244,14 @@ fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u
         if found.subject is .Some(subject) { headers.push("OCI-Subject: ${subject.to_text()}\r\n") }
         Reply { status: 201, headers, body: .Bytes { data: [] } }
     } catch {
-        BadManifest { cause } => error_reply(400, "MANIFEST_INVALID", "MANIFEST_NOT_USABLE", "The manifest cannot be used: $cause", Step { action: "build the image again", needs: "operate" }),
-        PartMissing { digest } => error_reply(400, "MANIFEST_BLOB_UNKNOWN", "PARTS_MISSING", "${digest.to_text()} is not stored", Step { action: "push the whole image", needs: "operate" }),
+        BadManifest { cause } => {
+            log_refused(req, "MANIFEST_NOT_USABLE", cause)
+            error_reply(400, "MANIFEST_INVALID", "MANIFEST_NOT_USABLE", "The manifest cannot be used: $cause", Step { action: "build the image again", needs: "operate" })
+        }
+        PartMissing { digest } => {
+            log_refused(req, "PARTS_MISSING", "${digest.to_text()} is not stored")
+            error_reply(400, "MANIFEST_BLOB_UNKNOWN", "PARTS_MISSING", "${digest.to_text()} is not stored", Step { action: "push the whole image", needs: "operate" })
+        }
         InvalidName { .. } => bad_request(),
         DiskFull { .. } => {
             log_event(Event { event: "push failed", about: name.clone(), code: "DISK_LIMIT_REACHED" })
