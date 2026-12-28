@@ -80,6 +80,8 @@ fn false_reply(head: str, port: u16, earlier: [str]) -> (Vec<str>, str) {
     if line.contains("/broken/app/") { return ([text_reply("500 Oops", "", "")], "") }
     if line.contains("/silent/app/") { return ([], "hold") }
     if line.contains("/moved/app/") { return ([text_reply("307 Moved", "Location: http://127.0.0.1:$port/elsewhere\r\n", "")], "") }
+    // Nothing listens on port 1.
+    if line.contains("/astray/app/") { return ([text_reply("307 Moved", "Location: http://127.0.0.1:1/elsewhere\r\n", "")], "") }
     if line.contains("/inside/app/") { return ([text_reply("307 Moved", "Location: https://127.0.0.1:$port/elsewhere\r\n", "")], "") }
     if line.contains("/loop/app/") { return ([text_reply("307 Moved", "Location: /v2/loop/app/again\r\n", "")], "") }
     if line.contains("/stalled/app/") { return (["HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234"], "hold") }
@@ -321,6 +323,22 @@ test "tokens stay secret" {
                 }
                 assert shown != "arrived" && !shown.contains("secret") && !shown.contains("127.0.0.1")
             }
+        }
+    }
+}
+
+test "a dead redirect does not mean that the registry is down" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        up.local_redirects = true
+        provide { Registry.Live(up) } {
+            let asked = with_registry(listener, heads) { => ask_tag("astray/app", "1") }
+            assert asked == .Err(unreached("a redirect cannot be followed"))
+            assert asked is .Err(e) && !is_down(e)
         }
     }
 }
