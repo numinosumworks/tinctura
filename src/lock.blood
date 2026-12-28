@@ -1,0 +1,15 @@
+namespace tinctura
+
+/// Only one program may change the store at a time. The operating system frees the lock when the
+/// program ends, also after a crash.
+pub fn try_lock(root: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.try_lock_path("$root/store")?
+}
+
+/// Whether another program holds the lock. Creates no file.
+pub fn is_locked(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$root/.store.lock")? { return false }
+    let .Some(lock) = try_lock(root)? else { return true }
+    lock.release()
+    false
+}

@@ -128,15 +128,14 @@ These inputs are the most likely to cause trouble. Each has a test in the task n
 **Later tasks use:**
 
 ```
-pub linear struct StoreLock { .. }
-pub fn try_lock(root: str) -> Option<StoreLock> needs { std.sys.Fs } fails { std.sys.IoError }
-pub fn StoreLock.release(move l: StoreLock) needs { std.sys.Fs }
+pub fn try_lock(root: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } fails { std.sys.IoError }
+pub fn is_locked(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError }
 ```
 
-The lock is on the file `<data>/lock`, with `std.sys.Fs.lock(fd, .ExclusiveNonBlocking)`. The operating system releases it when the program ends, also after a crash.
+The lock is on the file `<data>/.store.lock`, made by Blood's own `std.sys.Fs.try_lock_path`. The operating system releases it when the program ends, also after a crash.
 
-- [ ] **Step 1: Add the packages** with `blood pkg add http` and `blood pkg add http.tls`, and only the access they print. One `Grant` per package is allowed, so leave out the repeated ones. Run `blood pkg lock` and commit `package.lock`.
-- [ ] **Step 2: Write the failing tests.**
+- [x] **Step 1: Add the packages** with `blood pkg add http` and `blood pkg add http.tls`, and only the access they print. One `Grant` per package is allowed, so leave out the repeated ones. Run `blood pkg lock` and commit `package.lock`.
+- [x] **Step 2: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -144,9 +143,9 @@ The lock is on the file `<data>/lock`, with `std.sys.Fs.lock(fd, .ExclusiveNonBl
 | `doctor leaves a running server alone` | While locked, `doctor` does not report unfinished saves, and `doctor --repair` changes nothing, returns status 2 and the code `STORE_IN_USE` |
 | `doctor still works without a server` | The tests of plan 1 pass unchanged |
 
-- [ ] **Step 3: Write the code** and run the tests. `doctor` without `--repair` never creates the lock file.
-- [ ] **Step 4: Run** `tools/check.sh`, and record the new program size in the pull request.
-- [ ] **Step 5: Commit** as `feat: lock the image store while it is in use`.
+- [x] **Step 3: Write the code** and run the tests. `doctor` without `--repair` never creates the lock file.
+- [x] **Step 4: Run** `tools/check.sh`, and record the new program size in the pull request.
+- [x] **Step 5: Commit** as `feat: lock the image store while it is in use`.
 
 ## Task 2: A server that survives bad connections
 

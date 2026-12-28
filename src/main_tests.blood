@@ -87,3 +87,26 @@ test "doctor reports a folder that cannot be listed" {
         assert doctor(["--data", "/data"]).1.contains("\"tags\"")
     }
 }
+
+test "doctor leaves a running server alone" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let d = save_bytes(root, "u1", "hello")?
+        std.sys.write_text(blob_path(root, d), "Hello")?
+        std.sys.write_text("$root/uploads/u2", "half")?
+        let checked = false
+        if try_lock(root)? is .Some(lock) {
+            defer lock.release()
+            let (looked, report) = doctor(["--data", root.clone(), "--json"])
+            assert looked == 1 && report.contains("CHECKSUM_MISMATCH") && !report.contains("UPLOAD_LEFTOVER")
+            let (refused, answer) = doctor(["--data", root.clone(), "--json", "--repair"])
+            assert refused == 2 && answer.contains("\"code\":\"STORE_IN_USE\"")
+            assert std.sys.Fs.exists("$root/uploads/u2")? && has_blob(root, d)?
+            checked = true
+        }
+        assert checked
+        assert doctor(["--data", root, "--repair", "--json"]).0 == 0
+    }
+}
