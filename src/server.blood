@@ -22,13 +22,14 @@ linear struct Conn {
     keep_alive: bool,
 }
 
-/// Answers requests on `listener`, and works on downloads, until the surrounding scope is cancelled.
+/// Answers requests on `listener`, and does the work between requests, until the surrounding scope is cancelled.
 pub fn serve_on(listener: std.os.Fd, limits: Limits) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     let active = std.sync.Atomic.new<u64>(0)
     // One worker more than there are places, so that there is always one to turn machines away.
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..=limits.connections { workers.push_linear(fork { work(listener, limits, active) }) }
+        workers.push_linear(fork { Site.work() })
         for _ in 0..MAX_DOWNLOADS { workers.push_linear(fork { Downloads.work() }) }
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move w => w.join_ok() }
     }

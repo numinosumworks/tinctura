@@ -4,6 +4,12 @@ namespace tinctura
 struct Fake {
     /// Layers by checksum.
     layers: Map<str, str>,
+    /// Checksums by tag, for every image.
+    tags: Map<str, Digest>,
+    /// Every request fails with this.
+    failure: Option<UpstreamError>,
+    /// How often the checksum of a tag was asked for.
+    asked: u64,
     /// Waits in the middle of each layer while this is true.
     hold: bool,
     /// "" is good, "damaged" changes the last byte, and "halved" stops in the middle.
@@ -17,7 +23,7 @@ struct Fake {
 fn new_fake(layers: [str]) -> std.sync.Shared<std.sync.Mutex<Fake>> {
     let known: Map<str, str> = Map.new()
     for layer in layers { known.insert(Digest.of(layer).to_text(), layer.clone()) }
-    std.sync.Shared.new_mutex<Fake>(Fake { layers: known, hold: false, mode: "", calls: 0, now: 0, most: 0, log: [] })
+    std.sync.Shared.new_mutex<Fake>(Fake { layers: known, tags: Map.new(), failure: .None, asked: 0, hold: false, mode: "", calls: 0, now: 0, most: 0, log: [] })
 }
 
 fn free_fake(move fake: std.sync.Shared<std.sync.Mutex<Fake>>) { std.sync.Shared.release_mutex<Fake>(move fake) }
@@ -45,13 +51,30 @@ fn log_of(fake: std.sync.Shared<std.sync.Mutex<Fake>>) -> str {
 layer Registry.False(move fake: std.sync.Shared<std.sync.Mutex<Fake>>): Registry, Log {
     defer free_fake(move fake)
 
-    fn digest_of(_name: ImageName, _tag: str) -> Digest fails { UpstreamError } { fail .NotFound }
-    fn manifest(_name: ImageName, _d: Digest) -> Vec<u8> fails { UpstreamError } { fail .NotFound }
+    fn digest_of(_name: ImageName, tag: str) -> Digest fails { UpstreamError } { false_digest(fake, tag)? }
+    fn manifest(_name: ImageName, d: Digest) -> Vec<u8> fails { UpstreamError } { false_manifest(fake, d)? }
     fn blob(_name: ImageName, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 fails { UpstreamError } { false_blob(fake, d, piece)? }
     fn line(text: str) { std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f => f.log.push(text.clone()) } }
 }
 
+fn false_digest(fake: std.sync.Shared<std.sync.Mutex<Fake>>, tag: str) -> Digest fails { UpstreamError } {
+    let (failure, found) = std.sync.Shared.with_mutex<Fake, (Option<UpstreamError>, Option<Digest>)>(fake) { mut f =>
+        f.asked += 1
+        (f.failure.clone(), f.tags.get_cloned(tag))
+    }
+    if failure is .Some(e) { fail e.clone() }
+    found ?? fail .NotFound
+}
+
+fn false_manifest(fake: std.sync.Shared<std.sync.Mutex<Fake>>, d: Digest) -> Vec<u8> fails { UpstreamError } {
+    let (failure, found) = std.sync.Shared.with_mutex<Fake, (Option<UpstreamError>, Option<str>)>(fake) { mut f => (f.failure.clone(), f.layers.get_cloned(d.to_text())) }
+    if failure is .Some(e) { fail e.clone() }
+    std.bytes.of_str(found ?? fail .NotFound)
+}
+
 fn false_blob(fake: std.sync.Shared<std.sync.Mutex<Fake>>, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 fails { UpstreamError } {
+    let failure = std.sync.Shared.with_mutex<Fake, Option<UpstreamError>>(fake) { mut f => f.failure.clone() }
+    if failure is .Some(e) { fail e.clone() }
     let (layer, mode) = std.sync.Shared.with_mutex<Fake, (Option<str>, str)>(fake) { mut f =>
         f.calls += 1
         f.now += 1
@@ -90,6 +113,7 @@ layer Site.Layers(root: str): Site needs { Downloads, std.sys.Fs } {
             std.sys.IoError { .. } => store_failed(),
         }
     }
+    fn work() {}
 }
 
 fn layer_request(text: str) -> str { request("GET", "/v2/library/app/blobs/${Digest.of(text).to_text()}") }
