@@ -210,8 +210,9 @@ fn read_head(mut conn: Conn, mut rx: std.bytes.Bytes, deadline: u64) -> Option<(
 fn answer(mut conn: Conn, mut incoming: Incoming, rx: [u8], head: http.RequestHead, may_push: bool, limits: Limits) -> Reply needs { Site, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     let is_push = head.method == .Post || head.method == .Put || head.method == .Patch
     if !is_push && head.method != .Get && head.method != .Head { return not_supported() }
-    // Browsers send `Origin`. Without this, a web page open on the server could push.
-    if is_push && (!may_push || header_text(rx, head, "origin").is_some()) { return push_not_allowed() }
+    // Browsers send `Origin`. Without this, a web page open on the server could push. Its value does
+    // not matter, not even when it is not text.
+    if is_push && (!may_push || (try http.header(rx, head, "origin")).is_ok()) { return push_not_allowed() }
     let req = try { read_request(rx, head)? } catch { std.Malformed { .. } | InvalidName { .. } => return bad_request() }
     if req.path == "/v2/" || req.path == "/v2" { return json_reply(200, "{}") }
     if !is_push { return Site.answer(req) }

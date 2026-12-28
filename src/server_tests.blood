@@ -367,3 +367,19 @@ test "server faults are logged" {
         assert log.split("TOO_MANY_CONNECTIONS").len() == 2
     }
 }
+
+test "an origin that is not text" {
+    provide { std.sys.Host, std.tasks.PoolTasks, NoDownloads, Site.Sink } {
+        let text = std.bytes.Bytes.new()
+        text.push_str("POST /v2/x HTTP/1.1\r\nHost: a\r\nOrigin: ")
+        text.push_byte(255)
+        text.push_str("\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        let answer = with_server(Limits {}, { port => try {
+            let fd = dial(port)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, text)?
+            read_rest(fd)?
+        } })?
+        assert answer.starts_with("HTTP/1.1 403 ") && answer.contains("\"code\":\"PUSH_NOT_ALLOWED\"")
+    }
+}

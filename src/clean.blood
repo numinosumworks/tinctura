@@ -13,7 +13,7 @@ fn remove_oldest(root: str, mut s: CatalogState) -> Option<u64> needs { Log, std
     s.images.for_each() { key, image =>
         // A time far ahead means that the clock was wrong, not that the image is in use.
         let is_recent = image.used.ns > now - HOUR.to_i64() && image.used.ns < now + HOUR.to_i64()
-        if !is_own(image.name) && !kept.contains(key) && !is_recent {
+        if !is_own(image.name) && !kept.contains(key) && !is_recent && !was_asked(s, key) {
             let is_older = if oldest is .Some(o) { image.used.ns < o.used.ns } else { true }
             if is_older { oldest = .Some(image.clone()) }
         }
@@ -45,6 +45,13 @@ fn remove_leftovers(root: str, mut s: CatalogState) -> u64 needs { Log, std.sys.
     let freed = remove_data(root, mut s, unused)?
     if freed > 0 { log_event(Event { event: "unused data removed", about: "$freed bytes", cause: "it belonged to no image" }) }
     freed
+}
+
+/// Whether a machine asked for this data or image in the last hour. Unlike the times of files, this
+/// stays right when the clock is set, but it is forgotten when Tinctura stops.
+fn was_asked(s: CatalogState, key: str) -> bool needs { std.sys.Clock } {
+    let .Some(at) = s.asked.lookup(key) else { return false }
+    std.sys.Clock.now() - at < HOUR
 }
 
 fn is_own(name: str) -> bool { name.starts_with("own/") }
@@ -86,13 +93,15 @@ fn count_users(root: str, mut s: CatalogState) -> Map<str, u64> needs { std.sys.
 fn needs_of(root: str, mut s: CatalogState, image: CatalogImage) -> Vec<Digest> needs { std.sys.Fs } fails { InDoubt } {
     let found: Vec<Digest> = []
     let seen: Set<str> = Set.new()
+    // One manifest can call something a layer that another one lists as a manifest.
+    let followed: Set<str> = Set.new()
     let manifests: Vec<Digest> = [image.digest.clone()]
     let at: u64 = 0
     while at < manifests.len() {
         let next = manifests[at].clone()
         at += 1
-        if !seen.insert(next.to_text()) { continue }
-        found.push(next.clone())
+        if !followed.insert(next.to_text()) { continue }
+        if seen.insert(next.to_text()) { found.push(next.clone()) }
         if !knows_manifest(root, mut s, image, next)? { continue }
         let .Some(m) = s.manifests.get_view(next.to_text()) else { continue }
         for part in m.parts {
@@ -144,13 +153,13 @@ fn forget_image(root: str, mut s: CatalogState, image: CatalogImage) needs { std
 /// that a machine asked for in the last hour, stays: the manifest that needs it may still follow.
 fn remove_data(root: str, mut s: CatalogState, unused: [Digest]) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let freed: u64 = 0
-    let now = std.sys.Clock.now()
-    let newest = std.sys.Clock.wall().ns - HOUR.to_i64()
+    let now = std.sys.Clock.wall().ns
     for d in unused {
-        if s.asked.lookup(d.to_text()) is .Some(at) { if now - at < HOUR { continue } }
+        if was_asked(s, d.to_text()) { continue }
         if !has_blob(root, d)? { continue }
         let stat = std.sys.Fs.stat(blob_path(root, d))?
-        if stat.modified.ns > newest { continue }
+        // As with images, a time far ahead means that the clock was wrong.
+        if stat.modified.ns > now - HOUR.to_i64() && stat.modified.ns < now + HOUR.to_i64() { continue }
         std.sys.Fs.remove(blob_path(root, d))?
         flush_folder(blob_folder(root, d))?
         let _ = s.manifests.remove(d.to_text())

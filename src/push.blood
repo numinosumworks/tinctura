@@ -6,15 +6,17 @@ const UPLOADS: str = "/blobs/uploads/"
 /// Reads `/v2/<name>/blobs/uploads/<number>`. Neither part is checked yet. The number is empty in a
 /// request for a new upload.
 fn read_upload(path: str) -> Option<(str, str)> {
-    let parts = path.split(UPLOADS)
-    let last = parts.len() - 1
-    if last == 0 || !path.starts_with("/v2/") { return .None }
-    let id = parts[last].clone()
-    // An image can have a name such as `own/blobs/uploads/app`.
-    if id.contains("/manifests/") || id.contains("/blobs/") || id.contains("/referrers/") || id.ends_with("/tags/list") { return .None }
-    let name = std.text.join(parts.slice(0, last), UPLOADS)
-    if name.len() < 4 { return .None }
-    .Some((name[4..name.len()].clone(), id))
+    if !path.starts_with("/v2/") { return .None }
+    // Two of these can share a slash, so the next search starts one further. An address without a
+    // name has it at 3.
+    let end: u64 = 3
+    while (try path.find_from(UPLOADS, end + 1)) is .Ok(next) { end = next }
+    if end == 3 { return .None }
+    let id = path[end + UPLOADS.len()..path.len()].clone()
+    // An image can have a name such as `own/blobs/uploads` or `own/blobs/uploads/app`.
+    let rest = "/$id"
+    if rest.contains("/manifests/") || rest.contains("/blobs/") || rest.contains("/referrers/") || rest.ends_with("/tags/list") { return .None }
+    .Some((path[4..end].clone(), id))
 }
 
 /// Answers a request that pushes a part of an image.
@@ -65,7 +67,7 @@ fn start_upload(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Uplo
 }
 
 /// Adds the data of a `PATCH` or `PUT` to an upload. A `PUT` also ends it.
-fn add_data(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, name: str, id: str, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { Space, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, DiskFull } {
+fn add_data(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, name: str, id: str, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { Catalog, Space, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, DiskFull } {
     let want: Option<Digest> = if req.method == .Put { query_digest(req, "digest") } else { .None }
     if req.method == .Put && want.is_none() {
         return error_reply(400, "DIGEST_INVALID", "INVALID_NAME", "The checksum is missing or not valid", Step { action: "push again", needs: "operate" })
@@ -94,6 +96,8 @@ fn add_data(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>
                 std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
             }
             forget_upload(uploads, id)
+            // Its data can have arrived long ago, but the manifest follows only now.
+            if done { Catalog.asked(d) }
             return if done { layer_stored(name, d) } else { wrong_checksum() }
         }
     }
@@ -237,6 +241,8 @@ fn check_manifest(root: str, data: [u8], content_type: str) -> References needs 
     let sent = content_type.split(";")[0].trim()
     if sent != "" && sent != kind { fail BadManifest { cause: "its kind is not the one in Content-Type" } }
     let first = references(data)?
+    // The list of referrers repeats these, so they must be what the standard says.
+    try { let _ = std.json.decode_bytes<Annotated>(data)? } catch { std.json.Bad { .. } => fail BadManifest { cause: "an annotation is not text" } }
     let seen: Set<str> = Set.new()
     let waiting: Vec<References> = [first.clone()]
     while (try waiting.pop()) is .Ok(next) {

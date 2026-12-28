@@ -98,3 +98,24 @@ test "many referrers come in pages" {
         assert found == 5 && pages == 3
     }
 }
+
+test "the next page keeps the registry" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        let d = save_version("/data", "v1")?
+        for tag in ["a", "b"] { Catalog.add("docker.io/own/app", .Some(tag.clone()), d)? }
+        let req = push_request(.Get, "/v2/own/app/tags/list?n=1", .None)
+        req.ns = .Some("docker.io")
+        let reply = list_reply("/data", req, .Tags { name: "own/app" })?
+        assert header_of(reply.headers, "Link") == "</v2/own/app/tags/list?n=1&last=a&ns=docker.io>; rel=\"next\""
+    }
+}
+
+test "only tags are listed" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        Catalog.add("own/app", .Some("1"), save_version("/data", "v1")?)?
+        for name in [".1.swp", "1~", "a b", "a\r\nX: 1"] { std.sys.write_text("/data/tags/own/app/_tags/$name", "x")? }
+        std.sys.Fs.make_dir_all("/data/tags/own/app/_tags/folder")?
+        assert list_tags("/data", "own/app")? == ["1"]
+        assert ask_list("own/app/tags/list")?.1 == "{\"name\":\"own/app\",\"tags\":[\"1\"]}"
+    }
+}

@@ -63,7 +63,14 @@ fn tags_reply(root: str, req: Request, name: str) -> Reply needs { std.sys.Fs } 
         if n < all.len() {
             all = all.slice(0, n)
             // Tags have no characters that an address has to encode.
-            if n > 0 { next = "Link: </v2/$name/tags/list?n=$n&last=${all[n - 1]}>; rel=\"next\"\r\n" }
+            if n > 0 {
+                next = "Link: </v2/$name/tags/list?n=$n&last=${all[n - 1]}"
+                if req.ns is .Some(ns) {
+                    next.push("&ns=")
+                    std.enc.push_percent(mut next, ns, .Component)
+                }
+                next.push(">; rel=\"next\"\r\n")
+            }
         }
     }
     let reply = json_reply(200, std.json.encode(TagList { name: name.clone(), tags: all }))

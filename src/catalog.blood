@@ -9,10 +9,12 @@ pub shareable service Catalog {
     fn add(name: str, tag: Option<str>, d: Digest) fails { std.sys.IoError, InvalidName, NotStored, BadManifest };
     /// Notes that a machine asked for the manifest `d` of `name`. It can be a part of a larger image.
     fn used(name: str, d: Digest);
+    /// Whether `d` is an image of `name`, or a manifest inside one.
+    fn has(name: str, d: Digest) -> bool;
     /// The images of `name` that say they belong to `subject`.
     fn referrers(name: str, subject: Digest) -> Vec<Digest>;
-    /// Notes that a machine asked for the data `d`, so it stays for an hour. Call this before
-    /// looking whether it is stored.
+    /// Notes that a machine asked for the data `d`, so it stays for an hour, also after a restart.
+    /// Call this before looking whether it is stored. Data that is not stored is not noted.
     fn asked(d: Digest);
     /// Removes the cached image that was not used for the longest time, and returns how many bytes
     /// that freed. `.None` means that nothing may be removed.
@@ -45,6 +47,13 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
         }
     }
 
+    fn has(name: str, d: Digest) -> bool {
+        std.sync.Shared.with_mutex<CatalogState, bool>(state) { mut s =>
+            // An incomplete list cannot say that an image does not exist.
+            s.unread.is_some() || !images_with(s, name, d).is_empty()
+        }
+    }
+
     fn referrers(name: str, subject: Digest) -> Vec<Digest> {
         std.sync.Shared.with_mutex<CatalogState, Vec<Digest>>(state) { mut s =>
             let found: Vec<Digest> = []
@@ -60,8 +69,7 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
     }
 
     fn asked(d: Digest) {
-        let now = std.sys.Clock.now()
-        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => s.asked.insert(d.to_text(), now) }
+        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => note_asked(root, mut s, d) }
     }
 
     fn remove_oldest() -> Option<u64> {
@@ -108,7 +116,8 @@ struct CatalogState {
     images: Map<str, CatalogImage>,
     /// What each manifest that was read refers to, by checksum.
     manifests: Map<str, References>,
-    /// When a machine last asked for some data, by checksum. Older than an hour means nothing.
+    /// When a machine last asked for some data, by checksum, or for an image, by name and checksum.
+    /// Older than an hour means nothing.
     asked: Map<str, u64> = Map.new(),
     /// A part of the list that could not be read at the start, so the list may miss images.
     unread: Option<str> = .None,
@@ -144,18 +153,40 @@ fn add_image(root: str, mut s: CatalogState, name: str, tag: Option<str>, d: Dig
 fn note_use(root: str, mut s: CatalogState, name: str, d: Digest) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InvalidName, NotStored, BadManifest } {
     let now = std.sys.Clock.wall()
     learn(root, mut s, d)?
-    let asked: Vec<CatalogImage> = []
-    s.images.for_each() { _, image => if image.name == name && refers_to(s, image.digest, d) { asked.push(image.clone()) } }
+    let asked = images_with(s, name, d)
     if asked.is_empty() {
+        // Only a push makes an image of the owner.
+        if is_own(name) { return }
         check_stored_name(name)?
         record(root, mut s, name, d)?
     }
     for image in asked {
+        s.asked.insert(image_key(name, image.digest), std.sys.Clock.now())
         // A clock that was set back must not stop this for a long time.
         if now.ns >= image.used.ns && now.ns - image.used.ns < USE_NS { continue }
         std.sys.Fs.set_times(record_path(root, name, image.digest), .Omit, .At { value: now })?
         s.images.insert(image_key(name, image.digest), CatalogImage { name: name.clone(), digest: image.digest.clone(), used: now })
     }
+}
+
+/// The images of `name` that are `d` or hold it.
+fn images_with(s: CatalogState, name: str, d: Digest) -> Vec<CatalogImage> {
+    let found: Vec<CatalogImage> = []
+    s.images.for_each() { _, image => if image.name == name && refers_to(s, image.digest, d) { found.push(image.clone()) } }
+    found
+}
+
+/// Notes in memory and in the time of the file that a machine asked for the data `d`.
+fn note_asked(root: str, mut s: CatalogState, d: Digest) needs { std.sys.Fs, std.sys.Clock } {
+    let path = blob_path(root, d)
+    // Without this, asking for data that does not exist would fill the memory.
+    if !(std.sys.Fs.exists(path) ?? true) { return }
+    s.asked.insert(d.to_text(), std.sys.Clock.now())
+    let now = std.sys.Clock.wall()
+    let saved = try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => return }
+    if now.ns >= saved && now.ns - saved < USE_NS { return }
+    // When this fails, only a restart forgets it.
+    std.sys.Fs.set_times(path, .Omit, .At { value: now }) ?? ()
 }
 
 /// Saves that the image exists. The file and its folders survive power loss.
@@ -167,6 +198,7 @@ fn record(root: str, mut s: CatalogState, name: str, d: Digest) needs { std.sys.
     std.sys.Fs.set_times(path, .Omit, .At { value: now })?
     flush_folder("$root/${record_folder(name)}")?
     s.images.insert(image_key(name, d), CatalogImage { name: name.clone(), digest: d.clone(), used: now })
+    s.asked.insert(image_key(name, d), std.sys.Clock.now())
 }
 
 /// Whether `d` is the image `image`, or a manifest inside it.
