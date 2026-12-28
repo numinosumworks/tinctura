@@ -14,7 +14,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `NAME_NOT_OWN` | A pushed image has a name that does not start with `own/` | Use a name such as `127.0.0.1:5000/own/app` |
 | `MANIFEST_NOT_USABLE` | A pushed manifest is not a manifest, is of an unknown kind, or says something that is not true | Build the image again |
 | `MANIFEST_TOO_LARGE` | A pushed manifest has more than 4 MiB | Use fewer layers or labels |
-| `NOT_SUPPORTED` | A machine tried something else than pulling and pushing, such as deleting | Pull or push only |
+| `NOT_SUPPORTED` | A machine tried something else than pulling and pushing, such as deleting | Pull or push only. To delete a pushed image, use `tinctura request` |
 | `PARTS_MISSING` | A pushed manifest names a layer, configuration or processor that is not stored | Push the whole image |
 | `TOO_MANY_UPLOADS` | 64 uploads are unfinished. Each is removed after an hour without data | Try again later |
 | `UPLOAD_NOT_FOUND` | The upload does not exist, was removed after an hour without data, or was lost because Tinctura restarted | Push again |
@@ -24,14 +24,15 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `UPSTREAM_RATE_LIMITED` | The upstream registry allows no more downloads for now. Images in the store still work | Wait, then try again |
 | `UPSTREAM_UNREACHABLE` | The upstream registry cannot be reached, or gave an answer that Tinctura cannot use. Images in the store still work | Check the internet connection, then try again |
 | `PUSH_NOT_ALLOWED` | A push arrived through the network, or from a web page | Push on the server itself, to `127.0.0.1` with the same port |
-| `STORE_FAILED` | The store cannot be read or written, for example because the disk is full | Check the free space, then run `tinctura doctor` |
+| `STORE_FAILED` | The store cannot be read or written, for example because the disk is full. With the log line `delete not finished`, an approved delete waits for the next start | Check the free space, then run `tinctura doctor` |
 
 ## From commands
 
 | Code | Cause | Repair |
 |---|---|---|
+| `APPROVAL_NEEDED` | Only the owner can delete an image | Send a request with `tinctura request delete NAME:TAG` |
 | `CANNOT_LISTEN` | The address does not belong to this computer, or another program uses the port. For the socket: another server uses it, something else has that name, or the path is longer than about 90 characters | Choose another address with `--listen` or `--owner-page`, or another path with `--socket` |
-| `CHANGES_NOT_SAFE` | The file `changes.log` in the data folder cannot be read or written, so nothing was changed. Pulling, pushing and cleanup continue. `tinctura pause` is the exception: it still works, and says that it could not be logged. The owner cannot lift the stop until the log works again | Check the free space and who owns the file. Tell the owner |
+| `CHANGES_NOT_SAFE` | The file `changes.log` or `requests.json` in the data folder cannot be read or written, so nothing was changed. For a delete, it can also mean that something in the store cannot be read, so nobody can say what other images need. Pulling, pushing and cleanup continue. `tinctura pause` is the exception: it still works, and says that it could not be logged. The owner cannot lift the stop until the log works again | Check the free space and who owns the file. If `requests.json` is damaged, the owner removes it, and the requests in it are gone. For a delete, run `tinctura doctor`. Tell the owner |
 | `CHANGE_LIMIT_DAMAGED` | The file `change-limit.json` in the data folder cannot be read, so tools can make 10 changes in an hour | The owner sets the change limit again on the owner page. If that fails, remove `change-limit.json` from the data folder first |
 | `CHANGE_LIMIT_REACHED` | Tools made as many changes in the last hour as the owner allows. Without another choice, these are 10. A time in the log up to an hour in the future also counts. A later one does not, because the clock was wrong then | Wait until the time in `until` |
 | `DATA_UNREADABLE` | The data folder cannot be read or changed. After `tinctura pause`, this means that the stop is not on | Check that the folder exists and belongs to Tinctura's user |
@@ -39,13 +40,15 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `NOT_ALLOWED` | This user may not open the socket of the server | The owner adds the user to the group of the socket |
 | `NOT_CHECKED_YET` | No check of the stored data has ended since the server started, so there is nothing to repair yet. A check is running now | Run `tinctura doctor` until it shows the time of a check |
 | `OWNER_CODE_DAMAGED` | The file `owner.json` in the data folder cannot be read. Until it can, no owner code is accepted and none can be set. This code is also in the log | The owner stops `tinctura serve`, removes `owner.json`, starts it again and sets a new code |
+| `OWNER_CODE_NOT_SET` | The owner has not set an owner code, so nobody could approve a request | The owner runs `tinctura owner-link` and sets a code |
 | `OWNER_CODE_SET` | An owner code is set already, so there is no setup link | Nothing to do. If the code is forgotten, do the same as for `OWNER_CODE_DAMAGED` |
 | `OWNER_CODE_WRONG` | Only in the log: somebody entered a wrong owner code. For 5 seconds, no code is accepted | Ask the owner whether it was them. If not, see [the owner page](tools.md#the-owner-page) |
-| `PREVIEW_OUTDATED` | The value `confirm` does not belong to what the change would do now, for example because something else changed in between. Nothing was changed. On the owner page: something changed after the form was shown | Look at the new preview in the answer, and confirm that one. On the owner page, open the page again |
+| `PREVIEW_OUTDATED` | The value `confirm` does not belong to what the change would do now, for example because something else changed in between. Nothing was changed. On the owner page: something changed after the form was shown, or the request was answered or is older than 24 hours | Look at the new preview in the answer, and confirm that one. On the owner page, open the page again |
 | `REPORT_NOT_SAVED` | `tinctura report` cannot make its file in the current folder. Or a file with the same name is there already, and it was not changed | Run it again, in a folder where you can write |
 | `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time. For `owner-link`: no server uses the data folder, so there is no setup link | Start `tinctura serve`, or give the path of its socket with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder | Stop the other one first |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `pause`, `mcp`, `owner-link` or `serve` |
+| `TOO_MANY_REQUESTS` | 10 requests wait for the owner already | Ask the owner to answer them on the owner page |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `request`, `pause`, `mcp`, `owner-link` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
 
 ## From `tinctura doctor`

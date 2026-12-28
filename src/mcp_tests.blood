@@ -127,6 +127,8 @@ fn answers_of(root: str, tool: mcp.Tool, by_agent: bool) -> Vec<(u8, str)> needs
     let files = files_in(root)?
     let found: Vec<(u8, str)> = []
     for example in examples_of(tool)? {
+        // While any image is damaged, nobody can say what a delete would do.
+        if tool.name == "request" { let _ = save_version(root, "v3")? }
         let answers = with_checked_tools(root, { path =>
             let answers: Vec<(u8, str)> = []
             let ask = example.encode()
@@ -153,6 +155,7 @@ test "commands and tools answer the same" {
         defer dir.close() ?? ()
         let root = dir.path().clone()
         plant_store(root)?
+        save_code(root)?
         let changed: Vec<str> = []
         provide { Log.Files(root) } { for tool in agent_tools()? {
             let by_agent = answers_of(root, tool, true)?
@@ -172,7 +175,7 @@ test "commands and tools answer the same" {
             let refused = agent_call("/tmp/tinctura-none", tool.name, args.encode())?
             assert has_error(refused, "SERVER_NOT_RUNNING") && refused == run_json(tool.name, "/tmp/tinctura-none", options_of(tool, args)?)?
         } }
-        assert changed == ["doctor", "keep", "keep", "keep", "pause"]
+        assert changed == ["doctor", "keep", "keep", "keep", "request", "pause"]
     }
 }
 
@@ -264,6 +267,7 @@ test "answers match their schema" {
         defer dir.close() ?? ()
         let root = dir.path().clone()
         plant_store(root)?
+        save_code(root)?
         provide { Log.Files(root) } { for tool in agent_tools()? {
             let .Some(output) = tool.output_schema else { assert false }
             let schema = std.json.Value.parse(output.as_str())?

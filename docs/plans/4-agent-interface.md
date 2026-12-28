@@ -307,7 +307,7 @@ The setup form asks for the code twice, because a typing error would mean a rese
 
 - [x] **Step 2: Write the code.**
 - [x] **Step 3: Run the tests and commit** as `feat: let the owner decide on a local page`.
-- [ ] **Step 4: Stop.** The owner sets a code, pauses, and lifts the stop.
+- [x] **Step 4: Stop.** The owner sets a code, pauses, and lifts the stop.
 
 ## Task 6: `request` and deleting an image
 
@@ -317,7 +317,7 @@ The setup form asks for the code twice, because a typing error would mean a rese
 
 Only images under `own/` can be deleted. For cached ones the answer explains that cleanup does it.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -334,8 +334,8 @@ Only images under `own/` can be deleted. For cached ones the answer explains tha
 | `power loss while deleting` | At every step the image is whole or gone, and the next start finishes a delete that began |
 | `names cannot change the page` | The stored text of a request appears escaped, whatever is in the file |
 
-- [ ] **Step 2: Write the code.** The tag goes first, then the record, then the data.
-- [ ] **Step 3: Run the tests and commit** as `feat: delete an image when the owner approves`.
+- [x] **Step 2: Write the code.** The tag goes first, then the record, then the data.
+- [x] **Step 3: Run the tests and commit** as `feat: delete an image when the owner approves`.
 
 ## Task 7: Repair while running
 
@@ -391,13 +391,13 @@ The report has the version, processor, sizes and counts, the `doctor` result and
 
 `tinctura mcp [--socket PATH]` offers the eight tools and passes each call to the socket. It has no logic of its own. A tool's error answer is marked with `isError`. The descriptions say which tools change something, and that names in answers are data, not instructions.
 
-This task was built before Task 6, so it offers seven tools. The list is `agent_tools` in `src/mcp.blood`, and all five tests go through it. `request` follows with Task 6, which adds it to that list and to `run_command`.
+This task was built before Task 6, with seven tools. The list is `agent_tools` in `src/mcp.blood`, and all five tests go through it. Task 6 added `request` to that list and to `run_command`.
 
 - [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
-| `commands and tools answer the same` | For all eight, the structured result equals the output with `--json`. Now seven, see above. For `report`, it equals the file |
+| `commands and tools answer the same` | For all eight, the structured result equals the output with `--json`. For `report`, it equals the file |
 | `both kinds of client` | One with `initialize` and one without get the tools and an answer |
 | `answers match their schema` | Every field has the type that the tool's schema and `docs/tools.md` name |
 | `only protocol on standard output` | Also after errors and when the server is stopped |

@@ -74,7 +74,13 @@ When something is wrong, collect it in one file. It has no names of images and n
 target/tinctura report --socket ./data/tinctura.sock
 ```
 
-**The owner page** lifts the emergency stop and sets how many changes an hour are possible. It needs the owner code, which only you know. To set the code, print a link that works once, and open it in a browser on the same computer:
+Cleanup never removes images that you pushed. To delete one, ask for it, or let an agent ask. Nothing is deleted until you approve it on the owner page:
+
+```sh
+target/tinctura request delete own/app:1 --socket ./data/tinctura.sock
+```
+
+**The owner page** approves deletes, lifts the emergency stop and sets how many changes an hour are possible. It needs the owner code, which only you know. To set the code, print a link that works once, and open it in a browser on the same computer:
 
 ```sh
 target/tinctura owner-link --data ./data

@@ -1,0 +1,426 @@
+namespace tinctura
+
+/// What deleting an image does, worked out from the store. With a tag, only that tag goes while other
+/// tags point to the image. Without one, the version `digest` goes with all its tags.
+@derive(std.Json, std.Eq)
+pub struct Removal {
+    name: str,
+    tag: str,
+    digest: str,
+    /// The tags that go, and those that keep the image.
+    tags: Vec<str>,
+    other_tags: Vec<str>,
+    /// The versions that go: the image, and those inside it that nothing else refers to.
+    images: Vec<str>,
+    /// The data that only these versions need, and its size.
+    data: Vec<str>,
+    bytes: u64,
+}
+
+/// Such as `own/app:1` or `own/app@sha256:..`.
+fn delete_target(name: str, tag: str, digest: str) -> str { if tag == "" { "$name@$digest" } else { "$name:$tag" } }
+
+/// Works out what goes. Fails when anything is not as expected or cannot be read. Call this only while
+/// the list is locked.
+fn plan_removal(root: str, mut s: CatalogState, name: str, tag: str, d: Digest) -> Removal needs { std.sys.Fs } fails { Refused } {
+    let target = delete_target(name, tag, d.to_text())
+    if !is_own(name) || (try check_stored_name(name)).is_err() || (tag != "" && (try check_tag(tag)).is_err()) { fail not_deletable() }
+    try {
+        if tag != "" {
+            if read_tag(root, name, tag)? != d { fail Refused { code: "PREVIEW_OUTDATED", cause: "$target points to another image now than when this was asked for, so nothing was deleted", next: [Step { action: "request delete $target", needs: "operate" }] } }
+        }
+        let .Some(image) = s.images.lookup(image_key(name, d)) else { fail not_there(target) }
+        let users = count_users(root, mut s)?
+        let tags = tags_by_image(root, name)?
+        let here = tags.lookup(image_key(name, d)) ?? []
+        let others = if tag == "" { [] } else { here.filter { t => t != tag } }
+        let plan = Removal { name: name.clone(), tag: tag.clone(), digest: d.to_text(), tags: if tag == "" { here } else { [tag.clone()] }, other_tags: others, images: [], data: [], bytes: 0 }
+        if !plan.other_tags.is_empty() { return plan }
+        let going: Vec<CatalogImage> = [image]
+        for inside in only_inside(s, name, d, tags) { going.push(inside.clone()) }
+        let uses: Map<str, u64> = Map.new()
+        for one in going {
+            plan.images.push(one.digest.to_text())
+            for part in needs_of(root, mut s, one)? {
+                let key = part.to_text()
+                let before = uses.lookup(key) ?? 0
+                uses.insert(key.clone(), before + 1)
+                if before > 0 || !has_blob(root, part)? { continue }
+                plan.data.push(key)
+            }
+        }
+        // Other images, also cached ones, keep what they need.
+        plan.data = plan.data.filter { key => uses.lookup(key) == users.lookup(key) }
+        for key in plan.data { plan.bytes += std.sys.Fs.stat(blob_path(root, Digest.parse(key)?))?.len }
+        // The order in memory differs after a restart.
+        plan.images.sort()
+        plan.data.sort()
+        plan
+    } catch {
+        TagNotFound { .. } => fail not_there(target),
+        InDoubt { .. } | InvalidDigest { .. } | InvalidName { .. } | std.sys.IoError { .. } =>
+            fail Refused { code: "CHANGES_NOT_SAFE", cause: "Something in the store cannot be read, so nobody can say what other images need. Nothing was deleted", next: [Step { action: "status", needs: "read" }, Step { action: "doctor", needs: "read" }] },
+        Refused { code, cause, until, next } => fail Refused { code, cause, until, next },
+    }
+}
+
+fn not_deletable() -> Refused { Refused { code: "WRONG_USE", cause: "Only pushed images can be deleted, by a tag such as own/app:1 or by a checksum such as own/app@sha256:..", next: [Step { action: "images", needs: "read" }] } }
+
+fn not_there(target: str) -> Refused { Refused { code: "IMAGE_NOT_FOUND", cause: "$target is not stored, so nothing was deleted", next: [Step { action: "images", needs: "read" }] } }
+
+/// All tags of `name`, by the image that they point to. Unlike `read_tags`, it leaves nothing out.
+fn tags_by_image(root: str, name: str) -> Map<str, Vec<str>> needs { std.sys.Fs } fails { std.sys.IoError, InvalidName, InvalidDigest, TagNotFound } {
+    let found: Map<str, Vec<str>> = Map.new()
+    for tag in list_tags(root, name)? {
+        let key = image_key(name, read_tag(root, name, tag)?)
+        let known = found.lookup(key) ?? []
+        known.push(tag.clone())
+        found.insert(key, known)
+    }
+    found
+}
+
+/// The versions of `name` inside the index `d` that have no tag and are in no other version that stays.
+/// Docker pushes one for each processor.
+fn only_inside(s: CatalogState, name: str, d: Digest, tags: Map<str, Vec<str>>) -> Vec<CatalogImage> {
+    let inside: Vec<CatalogImage> = []
+    let staying: Vec<CatalogImage> = []
+    s.images.for_each() { key, image =>
+        if image.name == name && image.digest != d {
+            if !tags.contains(key) && refers_to(s, d, image.digest) { inside.push(image.clone()) } else { staying.push(image.clone()) }
+        }
+    }
+    inside.filter { i => !staying.any({ o => refers_to(s, o.digest, i.digest) }) }
+}
+
+/// The delete that began, while it is not finished. After power loss, the next start finishes it.
+const DELETING_FILE: str = "deleting.json"
+
+/// Deletes exactly what `shown` says, and returns how many bytes that freed. When anything differs by
+/// now, nothing goes. Call this only while the list is locked.
+fn remove_image(root: str, mut s: CatalogState, shown: Removal) -> u64 needs { Log, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let d = try { Digest.parse(shown.digest)? } catch { InvalidDigest { .. } => fail not_deletable() }
+    if (try finish_removal(root, mut s)).is_err() { fail not_finished() }
+    if plan_removal(root, mut s, shown.name, shown.tag, d)? != shown { fail old_form() }
+    try { std.sys.Fs.write_durable("$root/$DELETING_FILE", std.bytes.of_str(std.json.encode(shown)), .Stable)? } catch {
+        std.sys.IoError { path, .. } => {
+            // The file can be there although saving it failed.
+            if (try end_removal(root)).is_err() { fail not_finished() }
+            fail cannot_change(path)
+        }
+    }
+    try { carry_out(root, mut s, shown)? } catch { std.sys.IoError { .. } | InvalidDigest { .. } => fail not_finished() }
+}
+
+fn not_finished() -> Refused { Refused { code: "STORE_FAILED", cause: "A delete that the owner approved could not be finished, because the store cannot be written. Tinctura tries it again at its next start", next: [Step { action: "check the free space and the data folder", needs: "owner" }] } }
+
+/// First the tags, then the records, then the data. Each step survives power loss before the next one
+/// starts, so there is never an image without its data. It can start again after any step.
+fn carry_out(root: str, mut s: CatalogState, r: Removal) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InvalidDigest } {
+    remove_tags(root, r.name, r.tags, Digest.parse(r.digest)?)?
+    for image in r.images { forget_record(root, mut s, r.name, Digest.parse(image)?)? }
+    let freed: u64 = 0
+    // In doubt, the data stays until cleanup can say that nothing needs it.
+    if (try count_users(root, mut s)) is .Ok(users) {
+        let unused: Vec<Digest> = []
+        for key in r.data { if !users.contains(key) { unused.push(Digest.parse(key)?) } }
+        freed = remove_data(root, mut s, unused)?
+    }
+    end_removal(root)?
+    freed
+}
+
+fn end_removal(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists("$root/$DELETING_FILE")? { std.sys.Fs.remove("$root/$DELETING_FILE")? }
+    flush_folder(root)?
+}
+
+/// Finishes a delete that was interrupted. A push waits for this, so that it is never deleted later.
+fn finish_removal(root: str, mut s: CatalogState) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists("$root/$DELETING_FILE")? { return }
+    try {
+        let r = std.json.decode<Removal>(std.sys.Fs.read_text("$root/$DELETING_FILE")?)?
+        check_stored_name(r.name)?
+        if !is_own(r.name) { fail InvalidName { text: r.name.clone() } }
+        let _ = carry_out(root, mut s, r)?
+        let _ = log_change(Change { user: SELF, via: SELF, action: DELETE, target: delete_target(r.name, r.tag, r.digest), result: "done, after it was interrupted" })
+    } catch {
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        std.Malformed { .. } | std.json.Bad { .. } | InvalidName { .. } | InvalidDigest { .. } => {
+            // Tinctura did not write this, so nothing is deleted.
+            log_event(Event { event: "delete not finished", about: DELETING_FILE, code: "STORE_FAILED" })
+            end_removal(root)?
+        }
+    }
+}
+
+/// What goes, for the preview, the page and the log.
+fn delete_lines(r: Removal) -> Vec<str> {
+    let lines: Vec<str> = []
+    if r.tag != "" { lines.push("The tag ${r.name}:${r.tag} is removed. It points to ${r.digest}") } else if !r.tags.is_empty() { lines.push("These tags are removed: ${tag_list(r.name, r.tags)}") }
+    if !r.other_tags.is_empty() {
+        lines.push("The image stays, because other tags point to it: ${tag_list(r.name, r.other_tags)}")
+        return lines
+    }
+    lines.push("The image ${r.name}@${r.digest} is deleted, and nobody can pull it any more")
+    if r.images.len() > 1 { lines.push("With it go ${r.images.len() - 1} images inside it, such as those for each processor") }
+    lines.push(if r.bytes == 0 { "This frees nothing, because other images need the same data" } else { "This frees ${size_text(r.bytes)}, exactly ${r.bytes} bytes. Data that was pushed or pulled in the last hour stays until that hour is over" })
+    lines
+}
+
+const LISTED_TAGS: u64 = 100
+
+fn tag_list(name: str, tags: [str]) -> str {
+    let shown: Vec<str> = []
+    for i in 0..std.num.min(tags.len(), LISTED_TAGS) { shown.push("$name:${tags[i]}") }
+    let more = if tags.len() > LISTED_TAGS { " and ${tags.len() - LISTED_TAGS} more" } else { "" }
+    "${std.text.join(shown, ", ")}$more"
+}
+
+/// Somebody asks the owner to delete an image. The file can say anything, so what follows from it is
+/// always worked out again from the store.
+@derive(std.Json)
+struct DeleteRequest {
+    number: u64,
+    /// When it was made, by the time of day and by the clock that nobody can set.
+    time: str,
+    clock: u64,
+    user: str,
+    name: str,
+    /// Empty when the whole version goes.
+    tag: str,
+    digest: str,
+}
+
+/// What `<data>/requests.json` holds. `last` is the last number that was given.
+@derive(std.Json)
+struct RequestList { last: u64, waiting: Vec<DeleteRequest> }
+
+const REQUESTS_FILE: str = "requests.json"
+const MAX_REQUESTS_FILE: u64 = 65_536
+/// How many requests can wait for the owner.
+const MAX_REQUESTS: u64 = 10
+
+/// Asking for a delete, the owner's yes and the owner's no, as the log calls them.
+const ASK_DELETE: str = "request delete"
+const DELETE: str = "delete"
+const REFUSE_DELETE: str = "refuse delete"
+
+/// The requests that still wait. One that is too old is left out.
+fn read_requests(root: str) -> RequestList needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let list = try { std.json.decode<RequestList>(std.sys.Fs.read_regular_bounded_nofollow("$root/$REQUESTS_FILE", MAX_REQUESTS_FILE)?.to_str()?)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => return RequestList { last: 0, waiting: [] },
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => fail no_requests(),
+    }
+    list.waiting = list.waiting.filter { r => is_waiting(r) }
+    list
+}
+
+fn no_requests() -> Refused { Refused { code: "CHANGES_NOT_SAFE", cause: "The list of requests in $REQUESTS_FILE cannot be read or written, so nothing was changed", next: [Step { action: "check the free space, or remove $REQUESTS_FILE from the data folder", needs: "owner" }] } }
+
+/// Whether a request is less than 24 hours old by both clocks. One from the future is not.
+fn is_waiting(r: DeleteRequest) -> bool needs { std.sys.Clock } {
+    let .Ok(asked) = try std.time.parse_rfc3339(r.time) else { return false }
+    let wall = std.sys.Clock.wall().ns
+    let now = std.sys.Clock.now()
+    // This clock starts again with the computer. Then the request is at least as old as that.
+    let age = if now >= r.clock { now - r.clock } else { now }
+    asked.ns <= wall && asked.ns > wall - DAY.to_i64() && age < DAY
+}
+
+fn save_requests(root: str, list: RequestList) needs { std.sys.Fs } fails { Refused } {
+    if (try save_choice(root, REQUESTS_FILE, std.json.encode(list))).is_err() { fail no_requests() }
+}
+
+/// What `request` takes.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct RequestArgs {
+    @std.Json(omit_empty)
+    delete: Option<str> = .None,
+}
+
+/// The image that somebody wants to delete. The tag is empty when the whole version goes.
+struct Wanted { name: str, tag: str, digest: Digest }
+
+/// Reads `own/app:1` or `own/app@sha256:..`.
+fn read_wanted(root: str, text: str) -> Wanted needs { std.sys.Fs } fails { Refused } {
+    let halves = text.split("@")
+    let (name, tag) = split_tag(halves[0])
+    if halves.len() > 2 || (halves.len() == 2) != (tag == "") { fail not_deletable() }
+    try {
+        if halves.len() == 1 { check_tag(tag)? }
+        if read_name(name, .None)? is .Cached { .. } {
+            fail Refused { code: "WRONG_USE", cause: "Only pushed images can be deleted. Tinctura removes pulled images by itself when it needs the space, unless they are kept", next: [Step { action: "keep --remove NAME:TAG", needs: "operate" }] }
+        }
+        Wanted { name, tag: tag.clone(), digest: if halves.len() == 2 { Digest.parse(halves[1])? } else { read_tag(root, name, tag)? } }
+    } catch {
+        InvalidName { .. } | UpstreamNotAllowed { .. } => fail not_deletable(),
+        InvalidDigest { .. } => if halves.len() == 2 { fail not_deletable() } else { fail Refused { code: "TAG_DAMAGED", cause: "The tag $text cannot be read", next: [Step { action: "doctor", needs: "read" }] } },
+        TagNotFound { .. } => fail not_there(text),
+        std.sys.IoError { path, .. } => fail cannot_change(path),
+        Refused { code, cause, until, next } => fail Refused { code, cause, until, next },
+    }
+}
+
+fn is_same(r: DeleteRequest, w: Wanted) -> bool { r.name == w.name && r.tag == w.tag && r.digest == w.digest.to_text() }
+
+fn plan_request(root: str, wanted: Result<Wanted, Refused>) -> Result<Effects, Refused> needs { Catalog, std.sys.Fs, std.sys.Clock } {
+    try {
+        let w = match wanted {
+            .Ok(found) => found,
+            .Err(why) => fail why.clone(),
+        }
+        match read_owner(root) {
+            .Set { .. } => {}
+            .NotSet => fail Refused { code: "OWNER_CODE_NOT_SET", cause: "The owner has not set an owner code, so nobody could approve this", next: [Step { action: "run owner-link on the server and set a code", needs: "owner" }] },
+            .Damaged => fail Refused { code: "OWNER_CODE_DAMAGED", cause: "The owner code cannot be read, so nobody could approve this", next: [Step { action: RESET_STEP, needs: "owner" }] },
+        }
+        let waiting = read_requests(root)?.waiting
+        let lines: Vec<str> = []
+        // The same request again changes nothing.
+        if !waiting.any({ r => is_same(r, w) }) {
+            if waiting.len() >= MAX_REQUESTS { fail Refused { code: "TOO_MANY_REQUESTS", cause: "$MAX_REQUESTS requests wait for the owner already", next: [Step { action: "ask the owner to answer them on the owner page", needs: "owner" }] } }
+            lines.push("The owner is asked on the owner page. Nothing is deleted unless the owner approves this within 24 hours:")
+            for line in delete_lines(Catalog.removal(w.name, w.tag, w.digest)?) { lines.push(line.clone()) }
+        }
+        Effects { action: ASK_DELETE, target: delete_target(w.name, w.tag, w.digest.to_text()), lines }
+    }
+}
+
+fn add_request(root: str, who: Caller, wanted: Result<Wanted, Refused>) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let .Ok(w) = wanted else { return }
+    let list = read_requests(root)?
+    list.last += 1
+    list.waiting.push(DeleteRequest { number: list.last, time: std.time.format_rfc3339(std.sys.Clock.wall()), clock: std.sys.Clock.now(), user: who.user.clone(), name: w.name.clone(), tag: w.tag.clone(), digest: w.digest.to_text() })
+    save_requests(root, list)?
+}
+
+/// A request that waits, as tools see it.
+@derive(std.Json, std.JsonSchema)
+struct WaitingRequest { number: u64, image: str, digest: str, by: str, time: str }
+
+/// The answer to `request` without a preview. `number` is the request that was asked for.
+@derive(std.Json, std.JsonSchema)
+struct RequestReport {
+    v: u64,
+    ok: bool,
+    changed: bool,
+    @std.Json(omit_empty)
+    number: Option<u64>,
+    page: str,
+    waiting: Vec<WaitingRequest>,
+    @std.Json(omit_empty)
+    warnings: Vec<str>,
+    @std.Json(omit_empty)
+    next: Vec<Step>,
+}
+
+/// Answers `request`: without an image with what waits, and otherwise with what `change` says. `page` is
+/// the address of the owner page.
+fn request_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, call: ToolCall) -> str needs { Catalog, Log, std.sys.Fs, std.sys.Clock } {
+    let args = try { std.json.decode<RequestArgs>(if call.args == "" { "{}" } else { call.args.clone() })? } catch { std.json.Bad { .. } => return wrong_call("request takes delete, an image such as own/app:1 or own/app@sha256:..") }
+    let page = std.sync.Shared.with_mutex<ManageState, str>(state) { mut s => s.page.clone() }
+    let .Some(image) = args.delete else { return request_report(root, page, .None, false, []) }
+    let wanted: Result<Wanted, Refused> = try read_wanted(root, image)
+    let result = change(root, state, who, call.confirm, .None, { => plan_request(root, wanted) }, { => try add_request(root, who, wanted) })
+    match result {
+        .Done { is_logged, .. } => request_report(root, page, .Some(wanted), true, if is_logged { [] } else { [NOT_LOGGED] }),
+        .Unchanged => request_report(root, page, .Some(wanted), false, []),
+        _ => change_answer(result, "request delete $image"),
+    }
+}
+
+fn request_report(root: str, page: str, wanted: Option<Result<Wanted, Refused>>, changed: bool, warnings: Vec<str>) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let waiting = try { read_requests(root)?.waiting } catch { Refused { code, cause, until, next } => return change_answer(.Refused { why: Refused { code, cause, until, next } }, "") }
+    let number: Option<u64> = .None
+    if wanted is .Some(.Ok(w)) { for r in waiting { if is_same(r, w) { number = .Some(r.number) } } }
+    std.json.encode(RequestReport {
+        v: 1,
+        ok: true,
+        changed,
+        number,
+        page: page.clone(),
+        waiting: waiting.map { r => WaitingRequest { number: r.number, image: delete_target(r.name, r.tag, r.digest), digest: r.digest.clone(), by: r.user.clone(), time: r.time.clone() } },
+        warnings: warnings.clone(),
+        next: if waiting.is_empty() { [] } else { [Step { action: "ask the owner to open the owner page from their own bookmark and answer", needs: "owner" }] },
+    })
+}
+
+/// The report for people. Names in the file can be anything, so they are quoted.
+fn request_text(r: RequestReport) -> str {
+    let lines: Vec<str> = []
+    if r.number is .Some(number) { lines.push(if r.changed { "The owner is asked. This is request $number" } else { "The owner is asked already. This is request $number" }) }
+    if r.waiting.is_empty() { lines.push("No requests wait for the owner") }
+    for one in r.waiting { lines.push("Request ${one.number}: delete ${quoted(one.image)}, asked by ${quoted(one.by)} at ${quoted(one.time)}") }
+    for warning in r.warnings { lines.push("Warning: $warning") }
+    if !r.waiting.is_empty() { lines.push("The owner answers at ${r.page}") }
+    std.text.join(lines, "\n")
+}
+
+/// A request as the owner page shows it. Its texts can come from outside.
+@derive(std.Json)
+pub struct ShownRequest {
+    number: u64,
+    time: str,
+    user: str,
+    target: str,
+    /// What an approval does, or `.None` when it is not possible. Then `problem` says why.
+    removal: Option<Removal>,
+    problem: str,
+}
+
+/// A form has this of what the page showed: the whole action with all its effects.
+fn ShownRequest.checksum(r: ShownRequest) -> str { Digest.of(std.json.encode(r)).hex() }
+
+fn show_request(r: DeleteRequest) -> (ShownRequest, Option<Refused>) needs { Catalog } {
+    let shown = ShownRequest { number: r.number, time: r.time.clone(), user: r.user.clone(), target: delete_target(r.name, r.tag, r.digest), removal: .None, problem: "" }
+    let why: Option<Refused> = .None
+    try { shown.removal = .Some(Catalog.removal(r.name, r.tag, Digest.parse(r.digest)?)?) } catch {
+        InvalidDigest { .. } => why = .Some(not_deletable()),
+        Refused { code, cause, until, next } => why = .Some(Refused { code, cause, until, next }),
+    }
+    if why is .Some(refused) { shown.problem = refused.cause.clone() }
+    (shown, why)
+}
+
+fn shown_requests(root: str) -> Vec<ShownRequest> needs { Catalog, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let shown: Vec<ShownRequest> = []
+    for r in read_requests(root)?.waiting {
+        let (now, _) = show_request(r)
+        shown.push(now)
+    }
+    shown
+}
+
+fn old_form() -> Refused { Refused { code: "PREVIEW_OUTDATED", cause: "Something changed after this form was shown, so it did nothing", next: [Step { action: "open the owner page again", needs: "owner" }] } }
+
+/// The request that a form answers, as it is now. Fails unless that is exactly what the page showed.
+fn answered_request(root: str, number: str, shown: str, approves: bool) -> ShownRequest needs { Catalog, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let wanted = std.num.parse_u64(number) ?? 0
+    for r in read_requests(root)?.waiting {
+        if r.number != wanted { continue }
+        let (now, why) = show_request(r)
+        if approves && why is .Some(refused) { fail refused.clone() }
+        if now.checksum() != shown { fail old_form() }
+        return now
+    }
+    fail Refused { code: "PREVIEW_OUTDATED", cause: "This request does not wait any more. It was answered, or it is older than 24 hours. Nothing was done", next: [Step { action: "open the owner page again", needs: "owner" }] }
+}
+
+fn plan_answer(root: str, number: str, shown: str, approves: bool) -> Result<Effects, Refused> needs { Catalog, std.sys.Fs, std.sys.Clock } {
+    try {
+        let r = answered_request(root, number, shown, approves)?
+        let lines: Vec<str> = if r.removal is .Some(removal) && approves { delete_lines(removal) } else { ["Request ${r.number} is refused, so nothing is deleted"] }
+        Effects { action: if approves { DELETE } else { REFUSE_DELETE }, target: r.target.clone(), lines }
+    }
+}
+
+/// Carries out the answer. The request goes first, so that no approval works twice.
+fn answer_request(root: str, number: str, shown: str, approves: bool) needs { Catalog, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let r = answered_request(root, number, shown, approves)?
+    let list = read_requests(root)?
+    list.waiting = list.waiting.filter { one => one.number != r.number }
+    save_requests(root, list)?
+    if approves && r.removal is .Some(removal) { let _ = Catalog.remove(removal)? }
+}
