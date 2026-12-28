@@ -12,6 +12,8 @@ pub struct Removal {
     other_tags: Vec<str>,
     /// The versions that go: the image, and those inside it that nothing else refers to.
     images: Vec<str>,
+    /// The images that stay and have the image, or one inside it. Through them, it can still be pulled.
+    also_in: Vec<str>,
     /// The data that only these versions need, and its size.
     data: Vec<str>,
     bytes: u64,
@@ -34,7 +36,7 @@ fn plan_removal(root: str, mut s: CatalogState, name: str, tag: str, d: Digest) 
         let tags = tags_by_image(root, name)?
         let here = tags.lookup(image_key(name, d)) ?? []
         let others = if tag == "" { [] } else { here.filter { t => t != tag } }
-        let plan = Removal { name: name.clone(), tag: tag.clone(), digest: d.to_text(), tags: if tag == "" { here } else { [tag.clone()] }, other_tags: others, images: [], data: [], bytes: 0 }
+        let plan = Removal { name: name.clone(), tag: tag.clone(), digest: d.to_text(), tags: if tag == "" { here } else { [tag.clone()] }, other_tags: others, images: [], also_in: [], data: [], bytes: 0 }
         if !plan.other_tags.is_empty() { return plan }
         let going: Vec<CatalogImage> = [image]
         for inside in only_inside(s, name, d, tags) { going.push(inside.clone()) }
@@ -52,8 +54,14 @@ fn plan_removal(root: str, mut s: CatalogState, name: str, tag: str, d: Digest) 
         // Other images, also cached ones, keep what they need.
         plan.data = plan.data.filter { key => uses.lookup(key) == users.lookup(key) }
         for key in plan.data { plan.bytes += std.sys.Fs.stat(blob_path(root, Digest.parse(key)?))?.len }
+        let all_inside = manifests_in(s, d)
+        s.images.for_each() { key, other =>
+            let goes = other.name == name && plan.images.contains(other.digest.to_text())
+            if !goes && manifests_in(s, other.digest).items_view().any({ one => all_inside.contains(one) }) { plan.also_in.push(key.clone()) }
+        }
         // The order in memory differs after a restart.
         plan.images.sort()
+        plan.also_in.sort()
         plan.data.sort()
         plan
     } catch {
@@ -157,23 +165,25 @@ fn finish_removal(root: str, mut s: CatalogState) needs { Log, std.sys.Fs, std.s
 /// What goes, for the preview, the page and the log.
 fn delete_lines(r: Removal) -> Vec<str> {
     let lines: Vec<str> = []
-    if r.tag != "" { lines.push("The tag ${r.name}:${r.tag} is removed. It points to ${r.digest}") } else if !r.tags.is_empty() { lines.push("These tags are removed: ${tag_list(r.name, r.tags)}") }
+    if r.tag != "" { lines.push("The tag ${r.name}:${r.tag} is removed. It points to ${r.digest}") } else if !r.tags.is_empty() { lines.push("These tags are removed: ${short_list(r.tags.map { t => "${r.name}:$t" })}") }
     if !r.other_tags.is_empty() {
-        lines.push("The image stays, because other tags point to it: ${tag_list(r.name, r.other_tags)}")
+        lines.push("The image stays, because other tags point to it: ${short_list(r.other_tags.map { t => "${r.name}:$t" })}")
         return lines
     }
-    lines.push("The image ${r.name}@${r.digest} is deleted, and nobody can pull it any more")
+    if r.also_in.is_empty() { lines.push("The image ${r.name}@${r.digest} is deleted, and nobody can pull it any more") } else {
+        lines.push("The image ${r.name}@${r.digest} is deleted, but it or an image inside it can still be pulled by its checksum, because these images have it too: ${short_list(r.also_in)}")
+    }
     if r.images.len() > 1 { lines.push("With it go ${r.images.len() - 1} images inside it, such as those for each processor") }
     lines.push(if r.bytes == 0 { "This frees nothing, because other images need the same data" } else { "This frees ${size_text(r.bytes)}, exactly ${r.bytes} bytes. Data that was pushed or pulled in the last hour stays until that hour is over" })
     lines
 }
 
-const LISTED_TAGS: u64 = 100
+const LISTED: u64 = 100
 
-fn tag_list(name: str, tags: [str]) -> str {
+fn short_list(names: [str]) -> str {
     let shown: Vec<str> = []
-    for i in 0..std.num.min(tags.len(), LISTED_TAGS) { shown.push("$name:${tags[i]}") }
-    let more = if tags.len() > LISTED_TAGS { " and ${tags.len() - LISTED_TAGS} more" } else { "" }
+    for i in 0..std.num.min(names.len(), LISTED) { shown.push(names[i].clone()) }
+    let more = if names.len() > LISTED { " and ${names.len() - LISTED} more" } else { "" }
     "${std.text.join(shown, ", ")}$more"
 }
 
