@@ -173,7 +173,8 @@ two_hours_later() {
     sudo find "$DATA/blobs" "$DATA/images" -type f -exec sh -c 'for f; do touch -d "@$(($(stat -c %Y "$f") - 7200))" "$f"; done' sh {} +
     start_tinctura
 }
-used() { sudo du -sb --exclude=.store.lock --exclude=.keep.lock "$DATA/blobs" "$DATA/uploads" "$DATA/quarantine" 2> /dev/null | awk '{ sum += $1 } END { print sum }'; }
+# `du` fails when a file disappears while it looks, which is normal here.
+used() { { sudo du -sb "$DATA/blobs" "$DATA/uploads" "$DATA/quarantine" 2> /dev/null || true; } | awk '{ sum += $1 } END { print sum }'; }
 push_random() {
     head -c "$2" /dev/urandom > "$WORK/big/data"
     docker build -q -t "$LOCAL/own/$1:1" "$WORK/big" > /dev/null
