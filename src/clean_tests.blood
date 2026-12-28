@@ -1,0 +1,411 @@
+namespace tinctura
+
+/// A disk of 1,000 GB with this much free.
+layer Disk.False(free: u64): Disk {
+    fn size() -> DiskSize fails { std.sys.IoError } { DiskSize { total: 1000 * GB, free } }
+}
+
+const CACHED: str = "docker.io/library/app"
+
+/// Saves an image for one processor. Images with the same `cpu` share a layer.
+fn add_app(root: str, name: str, version: str, cpu: str) needs { Catalog, std.sys.Fs } fails { std.sys.IoError, InvalidName, NotStored, BadManifest, DigestMismatch } {
+    for file in image_files(version, cpu) { let _ = save_bytes(root, "u", file)? }
+    Catalog.add(name, .Some(version.clone()), manifest_of(version, cpu))?
+}
+
+fn manifest_of(version: str, cpu: str) -> Digest { Digest.of(image_files(version, cpu)[3]) }
+
+fn tag_of(root: str, name: str, tag: str) -> Option<Digest> needs { std.sys.Fs } {
+    let found: Option<Digest> = try read_tag(root, name, tag)
+    found
+}
+
+/// How many of the four files of an image are stored with the right content.
+fn files_left(root: str, version: str, cpu: str) -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    for file in image_files(version, cpu) { if (std.sys.Fs.read_text(blob_path(root, Digest.of(file))) ?? "") == file { count += 1 } }
+    count
+}
+
+fn size_of(version: str, cpu: str) -> u64 {
+    let size: u64 = 0
+    for file in image_files(version, cpu) { size += file.len() }
+    size
+}
+
+fn set_limit(root: str, bytes: u64, images: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kept: Vec<str> = []
+    for image in images { kept.push(image.clone()) }
+    std.sys.write_text("$root/keep.json", std.json.encode(KeepList { limit: .Some(bytes), images: kept }))?
+}
+
+fn wait_minutes(minutes: i64) needs { std.sys.Clock.TestControl } { std.sys.Clock.Test.advance(std.time.seconds(minutes * 60)) }
+
+/// Whether room for `bytes` was refused. Otherwise it is given back at once.
+fn has_no_room(bytes: u64) -> bool needs { Space } fails { std.sys.IoError } {
+    try {
+        Space.reserve(bytes)?
+        Space.release(bytes)
+        false
+    } catch {
+        DiskFull { .. } => true,
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+}
+
+/// Makes everything in the store look as if it was last used two hours ago.
+fn make_old(root: str) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let waiting: Vec<str> = ["$root/blobs", "$root/images"]
+    let then = std.time.Timestamp { ns: std.sys.Clock.wall().ns - 2 * HOUR.to_i64() }
+    while (try waiting.pop()) is .Ok(folder) {
+        if !std.sys.Fs.exists(folder)? { continue }
+        for entry in std.sys.Fs.list(folder)? {
+            let path = "$folder/${entry.name}"
+            if entry.kind == .Dir { waiting.push(path) } else { std.sys.Fs.set_times(path, .Omit, .At { value: then })? }
+        }
+    }
+}
+
+test "cleanup follows the table" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+        add_app("/data", "own/app", "own", "a")?
+        add_app("/data", CACHED, "kept", "b")?
+        add_app("/data", CACHED, "old", "c")?
+        wait_minutes(10)
+        add_app("/data", CACHED, "new", "d")?
+        let broken = save_bytes("/data", "u", "left by a broken push")?
+        let own = size_of("own", "a")
+        let kept = size_of("kept", "b")
+        let all = own + kept + size_of("old", "c") + size_of("new", "d")
+        let limit = all + 100
+        set_limit("/data", limit, ["$CACHED:kept"])?
+        // Data that is new stays, because its image may still follow.
+        Space.tidy()
+        assert has_blob("/data", broken)?
+        wait_minutes(120)
+        Space.tidy()
+        assert !has_blob("/data", broken)?
+        assert Space.state()? == SpaceState { used: all, limit }
+        // New data fits.
+        assert !has_no_room(100)?
+        assert files_left("/data", "old", "c") == 4 && files_left("/data", "new", "d") == 4
+        // It does not fit, so the oldest image goes.
+        assert !has_no_room(101)?
+        assert files_left("/data", "old", "c") == 0 && files_left("/data", "new", "d") == 4
+        assert tag_of("/data", CACHED, "old").is_none()
+        // Used in the last hour.
+        Catalog.used(CACHED, manifest_of("new", "d"))
+        assert has_no_room(limit - own - kept)?
+        assert files_left("/data", "new", "d") == 4
+        // A push asked for one of its layers in the last hour.
+        wait_minutes(120)
+        let layer = Digest.of(image_files("new", "d")[1])
+        Catalog.asked(layer)
+        assert has_no_room(limit - own - kept)?
+        assert files_left("/data", "new", "d") == 1 && has_blob("/data", layer)?
+        wait_minutes(120)
+        assert !has_no_room(limit - own - kept)?
+        assert !has_blob("/data", layer)?
+        // Own and kept images never go.
+        assert has_no_room(limit - own - kept + 1)?
+        assert files_left("/data", "own", "a") == 4 && files_left("/data", "kept", "b") == 4
+        assert Space.state()? == SpaceState { used: own + kept, limit }
+    }
+}
+
+test "the oldest goes first" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+        // The names are in another order than the last uses.
+        let versions = "v4 v2 v5 v1 v3".split(" ")
+        let all: u64 = 0
+        for version in versions {
+            add_app("/data", CACHED, version, version)?
+            all += size_of(version, version)
+            wait_minutes(10)
+        }
+        wait_minutes(120)
+        set_limit("/data", all, [])?
+        assert !has_no_room(size_of("v4", "v4") + 1)?
+        let left: Vec<u64> = versions.map { v => files_left("/data", v, v) }
+        assert left == [0, 0, 4, 4, 4]
+    }
+}
+
+test "something too large removes nothing" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+        add_app("/data", CACHED, "v1", "a")?
+        wait_minutes(120)
+        set_limit("/data", 5000, [])?
+        assert has_no_room(5001)? && has_no_room(std.u64.MAX)?
+        assert files_left("/data", "v1", "a") == 4
+    }
+}
+
+test "shared layers stay" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        break_upstream(fake, .Some(.Unreachable { cause: "offline" }))
+        let first = save_version(root, "v1")?
+        let second = save_version(root, "v2")?
+        set_tag(root, CACHED, "1", first)?
+        set_tag(root, CACHED, "2", second)?
+        provide { Registry.False(fake.share()), Catalog.Files(root) } { Catalog.load() }
+        make_old(root)?
+        std.sys.Fs.set_times(record_path(root, CACHED, first), .Omit, .At { value: std.time.Timestamp { ns: 5 } })?
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+            Catalog.load()
+            assert Catalog.remove_oldest() is .Some(freed) && freed > 0
+            let results = with_cache() { => (get("manifests/1").0, pull("2", "v2", "arm64")) }
+            assert results.0 != 200 && results.1 == ""
+            assert files_left(root, "v1", "arm64") == 1 && counts(fake).0 == 0
+        }
+    }
+}
+
+test "a damaged manifest protects its layers" {
+    let fake = no_upstream()
+    defer free_fake(move fake)
+    provide { std.sys.MemFs, std.sys.Clock.Test, Registry.False(fake.share()), Disk.False(500 * GB) } {
+        provide { Catalog.Files("/data") } {
+            add_app("/data", "own/app", "own", "a")?
+            add_app("/data", CACHED, "old", "c")?
+        }
+        let broken = save_bytes("/data", "u", "left by a broken push")?
+        std.sys.write_text(blob_path("/data", manifest_of("own", "a")), "damaged")?
+        wait_minutes(120)
+        set_limit("/data", 5000, [])?
+        provide { Catalog.Files("/data"), Space.Limited("/data") } {
+            Catalog.load()
+            Space.tidy()
+            assert has_no_room(4999)?
+            assert has_blob("/data", broken)? && files_left("/data", "old", "c") == 4 && files_left("/data", "own", "a") == 3
+            assert log_of(fake).contains("\"event\":\"cleanup stopped\",\"about\":\"own/app@${manifest_of("own", "a").to_text()}\"")
+        }
+        // The same when it is lost instead of damaged.
+        std.sys.Fs.remove(blob_path("/data", manifest_of("own", "a")))?
+        provide { Catalog.Files("/data"), Space.Limited("/data") } {
+            Catalog.load()
+            Space.tidy()
+            assert has_no_room(4999)?
+            assert has_blob("/data", broken)? && files_left("/data", "old", "c") == 4 && files_left("/data", "own", "a") == 3
+        }
+    }
+}
+
+test "a damaged keep list stops cleanup" {
+    for text in ["", "{", "{\"limit\":0,\"images\":[]}", "{\"images\":[\"../x:1\"]}", "{\"images\":[\"docker.io/library/app\"]}", "{\"images\":7}"] {
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        provide { std.sys.MemFs, std.sys.Clock.Test, Registry.False(fake.share()), Disk.False(GB), Catalog.Files("/data"), Space.Limited("/data") } {
+            add_app("/data", CACHED, "old", "c")?
+            let broken = save_bytes("/data", "u", "left by a broken push")?
+            wait_minutes(120)
+            std.sys.write_text("/data/keep.json", text)?
+            Space.tidy()
+            assert has_no_room(size_of("old", "c"))?
+            assert has_blob("/data", broken)? && files_left("/data", "old", "c") == 4
+            assert log_of(fake).contains("KEEP_LIST_DAMAGED")
+        }
+    }
+}
+
+test "a layer that Docker skips stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+        add_app("/data", CACHED, "v1", "a")?
+        wait_minutes(120)
+        let files = image_files("v1", "a")
+        for file in files.slice(0, 3) {
+            assert own_reply("/data", .Layer { name: "own/app", digest: Digest.of(file) }, .None)?.status == 200
+        }
+        assert Catalog.remove_oldest().is_some()
+        let _ = Catalog.remove_leftovers()
+        assert files_left("/data", "v1", "a") == 3
+        assert push_manifest("own/app/manifests/1", files[3], OCI_IMAGE).status == 201
+        wait_minutes(120)
+        let _ = Catalog.remove_leftovers()
+        assert Catalog.remove_oldest().is_none() && files_left("/data", "v1", "a") == 4
+    }
+}
+
+test "an image being pulled stays" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        break_upstream(fake, .Some(.Unreachable { cause: "offline" }))
+        let version = save_version(root, "v1")?
+        set_tag(root, CACHED, "1", version)?
+        provide { Registry.False(fake.share()), Catalog.Files(root) } { Catalog.load() }
+        make_old(root)?
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+            Catalog.load()
+            let results = with_cache() { =>
+                let first = get("manifests/1").0
+                let removed = Catalog.remove_oldest()
+                let freed = Catalog.remove_leftovers()
+                (first, removed.is_none(), freed, pull("1", "v1", "amd64"))
+            }
+            assert results == (200, true, 0, "")
+        }
+    }
+}
+
+test "the limit holds while many save" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layers: Vec<str> = []
+        for i in 0..8 { layers.push("$i${sample_data(100000)}") }
+        let fake = new_fake(layers)
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()), Catalog.Files(root) } { add_app(root, CACHED, "old", "a")? }
+        make_old(root)?
+        let limit: u64 = 450_000
+        set_limit(root, limit, [])?
+        provide { Registry.False(fake.share()), Disk.False(500 * GB), Catalog.Files(root), Space.Limited(root), Downloads.Live(root), Site.Cache(root) } {
+            Catalog.load()
+            let (saved, most) = with_cache() { => save_at_once(root, layers) }
+            assert saved > 0 && saved <= 4 && most <= limit && most > 100_000
+            assert files_left(root, "old", "a") == 0
+            // Everything that was reserved is given back or stored.
+            assert Space.state()?.used == size_below("$root/blobs")? && count_files("$root/uploads")? == 0
+        }
+    }
+}
+
+/// Downloads the first four layers and pushes the others, all at once. Returns how many were saved
+/// and the most bytes that were in the store.
+fn save_at_once(root: str, layers: [str]) -> (u64, u64) needs { Site, Downloads, std.sys.Fs, std.tasks.Tasks } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+        for i in 0..layers.len() {
+            tasks.push_linear(fork { if i < 4 { get("blobs/${Digest.of(layers[i]).to_text()}").0 == 200 } else { push_whole(layers[i]) } })
+        }
+        let most: u64 = 0
+        for _ in 0..100 {
+            most = std.num.max(most, (size_below("$root/blobs") ?? 0) + (size_below("$root/uploads") ?? 0))
+            pause()
+        }
+        let saved: u64 = 0
+        Vec.drain_with<std.tasks.Task<bool, std.tasks.NoError>>(move tasks) { move t => if t.join_ok() { saved += 1 } }
+        (saved, most)
+    }
+}
+
+/// Pushes a layer in small pieces, and returns whether it was stored.
+fn push_whole(layer: str) -> bool needs { Site } {
+    let data = std.bytes.of_str(layer)
+    let address = header_of(Site.receive(push_request(.Post, "/v2/own/app/blobs/uploads/", .None)) { => .Ok(.None) }.headers, "Location")
+    let at: u64 = 0
+    let reply = Site.receive(push_request(.Put, "$address?digest=${Digest.of(layer).to_text()}", .None)) { =>
+        if at >= data.len() { return .Ok(.None) }
+        let end = std.num.min(at + 10000, data.len())
+        let piece = data.slice(at, end)
+        at = end
+        pause()
+        .Ok(.Some(piece))
+    }
+    reply.status == 201
+}
+
+test "a full store still serves" {
+    let fake = no_upstream()
+    defer free_fake(move fake)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Registry.False(fake.share()), Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+        add_app("/data", "own/app", "own", "a")?
+        wait_minutes(120)
+        set_limit("/data", size_of("own", "a"), [])?
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = start(uploads, "own/app")
+        let refused = push(uploads, .Patch, address, .None, ["new data"], false)
+        assert refused.status == 507 && has_code(refused, "DISK_LIMIT_REACHED")
+        assert asked_range(uploads, address) == "404" && count_files("/data/uploads")? == 0
+        assert log_of(fake).contains("DISK_LIMIT_REACHED")
+        let files = image_files("own", "a")
+        for file in files { assert own_reply("/data", .Layer { name: "own/app", digest: Digest.of(file) }, .None)?.status == 200 }
+        assert own_reply("/data", .Tag { name: "own/app", tag: "own" }, .None)?.status == 200
+        assert push_manifest("own/app/manifests/again", files[3], OCI_IMAGE).status == 201
+        assert tag_of("/data", "own/app", "again") == .Some(manifest_of("own", "a"))
+        assert Space.state()?.used == size_of("own", "a")
+    }
+}
+
+test "a disk filled by others" {
+    provide { std.sys.Host, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let versions = "v1 v2 v3 v4 v5".split(" ")
+        provide { Catalog.Files(root) } { for version in versions { add_app(root, CACHED, version, version)? } }
+        // Each image gets a layer that says it has 200 MB, without using that much of the disk.
+        for version in versions {
+            let fd = std.sys.Fs.open(blob_path(root, Digest.of(image_files(version, version)[1])), .ReadWrite)?
+            defer std.sys.Fs.close_quiet(move fd)
+            let _ = std.sys.write_at_non_append_fd(fd, 199_999_999, std.bytes.of_str("x"))?
+        }
+        make_old(root)?
+        for k in 0..versions.len() {
+            let used = std.time.Timestamp { ns: k.to_i64() + 1 }
+            std.sys.Fs.set_times(record_path(root, CACHED, manifest_of(versions[k], versions[k])), .Omit, .At { value: used })?
+        }
+        provide { Disk.False(500_000_000), Catalog.Files(root), Space.Limited(root) } {
+            Catalog.load()
+            Space.tidy()
+            // Three times 200 MB makes 1.1 GB free.
+            let stored: Vec<bool> = []
+            for version in versions { stored.push(has_blob(root, manifest_of(version, version))?) }
+            assert stored == [false, false, false, true, true]
+        }
+    }
+}
+
+test "power loss during cleanup" {
+    let gone: u64 = 0
+    let whole: u64 = 0
+    // The first writes save the images.
+    for eio_at in 440..=620 {
+        for seed in 0..3 {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB) } {
+                provide { std.sys.SimFs, Catalog.Files("/data") } {
+                    add_app("/data", "own/app", "own", "a")?
+                    // These share a layer with each other and with the pushed image.
+                    add_app("/data", CACHED, "v1", "a")?
+                    add_app("/data", CACHED, "v2", "a")?
+                    set_limit("/data", size_of("own", "a"), [])?
+                }
+                wait_minutes(120)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                provide { std.sys.SimFs, Catalog.Files("/data"), Space.Limited("/data") } {
+                    Catalog.load()
+                    Space.tidy()
+                }
+                std.sim.Disk.crash(seed)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                wait_minutes(120)
+                provide { std.sys.SimFs, Catalog.Files("/data"), Space.Limited("/data") } {
+                    assert files_left("/data", "own", "a") == 4 && tag_of("/data", "own/app", "own").is_some()
+                    for version in ["v1", "v2"] {
+                        let has_tag = tag_of("/data", CACHED, version).is_some()
+                        let is_listed = std.sys.Fs.exists(record_path("/data", CACHED, manifest_of(version, "a")))?
+                        if has_tag || is_listed { assert files_left("/data", version, "a") == 4 }
+                        if has_tag { whole += 1 } else { gone += 1 }
+                    }
+                    set_limit("/data", size_of("own", "a"), [])?
+                    Catalog.load()
+                    Space.tidy()
+                    assert count_files("/data/blobs")? == 4 && files_left("/data", "own", "a") == 4
+                }
+            }
+        }
+    }
+    // Shows that the power went both before and after an image was removed.
+    assert gone > 0 && whole > 0
+}

@@ -27,10 +27,15 @@ struct CacheState {
 /// its parts are fetched here.
 struct Fill { name: ImageName, image: Digest, parts: Vec<Digest> }
 
-struct RunningFill { fill: Fill, downloads: Vec<u64> }
+struct RunningFill {
+    fill: Fill,
+    downloads: Vec<u64>,
+    /// When the image was last noted as used, so that cleanup leaves it alone.
+    noted: u64,
+}
 
 /// Answers pull requests from the store in `root`, and fetches what is missing.
-pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let state: std.sync.Shared<std.sync.Mutex<CacheState>> = new_state()
     defer free_state(move state)
     let fills: std.sync.Channel<Fill> = new_fills()
@@ -55,7 +60,10 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Log,
                     if fetched is .Err(error) { return report("${image.stored()}@${digest.to_text()}", error) }
                     image_reply(root, state, fills, image, "${image.stored()}@${digest.to_text()}", digest)?
                 }
-                .Layer { name, digest } => layer_or_download(root, image_name(name, req.ns)?, digest, req.range)?,
+                .Layer { name, digest } => {
+                    Catalog.asked(digest)
+                    layer_or_download(root, image_name(name, req.ns)?, digest, req.range)?
+                }
             }
         } catch {
             InvalidName { .. } => if is_impossible_tag(req.path) { not_found("MANIFEST_UNKNOWN", "This tag") } else { bad_request() },
@@ -101,7 +109,7 @@ fn report(what: str, error: FetchError) -> Reply needs { Log, std.sys.Clock } {
 }
 
 /// Answers a request for a tag, as the table “What happens to a tag” in build plan 2 says.
-fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fills: std.sync.Channel<Fill>, flights: std.sync.SingleFlight<str, (), FetchError>, name: ImageName, tag: str) -> Reply needs { Registry, Catalog, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
+fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fills: std.sync.Channel<Fill>, flights: std.sync.SingleFlight<str, (), FetchError>, name: ImageName, tag: str) -> Reply needs { Registry, Catalog, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError } {
     let key = "${name.stored()}:$tag"
     let (saved, is_damaged) = saved_tag(root, name, tag)?
     let now = std.sys.Clock.now()
@@ -148,7 +156,10 @@ fn tag_reply(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fill
 /// Answers a request for an image that the owner pushed. Upstream is never asked.
 fn own_reply(root: str, target: Target, range: Option<str>) -> Reply needs { Catalog, Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InvalidName } {
     let (name, what, d) = match target {
-        .Layer { name, digest } => return layer_reply(root, image_key(name, digest), digest, range)?,
+        .Layer { name, digest } => {
+            Catalog.asked(digest)
+            return layer_reply(root, image_key(name, digest), digest, range)?
+        }
         .Manifest { name, digest } => (name.clone(), image_key(name, digest), digest.clone()),
         .Tag { name, tag } => {
             let what = "$name:$tag"
@@ -196,21 +207,21 @@ fn remember(state: std.sync.Shared<std.sync.Mutex<CacheState>>, key: str, move t
 }
 
 /// The image that upstream has for the tag now. Its manifest is in the store afterwards.
-fn ask_tag_image(root: str, flights: std.sync.SingleFlight<str, (), FetchError>, name: ImageName, tag: str, saved: Option<Digest>) -> Digest needs { Registry, std.sys.Fs, std.sys.Random } fails { FetchError } {
+fn ask_tag_image(root: str, flights: std.sync.SingleFlight<str, (), FetchError>, name: ImageName, tag: str, saved: Option<Digest>) -> Digest needs { Registry, Space, std.sys.Fs, std.sys.Random } fails { FetchError } {
     let d = try { Registry.digest_of(name, tag)? } catch { error => fail .Upstream { error } }
     if saved != .Some(d.clone()) { need_manifest(root, flights, name, d)? }
     d
 }
 
 /// Makes sure that a manifest is in the store. Machines that want the same one share the download.
-fn need_manifest(root: str, flights: std.sync.SingleFlight<str, (), FetchError>, name: ImageName, d: Digest) needs { Registry, std.sys.Fs, std.sys.Random } fails { FetchError } {
+fn need_manifest(root: str, flights: std.sync.SingleFlight<str, (), FetchError>, name: ImageName, d: Digest) needs { Registry, Space, std.sys.Fs, std.sys.Random } fails { FetchError } {
     let result = try { std.sync.SingleFlight.run_cloned<str, (), FetchError>(flights, "${name.stored()}@${d.to_text()}") { try fetch_manifest(root, name, d) }? } catch {
         std.tasks.Cancelled { .. } => fail .Upstream { error: .Unreachable { cause: "Tinctura stops" } },
     }
     result?
 }
 
-fn fetch_manifest(root: str, name: ImageName, d: Digest) needs { Registry, std.sys.Fs, std.sys.Random } fails { FetchError } {
+fn fetch_manifest(root: str, name: ImageName, d: Digest) needs { Registry, Space, std.sys.Fs, std.sys.Random } fails { FetchError } {
     try {
         if has_blob(root, d)? { return }
         let data = Registry.manifest(name, d)?
@@ -220,6 +231,7 @@ fn fetch_manifest(root: str, name: ImageName, d: Digest) needs { Registry, std.s
     } catch {
         std.sys.IoError { .. } | std.os.Errno { .. } => fail .Store,
         DigestMismatch { .. } => fail .Damaged,
+        DiskFull { .. } => fail .Full,
         BadManifest { .. } => fail .Upstream { error: .Unreachable { cause: "this kind of image is not supported" } },
         UpstreamError.NotFound => fail .Upstream { error: .NotFound },
         UpstreamError.RateLimited => fail .Upstream { error: .RateLimited },
@@ -227,6 +239,7 @@ fn fetch_manifest(root: str, name: ImageName, d: Digest) needs { Registry, std.s
         UpstreamError.Refused { status } => fail .Upstream { error: .Refused { status } },
         FetchError.Damaged => fail .Damaged,
         FetchError.Store => fail .Store,
+        FetchError.Full => fail .Full,
         FetchError.Upstream { error } => fail .Upstream { error },
     }
 }
@@ -323,10 +336,15 @@ fn newer_tags(s: CacheState, name: ImageName) -> Vec<(str, str, Digest)> {
 
 /// Fetches the missing parts of images, and moves tags to images that are complete. Only this task
 /// moves tags. It also removes uploads that nobody continues.
-fn fill_images(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fills: std.sync.Channel<Fill>, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>) needs { Downloads, Catalog, Log, std.sys.Fs, std.sys.Clock } {
+fn fill_images(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fills: std.sync.Channel<Fill>, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>) needs { Downloads, Catalog, Space, Log, std.sys.Fs, std.sys.Clock } {
     let running: Vec<RunningFill> = []
+    let tidied: Option<u64> = .None
     while !std.tasks.scope_cancelled() {
-        expire_uploads(uploads)
+        if is_due(tidied, MINUTE) {
+            tidied = .Some(std.sys.Clock.now())
+            expire_uploads(uploads)
+            Space.tidy()
+        }
         // Without running downloads, it sleeps until there is work, but at most a minute.
         let next = if running.is_empty() { fills.recv_timeout(MINUTE).ok() } else { fills.try_recv().ok() }
         if next is .Some(fill) {
@@ -337,12 +355,21 @@ fn fill_images(root: str, state: std.sync.Shared<std.sync.Mutex<CacheState>>, fi
                 for part in fill.parts {
                     if !(has_blob(root, part) ?? false) { downloads.push(Downloads.join(fill.name, part)) }
                 }
-                running.push(RunningFill { fill: fill.clone(), downloads })
+                running.push(RunningFill { fill: fill.clone(), downloads, noted: std.sys.Clock.now() })
             }
         }
         let still: Vec<RunningFill> = []
         for r in running {
-            if is_running(r.downloads) { still.push(r.clone()) } else { end_fill(root, state, r) }
+            if !is_running(r.downloads) {
+                end_fill(root, state, r)
+                continue
+            }
+            let next = r.clone()
+            if is_due(.Some(r.noted), MINUTE) {
+                Catalog.used(r.fill.name.stored(), r.fill.image)
+                next.noted = std.sys.Clock.now()
+            }
+            still.push(next)
         }
         running = still
         if !running.is_empty() { pause() }

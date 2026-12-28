@@ -1,0 +1,67 @@
+namespace tinctura
+
+/// Room for everything, for tests about other things.
+layer Space.Endless: Space {
+    fn reserve(_bytes: u64) fails { DiskFull, std.sys.IoError } {}
+    fn release(_bytes: u64) {}
+    fn settle(_reserved: u64, _stored: u64) {}
+    fn tidy() {}
+    fn state() -> SpaceState fails { std.sys.IoError } { SpaceState { used: 0, limit: std.u64.MAX } }
+}
+
+test "default limit" {
+    assert default_limit(100 * GB) == 20 * GB
+    assert default_limit(250 * GB) == 50 * GB
+    assert default_limit(4000 * GB) == 50 * GB
+}
+
+/// `df` does not work.
+layer Disk.Broken: Disk {
+    fn size() -> DiskSize fails { std.sys.IoError } { fail std.sys.IoError { kind: .Invalid, path: "df" } }
+}
+
+test "an unknown disk size" {
+    let fake = no_upstream()
+    defer free_fake(move fake)
+    provide { std.sys.MemFs, std.sys.Clock.Test, Registry.False(fake.share()), Disk.Broken, Catalog.Files("/data"), Space.Limited("/data") } {
+        assert Space.state()? == SpaceState { used: 0, limit: 10 * GB }
+        assert log_of(fake).contains("disk size not known")
+    }
+}
+
+test "what df prints" {
+    let head = "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+    let good = DiskSize { total: 1024000, free: 716800 }
+    assert read_df("${head}/dev/sda1 1000 200 700 23% /\n") == .Some(good)
+    assert read_df("${head}//nas/my disk 5% x  1000 200 700 23% /mnt/a 1 2 3 4% b\n") == .Some(good)
+    for row in ["", "/dev/sda1 1000 200 700 - /", "/dev/sda1 0 0 0 0% /", "/dev/sda1 1000 200 -5 23% /", "/dev/sda1 1000 200 7000 23% /", "/dev/sda1 99999999999999999999 1 1 1% /", "1%"] {
+        assert read_df("$head$row").is_none()
+    }
+    assert read_df("").is_none()
+    provide { std.sys.Host } {
+        provide { Disk.Df(".") } {
+            let disk = Disk.size()?
+            assert disk.total > GB && disk.free <= disk.total
+        }
+        provide { Disk.Df("/does/not/exist") } { assert (try Disk.size()).is_err() }
+    }
+}
+
+test "a broken download gives its room back" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let layer = sample_layer()
+        let fake = new_fake([layer.clone()])
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()), Disk.False(500 * GB), Catalog.Files(root), Space.Limited(root), Downloads.Live(root), Site.Cache(root) } {
+            for mode in ["halved", "damaged", ""] {
+                tell(fake, false, mode)
+                let status = with_cache() { => get("blobs/${Digest.of(layer).to_text()}").0 }
+                assert (status == 200) == (mode == "")
+                assert Space.state()?.used == if mode == "" { layer.len() } else { 0 }
+            }
+        }
+    }
+}

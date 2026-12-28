@@ -303,7 +303,7 @@ An upload’s number is made from 128 random bits and looked up in memory. It is
 
 ## Task 6: The disk limit and cleanup
 
-**Creates:** `src/space.blood`, `src/space_tests.blood`. **Changes:** `src/catalog.blood`, `src/fetch.blood`, `src/upload.blood`, `src/cache.blood`
+**Creates:** `src/space.blood`, `src/clean.blood`, their tests, and reading the list in `src/keep.blood`. **Changes:** `src/catalog.blood`, `src/fetch.blood`, `src/upload.blood`, `src/push.blood`, `src/cache.blood`
 
 **Later tasks use:**
 
@@ -313,17 +313,21 @@ pub shareable service Space {
     /// Makes room for `bytes` more, and counts them as used.
     fn reserve(bytes: u64) fails { DiskFull, std.sys.IoError };
     fn release(bytes: u64);
-    fn state() -> SpaceState;
+    /// Of the reserved bytes, `stored` are now in the store.
+    fn settle(reserved: u64, stored: u64);
+    /// Removes what is no longer needed. Called about once a minute.
+    fn tidy();
+    fn state() -> SpaceState fails { std.sys.IoError };
 }
-pub struct SpaceState { used: u64, limit: u64, kept_and_own: u64 }
+pub struct SpaceState { used: u64, limit: u64 }
 pub fn default_limit(disk_bytes: u64) -> u64
 ```
 
-A download reserves its whole size first, because the manifest tells it. A push reserves 16 MiB at a time. `df` runs at most once a minute. If it fails, the limit is 10 GB and the log says so.
+A download reserves its whole size first, because the manifest tells it. Data larger than the whole limit is refused at once, and nothing is removed for it. A push reserves 16 MiB at a time, or only what it needs when that does not fit. `df` runs at most once a minute. If it fails, the limit is 10 GB and the log says so.
 
 An image is removed in this order, and each step is flushed to disk before the next: its tags, its record, then the data that no other image needs. Checking what is needed and removing it happen under the same lock as `Catalog.add`. Power loss at any step leaves data without an image, which is removed later, and never an image without data.
 
-- [ ] **Step 1: Write the failing tests,** with `std.sys.SimFs`, a false `df` and `std.sys.Clock.Test`.
+- [x] **Step 1: Write the failing tests,** with `std.sys.SimFs`, a false `df` and `std.sys.Clock.Test`.
 
 | Test name | Must be true |
 |---|---|
@@ -338,14 +342,16 @@ An image is removed in this order, and each step is flushed to disk before the n
 | `the limit holds while many save` | Eight downloads and pushes at once never use more than the limit |
 | `a full store still serves` | With `DISK_LIMIT_REACHED`, every stored image can be pulled, and a push of an existing image works |
 | `a disk filled by others` | With 500 MB free, cached images are removed until 1 GB is free |
+| `something too large removes nothing` | Data that can never fit is refused, and every image stays |
+| `a broken download gives its room back` | After a broken or damaged download, no space counts as used |
 | `power loss during cleanup` | At every step, each image is whole or gone. After a restart the rest is removed |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `feat: stay under a disk limit`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `feat: stay under a disk limit`.
 
 ## Task 7: `tinctura keep`, and `doctor` for pushed images
 
-**Creates:** `src/keep.blood`, `src/keep_tests.blood`. **Changes:** `src/main.blood`, `src/scan.blood` and their tests, `docs/errors.md`
+**Creates:** `src/keep_tests.blood`. **Changes:** `src/keep.blood`, `src/main.blood`, `src/scan.blood` and their tests, `docs/errors.md`
 
 | Command | What it does |
 |---|---|

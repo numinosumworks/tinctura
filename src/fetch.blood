@@ -8,6 +8,8 @@ pub enum FetchError {
     Damaged,
     /// The image store could not be written.
     Store,
+    /// The image store is full, and nothing more may be removed.
+    Full,
 }
 
 /// How far a download is.
@@ -52,7 +54,7 @@ struct DownloadList {
     all: Map<u64, Download>,
 }
 
-pub layer Downloads.Live(root: str): Downloads needs { Registry, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+pub layer Downloads.Live(root: str): Downloads needs { Registry, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let list: std.sync.Shared<std.sync.Mutex<DownloadList>> = new_list()
     defer free_list(move list)
     let jobs: std.sync.Channel<Job> = new_jobs()
@@ -138,31 +140,47 @@ fn progress_of(l: DownloadList, id: u64) -> Progress {
 }
 
 /// Downloads one layer and saves it. When this returns, it is in the store or no trace is left.
-fn download(root: str, list: std.sync.Shared<std.sync.Mutex<DownloadList>>, job: Job) needs { Registry, std.sys.Fs, std.sys.Random } fails { FetchError } {
+fn download(root: str, list: std.sync.Shared<std.sync.Mutex<DownloadList>>, job: Job) needs { Registry, Space, std.sys.Fs, std.sys.Random } fails { FetchError } {
     try {
         // It can have been saved between the request and now.
         if has_blob(root, job.digest)? { return }
         let id = std.enc.hex_str(std.sys.Random.bytes(16)?)
         let save = begin_save(root, id)?
-        let written = try write_layer(mut save, "$root/uploads/$id", list, job)
+        let held: u64 = 0
+        let written = try write_layer(mut save, mut held, "$root/uploads/$id", list, job)
         if written is .Err(error) {
             save.abort() ?? ()
+            Space.release(held)
             fail error
         }
-        let _ = save.commit(job.digest)?
+        commit_held(move save, root, job.digest, held)?
     } catch {
         std.sys.IoError { .. } | std.os.Errno { .. } => fail .Store,
         DigestMismatch { .. } => fail .Damaged,
         FetchError.Upstream { error } => fail .Upstream { error },
         FetchError.Damaged => fail .Damaged,
         FetchError.Store => fail .Store,
+        FetchError.Full => fail .Full,
     }
 }
 
-fn write_layer(mut save: Save, path: str, list: std.sync.Shared<std.sync.Mutex<DownloadList>>, job: Job) needs { Registry, std.sys.Fs } fails { FetchError } {
+fn write_layer(mut save: Save, mut held: u64, path: str, list: std.sync.Shared<std.sync.Mutex<DownloadList>>, job: Job) needs { Registry, Space, std.sys.Fs } fails { FetchError } {
     let stored = true
+    let is_full = false
     let passed = try Registry.blob(job.name, job.digest, { piece, whole =>
-        stored = (try save.append(piece)).is_ok()
+        // The whole size is reserved at once, so what cannot fit is refused before anything is
+        // removed for it. An upstream that sends more than it said has to fit too.
+        stored = try {
+            hold(mut held, std.num.max(save.size() + piece.len(), whole ?? 0), if whole.is_some() { 0 } else { STEP })?
+            save.append(piece)?
+            true
+        } catch {
+            DiskFull { .. } => {
+                is_full = true
+                false
+            }
+            std.sys.IoError { .. } => false,
+        }
         if stored {
             std.sync.Shared.with_mutex<DownloadList, ()>(list) { mut l =>
                 change(mut l, job.id) { mut d =>
@@ -174,6 +192,7 @@ fn write_layer(mut save: Save, path: str, list: std.sync.Shared<std.sync.Mutex<D
         }
         stored
     })
+    if is_full { fail .Full }
     if !stored { fail .Store }
     if passed is .Err(error) { fail .Upstream { error } }
 }
@@ -188,6 +207,7 @@ fn describe(error: FetchError) -> (str, str) {
     match error {
         .Damaged => ("CHECKSUM_MISMATCH", "upstream sent other data"),
         .Store => ("STORE_FAILED", "the data could not be written"),
+        .Full => ("DISK_LIMIT_REACHED", "the image store is full"),
         .Upstream { error: upstream } => match upstream {
             .NotFound => ("IMAGE_NOT_FOUND", "upstream does not have it"),
             .RateLimited => ("UPSTREAM_RATE_LIMITED", "too many downloads"),
@@ -205,6 +225,7 @@ fn failed_reply(what: str, standard: str, error: FetchError) -> Reply {
         "IMAGE_NOT_FOUND" => not_found(standard, what),
         "UPSTREAM_RATE_LIMITED" => error_reply(429, "TOOMANYREQUESTS", code, "Upstream allows no more downloads of $what for now", Step { action: "try again later", needs: "read" }),
         "STORE_FAILED" => store_failed(),
+        "DISK_LIMIT_REACHED" => disk_full(),
         "CHECKSUM_MISMATCH" => error_reply(502, "UNKNOWN", code, "The data of $what arrived damaged", Step { action: "try again", needs: "read" }),
         _ => error_reply(502, "UNKNOWN", code, "Cannot fetch $what: $cause", Step { action: "try again when there is a connection", needs: "read" }),
     }

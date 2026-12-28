@@ -2,7 +2,7 @@ namespace tinctura
 
 /// What `push_reply` answers when `pieces` arrive one after another. With `is_cut`, the connection
 /// breaks after them.
-fn push(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, method: http.Method, target: str, range: Option<str>, pieces: [str], is_cut: bool) -> Reply needs { Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn push(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, method: http.Method, target: str, range: Option<str>, pieces: [str], is_cut: bool) -> Reply needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let at: u64 = 0
     push_reply("/data", uploads, push_request(method, target, range)) { =>
         at += 1
@@ -21,7 +21,7 @@ fn push_request(method: http.Method, target: str, range: Option<str>) -> Request
 }
 
 /// Starts an upload and returns its address.
-fn start(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, name: str) -> str needs { Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn start(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, name: str) -> str needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let reply = push(uploads, .Post, "/v2/$name/blobs/uploads/", .None, [], false)
     assert reply.status == 202
     header_of(reply.headers, "Location")
@@ -63,7 +63,7 @@ test "push a layer in every way" {
             let dir = std.r#test.TempDir.with_prefix("tinctura")?
             defer dir.close() ?? ()
             let root = dir.path().clone()
-            provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+            provide { Registry.False(no_upstream()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
                 let (last, pulled, again) = with_server(Limits {}, { port => try {
                     let address = header_of(ask(port, "POST /v2/own/a/blobs/uploads/?digest=${d.to_text()} HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?, "Location")
                     let last = ""
@@ -84,7 +84,7 @@ test "push a layer in every way" {
 }
 
 test "a layer is only sent when it is not stored" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let d = save_bytes("/data", "u1", "hello")?.to_text()
@@ -96,7 +96,7 @@ test "a layer is only sent when it is not stored" {
 }
 
 test "pieces must be in order" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let address = start(uploads, "own/a")
@@ -113,7 +113,7 @@ test "pieces must be in order" {
 }
 
 test "a wrong checksum stores nothing" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let address = start(uploads, "own/a")
@@ -127,7 +127,7 @@ test "a wrong checksum stores nothing" {
 }
 
 test "a broken connection can continue" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let address = start(uploads, "own/a")
@@ -144,7 +144,7 @@ test "a broken connection can continue" {
 }
 
 test "only own names can be pushed" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         for name in ["library/nginx", "ghcr.io/a/b", "quay.io/a", "nginx", "own", "owner/a"] {
@@ -160,7 +160,7 @@ test "only own names can be pushed" {
 }
 
 test "an upload belongs to its name" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let address = start(uploads, "own/a")
@@ -171,7 +171,7 @@ test "an upload belongs to its name" {
 }
 
 test "one request at a time" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let address = start(uploads, "own/a")
@@ -189,7 +189,7 @@ test "one request at a time" {
 }
 
 test "uploads are limited" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let first = start(uploads, "own/a")
@@ -210,7 +210,7 @@ test "uploads are limited" {
 }
 
 test "an upload in use does not expire" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let address = start(uploads, "own/a")
@@ -231,7 +231,7 @@ test "bad upload numbers touch no files" {
         let dir = std.r#test.TempDir.with_prefix("tinctura")?
         defer dir.close() ?? ()
         let root = dir.join("store")?
-        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+        provide { Registry.False(no_upstream()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             for id in ["../x", "%2e%2e%2fx", "..%2Fx", "%252e%252e%252fx", "x", "00000000000000000000000000000000", ".", "%00"] {
                 for method in ["GET", "PATCH", "PUT"] {
                     let query = if method == "PUT" { "?digest=${Digest.of("x").to_text()}" } else { "" }
@@ -250,9 +250,9 @@ test "power loss during a push" {
     let absent: u64 = 0
     for eio_at in 1..=30 {
         for seed in 0..16 {
-            provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless } {
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
-                let stored = provide { std.sys.SimFs } {
+                let stored = provide { std.sys.SimFs, Catalog.Files("/data") } {
                     let uploads = new_uploads()
                     defer free_uploads(move uploads)
                     let address = start(uploads, "own/a")
@@ -276,9 +276,9 @@ test "power loss during a push" {
 }
 
 test "a full disk ends the push" {
-    provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+    provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless } {
         std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 4 })
-        provide { std.sys.SimFs } {
+        provide { std.sys.SimFs, Catalog.Files("/data") } {
             let uploads = new_uploads()
             defer free_uploads(move uploads)
             let address = start(uploads, "own/a")
@@ -290,7 +290,7 @@ test "a full disk ends the push" {
 }
 
 /// Pushes `data` as a manifest in two pieces, to a tag or a checksum.
-fn push_manifest(target: str, data: str, content_type: str) -> Reply needs { Catalog, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn push_manifest(target: str, data: str, content_type: str) -> Reply needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let req = push_request(.Put, "/v2/$target", .None)
     req.content_type = content_type.clone()
     let bytes = std.bytes.of_str(data)
@@ -322,7 +322,7 @@ test "push then pull" {
         let dir = std.r#test.TempDir.with_prefix("tinctura")?
         defer dir.close() ?? ()
         let root = dir.path().clone()
-        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+        provide { Registry.False(no_upstream()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             let index = index_of("v1")
             let wanted: Vec<(str, str, str)> = []
             for cpu in "amd64 arm64 riscv64".split(" ") {
@@ -357,7 +357,7 @@ test "push then pull" {
 }
 
 test "an incomplete image is refused" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Catalog.Files("/data") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let old = save_version("/data", "old")?
         Catalog.add("own/app", .Some("1"), old)?
         let new = image_files("new", "amd64")
@@ -382,7 +382,7 @@ test "an incomplete image is refused" {
 }
 
 test "a bad manifest is refused" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Catalog.Files("/data") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let files = image_files("v1", "amd64")
         for file in files.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
         let good = files[3].clone()
@@ -411,7 +411,7 @@ test "a bad manifest is refused" {
 }
 
 test "a large manifest is refused" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Catalog.Files("/data") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         let files = image_files("v1", "amd64")
         for file in files.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
         let largest = "${files[3]}${std.text.repeat(" ", 4194304 - files[3].len())}"
@@ -422,7 +422,7 @@ test "a large manifest is refused" {
 }
 
 test "pushing a tag again" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Catalog.Files("/data") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
         for version in ["v1", "v2"] {
             let files = image_files(version, "amd64")
             for file in files.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
@@ -443,7 +443,7 @@ test "power loss while an image becomes visible" {
     // The two images take the first writes. The later ones belong to the push.
     for eio_at in 100..=500 {
         for seed in 0..4 {
-            provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless } {
                 provide { std.sys.SimFs, Catalog.Files("/data") } {
                     for file in old.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
                     for file in new.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
