@@ -289,6 +289,7 @@ This asks the owner to delete a pushed image. No tool and no command deletes one
 
 - **With a tag,** only the tag is removed while other tags point to the same image. Otherwise the image goes too, with the images inside it that have no tag and are in no other version.
 - **With a checksum,** that version goes with all its tags.
+- **An image can also be part of another one,** such as one for several processors, or be stored under another name. Then it can still be pulled by its checksum, and the answer and the page name those images. To withdraw it completely, delete them too.
 - **Data goes only when no other image needs it,** also no cached one. Data that was pushed or pulled in the last hour stays until that hour is over, and cleanup removes it later.
 - **Cached images** cannot be deleted this way. Cleanup removes them when it needs the space, unless they are kept. `tinctura keep --remove` ends that.
 - **While something in the store cannot be read,** nothing is deleted, because nobody can say what other images need. `tinctura doctor` finds it.
@@ -326,7 +327,7 @@ A report has the fields from `number` to `warnings`. A preview and a refusal hav
 
 `tinctura pause [--socket PATH] [--json]`. Needs the level Operate.
 
-This is the emergency stop. It needs no confirmation and does not count towards the limit. It works at once, unless a repair is running. Then it waits until that repair is done, which means reading at most 1 GB, or one file when that is larger. On a disk that reads 100 MB a second, that is 10 seconds for 1 GB and 100 seconds for a file of 10 GB. The command gives up after a minute with `SERVER_NOT_RUNNING`, but the server still makes the stop as soon as the repair is done. Look at `paused` in `status`. Only the owner can lift it, on [the owner page](#the-owner-page). No tool and no command does that.
+This is the emergency stop. It needs no confirmation and does not count towards the limit. It works at once, unless a repair is running. Then it waits until that repair is done, which means reading at most 1 GB, or one file when that is larger. On a disk that reads 100 MB a second, that is 10 seconds for 1 GB and 100 seconds for a file of 10 GB. The command gives up after a minute with `SERVER_NOT_RUNNING`, but the server still makes the stop as soon as the repair is done. Look at `paused` in `status`. Only the owner can lift it, on [the owner page](#the-owner-page). No tool and no command does that. `status`, `keep` and `request` wait for the repair in the same way.
 
 Pulling continues, and new images are still cached while there is room. `status`, `images`, `explain`, `report`, and `keep` without a change also work. Pushes and changes are refused with `CHANGES_PAUSED`, and cleanup removes nothing. All of this stays so after a restart. A second `pause` answers `"changed":false`.
 

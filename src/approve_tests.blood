@@ -213,6 +213,44 @@ test "shared data stays" {
     }
 }
 
+test "an image that is also in another one" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
+        std.sys.Fs.make_dir_all("/data")?
+        save_code("/data")?
+        provide { Log.Files("/data"), Owner.Files("/data", .None), Disk.False(500 * GB), Space.Endless, Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            let index = add_index("/data", "own/multi", "v1")?
+            let arm = manifest_of("v1", "arm64")
+            set_tag("/data", "own/multi", "arm", arm)?
+            add_app("/data", "own/app", "4", "b")?
+            add_app("/data", "own/copy", "4", "b")?
+            let copy = manifest_of("4", "b")
+            wait_minutes(120)
+            // By tag and by checksum, inside an index and under another name. Then the index, while an
+            // image inside it has a tag.
+            let cases: Vec<(str, str)> = [
+                ("own/multi:arm", "own/multi@${index.to_text()}"),
+                ("own/multi@${arm.to_text()}", "own/multi@${index.to_text()}"),
+                ("own/app:4", "own/copy@${copy.to_text()}"),
+                ("own/multi:v1", "own/multi@${arm.to_text()}"),
+            ]
+            for (image, holder) in cases {
+                let shown = delete_call(image, "")
+                assert shown.contains("can still be pulled") && shown.contains(holder) && !shown.contains("nobody can pull it")
+            }
+            // Connections need a clock that runs.
+            provide { std.sys.Clock.Live } {
+                let _ = ask_delete("own/multi:arm")
+                assert see_page()?.contains("can still be pulled") && is_page(approve(1)?, 200)
+                assert Catalog.has("own/multi", arm) && files_left("/data", "v1", "arm64") == 4
+                // Now nothing else has it.
+                let _ = ask_delete("own/multi:v1")
+                assert see_page()?.contains("nobody can pull it") && is_page(approve(2)?, 200)
+                assert !Catalog.has("own/multi", arm) && files_left("/data", "v1", "arm64") == 0
+            }
+        }
+    }
+}
+
 test "one of two tags" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks } {
         std.sys.Fs.make_dir_all("/data")?

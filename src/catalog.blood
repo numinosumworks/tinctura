@@ -354,20 +354,22 @@ fn record(root: str, mut s: CatalogState, name: str, d: Digest) needs { std.sys.
 }
 
 /// Whether `d` is the image `image`, or a manifest inside it.
-fn refers_to(s: CatalogState, image: Digest, d: Digest) -> bool {
+fn refers_to(s: CatalogState, image: Digest, d: Digest) -> bool { manifests_in(s, image).contains(d.to_text()) }
+
+/// The image `image` and all manifests inside it.
+fn manifests_in(s: CatalogState, image: Digest) -> Set<str> {
     let listed: Vec<Digest> = [image.clone()]
     let seen: Set<str> = Set.new()
     let at: u64 = 0
     while at < listed.len() {
         let next = listed[at].clone()
         at += 1
-        if next == d { return true }
         if !seen.insert(next.to_text()) { continue }
         if s.manifests.get_view(next.to_text()) is .Some(m) {
             if m.is_index { for part in m.parts { listed.push(part.digest.clone()) } }
         }
     }
-    false
+    seen
 }
 
 /// Reads what the manifest `d` refers to, and the manifests inside it that are stored.
