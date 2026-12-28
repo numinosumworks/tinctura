@@ -75,8 +75,7 @@ fn repair_one(root: str, fault: Fault) -> bool needs { std.sys.Fs } fails { std.
     match fault {
         .DamagedBlob { digest } => {
             if !is_damaged(root, digest)? { return false }
-            quarantine(root, digest)?
-            true
+            quarantine(root, digest, .None)?
         }
         .LeftoverUpload { id } => {
             // Only a plain file name may be removed, whoever made the list of faults.
@@ -91,8 +90,9 @@ fn repair_one(root: str, fault: Fault) -> bool needs { std.sys.Fs } fails { std.
     }
 }
 
-/// Moves the data out of the store and keeps it for inspection, beside any earlier copy.
-fn quarantine(root: str, d: Digest) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Moves the data out of the store and keeps it for inspection, beside any earlier copy. With `inode`,
+/// only the file with that number may go. False means that it was replaced, and the new one is back.
+fn quarantine(root: str, d: Digest, inode: Option<u64>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
     let folder = "$root/quarantine"
     std.sys.Fs.make_dir_all(folder)?
     flush_folder(root)?
@@ -103,12 +103,17 @@ fn quarantine(root: str, d: Digest) needs { std.sys.Fs } fails { std.sys.IoError
         kept = "$folder/${d.hex}-$copy"
     }
     std.sys.Fs.rename(blob_path(root, d), kept)?
+    // A push or a download can replace the file at any moment before the move. Only whole data gets
+    // there, so it is right to put it back, also over another copy of the same data.
+    let is_other = if inode is .Some(wanted) { std.sys.Fs.stat(kept)?.inode != wanted } else { false }
+    if is_other { std.sys.Fs.rename(kept, blob_path(root, d))? }
     // The data has moved, so a failed flush does not undo the repair. After power loss it can be
     // back in its old place, where the next `scan` finds it.
     try {
         flush_folder(folder)?
         flush_folder(blob_folder(root, d))?
-    } catch { std.sys.IoError { .. } => return }
+    } catch { std.sys.IoError { .. } => return !is_other }
+    !is_other
 }
 
 /// Whether data is stored under `d` but has another checksum.

@@ -137,8 +137,7 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
     fn set_aside(d: Digest, inode: u64) -> bool fails { std.sys.IoError } {
         std.sync.Shared.with_mutex<CatalogState, bool>(state) { mut _s =>
             if !has_blob(root, d)? || std.sys.Fs.stat(blob_path(root, d))?.inode != inode { return false }
-            quarantine(root, d)?
-            true
+            quarantine(root, d, .Some(inode))?
         }
     }
 
