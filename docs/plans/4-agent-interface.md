@@ -228,7 +228,7 @@ One connection carries one request line and one answer line, both JSON. A reques
 
 `explain` says whether the image is stored, kept or pushed, and lists the newest events about it with their code and next step: failed downloads, refused pushes, removals and repairs.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -240,8 +240,8 @@ One connection carries one request line and one answer line, both JSON. A reques
 | `the event log stays small` | After 30 MB of events, the files have at most 10 MB together, and `changes.log` is whole |
 | `a log that cannot be written` | Pulling continues, and `status` says so |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `feat: explain what happened to an image`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `feat: explain what happened to an image`.
 
 ## Task 4: Safe changes, `keep` and `pause`
 

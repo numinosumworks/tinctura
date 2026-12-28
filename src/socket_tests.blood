@@ -66,7 +66,10 @@ fn fields_of(value: std.json.Value, before: str, mut found: Map<str, str>) {
         .Object { keys, values } => { for i in 0..keys.len() { fields_of(values[i], if before == "" { keys[i].clone() } else { "$before.${keys[i]}" }, mut found) } }
         .Bool { .. } => found.insert(before.clone(), "boolean"),
         .Str { .. } => found.insert(before.clone(), "text"),
-        .List { .. } => found.insert(before.clone(), "list"),
+        .List { items } => {
+            found.insert(before.clone(), "list")
+            for i in 0..items.len() { if items[i] is .Object { .. } { fields_of(items[i], "$before[]", mut found) } }
+        }
         .Null => found.insert(before.clone(), "null"),
         _ => found.insert(before.clone(), "number"),
     }

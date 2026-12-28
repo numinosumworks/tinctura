@@ -25,9 +25,15 @@ fn remove_oldest(root: str, mut s: CatalogState) -> Option<u64> needs { Log, std
         if is_all_staying(root, staying, needed)? { continue }
         let only_here = needed.filter { d => users.lookup(d.to_text()) == .Some(1) }
         if is_all_new(root, s, if only_here.is_empty() { needed } else { only_here.clone() })? { continue }
+        let target = image_key(image.name, image.digest)
+        let pointing: Map<str, Vec<str>> = Map.new()
+        read_tags(root, image.name, mut pointing)
+        let tags = pointing.lookup(target) ?? []
+        // Cleanup continues without the log, because a full disk needs it. `status` tells.
+        let _ = log_change(Change { user: SELF, action: "cleanup", target: target.clone(), tags: tags.clone() })
         forget_image(root, mut s, image)?
         let freed = remove_data(root, mut s, only_here)?
-        log_event(Event { event: "image removed", about: image_key(image.name, image.digest), cause: "not used for the longest time" })
+        let _ = log_change(Change { user: SELF, action: "cleanup", target, tags, result: "removed to make room, because it was not used for the longest time" })
         return .Some(freed)
     }
     .None

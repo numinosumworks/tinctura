@@ -1,10 +1,15 @@
 namespace tinctura
 
 /// Where events are written, one JSON object per line.
-pub shareable service Log { fn line(text: str); }
-
-pub layer Log.Stderr: Log needs { std.sys.Stdio } {
-    fn line(text: str) { std.sys.Stdio.eprintln(text) }
+pub shareable service Log {
+    fn line(text: str);
+    /// Saves a line in the log of changes, also after power loss. False means that it is not saved.
+    fn change(text: str) -> bool {
+        Log.line(text)
+        true
+    }
+    /// The file that could not be written the last time, if there is one.
+    fn stopped() -> Option<str> { .None }
 }
 
 /// Something that happened to the image, address or command `about`. `code` and `cause` are empty

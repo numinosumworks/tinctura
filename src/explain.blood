@@ -1,0 +1,173 @@
+namespace tinctura
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct ExplainArgs { name: str }
+
+/// Something that went wrong with an image, or its removal. When the same thing happened more often,
+/// `time` is the last time.
+@derive(std.Json)
+struct PastEvent {
+    time: str,
+    event: str,
+    about: str,
+    count: u64,
+    @std.Json(omit_empty)
+    code: str = "",
+    @std.Json(omit_empty)
+    cause: str = "",
+    @std.Json(omit_empty)
+    next: Vec<Step> = [],
+}
+
+/// The answer to `explain`.
+@derive(std.Json)
+struct Explanation {
+    v: u64,
+    ok: bool,
+    name: str,
+    /// Whether Tinctura has the image, wants it or has a note about it.
+    known: bool,
+    stored: bool,
+    kept: bool,
+    pushed: bool,
+    images: Vec<ImageEntry>,
+    events: Vec<PastEvent>,
+    /// How many older events were left out.
+    more: u64,
+    /// Whether the logs could be read.
+    events_complete: bool,
+}
+
+const SHOWN_EVENTS: u64 = 20
+/// How many versions of an image `explain` shows.
+const SHOWN_VERSIONS: u64 = 10
+
+fn explain_answer(root: str, call: ToolCall) -> str needs { Catalog, std.sys.Fs } {
+    let (name, tag) = try { read_image(std.json.decode<ExplainArgs>(call.args)?.name)? } catch {
+        UpstreamNotAllowed { host } => return failure("UPSTREAM_NOT_ALLOWED", "Images from $host are not allowed", Step { action: "use docker.io or ghcr.io", needs: "read" }),
+        InvalidName { .. } | std.json.Bad { .. } => return wrong_call("explain needs the name of an image, such as nginx:1.29"),
+    }
+    let images = Catalog.all().filter { i => i.name == name && (tag == "" || i.tags.contains(tag)) }
+    let asked = if tag == "" { name.clone() } else { "$name:$tag" }
+    let kept = (try read_keep(root)).ok().map { move list => list.images.any { k => k == asked || (tag == "" && split_tag(k).0 == name) } } ?? false
+    let found: Map<str, PastEvent> = Map.new()
+    let all_read = (try read_past(root, name, tag, mut found)).is_ok()
+    let events: Vec<PastEvent> = []
+    found.for_each() { _, e => events.push(e.clone()) }
+    events.sort_by() { a, b => when(b.time).cmp(when(a.time)) }
+    let shown = std.num.min(events.len(), SHOWN_EVENTS)
+    std.json.encode(Explanation {
+        v: 1,
+        ok: true,
+        name: asked,
+        known: !images.is_empty() || kept || !events.is_empty(),
+        stored: images.any { i => is_complete(root, i.digest) ?? false },
+        kept,
+        pushed: is_own(name) && !images.is_empty(),
+        images: images.slice(0, std.num.min(images.len(), SHOWN_VERSIONS)).map { i => ImageEntry.of(i) },
+        events: events.slice(0, shown),
+        more: events.len() - shown,
+        events_complete: all_read,
+    })
+}
+
+/// The stored name and the tag of an image that is written as in Docker. Without a tag, that is empty.
+fn read_image(text: str) -> (str, str) fails { InvalidName, UpstreamNotAllowed } {
+    let (name, tag) = split_tag(text)
+    if text.contains(":") { check_tag(tag)? }
+    match read_name(name, .None)? {
+        .Own { name: own } => (own.clone(), tag),
+        .Cached { image } => (image.stored(), tag),
+    }
+}
+
+fn when(time: str) -> i64 { (std.time.parse_rfc3339(time) ?? std.time.Timestamp { ns: 0 }).ns }
+
+/// Collects what the logs say about an image. Events that name another tag of it are left out.
+fn read_past(root: str, name: str, tag: str, mut found: Map<str, PastEvent>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for file in ["events.log.1", "events.log"] {
+        each_line("$root/$file") { line =>
+            if line.contains(name) {
+                let read: Option<Event> = try std.json.decode<Event>(line)
+                if read is .Some(e) {
+                    if e.code != "" && is_about(e.about, name, tag) { add_past(mut found, PastEvent { time: e.time.clone(), event: e.event.clone(), about: e.about.clone(), count: 1, code: e.code.clone(), cause: e.cause.clone(), next: next_steps(e.code) }) }
+                }
+            }
+        }?
+    }
+    each_line("$root/changes.log") { line =>
+        if line.contains(name) {
+            let read: Option<Change> = try std.json.decode<Change>(line)
+            if read is .Some(c) {
+                if is_about(c.target, name, "") && (tag == "" || c.tags.contains(tag)) { add_change(mut found, c) }
+            }
+        }
+    }?
+}
+
+/// Whether `about`, such as `own/app`, `own/app:1`, `own/app@sha256:..` or `own/app:1@sha256:..`, is
+/// this image, or can be a part of it.
+fn is_about(about: str, name: str, tag: str) -> bool {
+    let (its_name, its_tag) = split_tag(about.split("@")[0])
+    its_name == name && (tag == "" || its_tag == "" || its_tag == tag)
+}
+
+fn add_past(mut found: Map<str, PastEvent>, move e: PastEvent) {
+    let key = "${e.event} ${e.about} ${e.code}"
+    if found.get_view(key) is .Some(before) { e.count += before.count }
+    found.insert(key, e)
+}
+
+/// A line without a result only counts until the line with the result follows.
+fn add_change(mut found: Map<str, PastEvent>, c: Change) {
+    let started = "${c.action} not finished"
+    let again = if is_own(c.target) { "push it again" } else { "pull it again" }
+    let next: Vec<Step> = [Step { action: again, needs: "operate" }]
+    if c.result == "" {
+        found.insert("$started ${c.target}", PastEvent { time: c.time.clone(), event: started, about: c.target.clone(), count: 1, cause: "Tinctura stopped in between", next })
+        return
+    }
+    let _ = found.remove("$started ${c.target}")
+    add_past(mut found, PastEvent { time: c.time.clone(), event: "${c.action} done", about: c.target.clone(), count: 1, cause: c.result.clone(), next })
+}
+
+/// What to do about an event with this code.
+fn next_steps(code: str) -> Vec<Step> {
+    let (action, needs) = match code {
+        "UPSTREAM_RATE_LIMITED" => ("try again later", "read"),
+        "UPSTREAM_UNREACHABLE" => ("try again when there is a connection", "read"),
+        "IMAGE_NOT_FOUND" => ("check the name", "read"),
+        "CHECKSUM_MISMATCH" => ("doctor --repair", "operate"),
+        "DISK_LIMIT_REACHED" => ("raise the limit or keep fewer images", "operate"),
+        "NAME_NOT_OWN" => ("use a name that starts with own/", "operate"),
+        "PUSH_NOT_ALLOWED" => ("push to 127.0.0.1 on the server", "operate"),
+        "MANIFEST_NOT_USABLE" => ("build the image again", "operate"),
+        "MANIFEST_TOO_LARGE" => ("use fewer layers or labels", "operate"),
+        "PARTS_MISSING" => ("push the whole image", "operate"),
+        _ => ("doctor", "read"),
+    }
+    [Step { action, needs }]
+}
+
+fn explain_text(e: Explanation) -> str {
+    let lines: Vec<str> = []
+    if !e.known {
+        lines.push("Nothing is known about ${e.name}")
+    } else {
+        let state = if e.stored { "stored" } else if e.images.is_empty() { "not stored" } else { "only partly stored" }
+        if e.kept { state.push(", kept") }
+        if e.pushed { state.push(", pushed") }
+        lines.push("${e.name}: $state")
+    }
+    for image in e.images { lines.push(image_line(image)) }
+    for past in e.events {
+        let times = if past.count > 1 { " (${past.count} times)" } else { "" }
+        let why = if past.code == "" { past.cause.clone() } else if past.cause == "" { past.code.clone() } else { "${past.code}, ${past.cause}" }
+        lines.push("${past.time} ${past.event}$times: ${past.about}")
+        lines.push("  Why: $why. Next: ${past.next[0].action}")
+    }
+    if e.more > 0 { lines.push("${e.more} older events are not shown") }
+    if !e.events_complete { lines.push("Warning: the logs cannot be read, so events are missing") }
+    std.text.join(lines, "\n")
+}

@@ -35,7 +35,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `NOT_ALLOWED` | This user may not open the socket of the server | The owner adds the user to the group of the socket |
 | `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time | Start `tinctura serve`, or give the path of its socket with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder. For `keep`, another `keep` is changing the list | Stop the other one first. For `keep`, try again |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `doctor`, `keep` or `serve` |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `keep` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
 
 ## From `tinctura doctor`
