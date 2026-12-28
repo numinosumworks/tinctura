@@ -50,7 +50,7 @@ flowchart LR
 
 ## Approaches considered
 
-Image data is stored as plain files named by checksum, with a small SQLite index that can be rebuilt from those files.
+Image data is stored as plain files named by checksum, with a small index that is built from those files. The index is kept in memory, without SQLite ([decision 0006](adr/0006-keep-the-index-in-memory.md)).
 
 | Approach | Good | Bad | Choice |
 | --- | --- | --- | --- |
@@ -59,7 +59,7 @@ Image data is stored as plain files named by checksum, with a small SQLite index
 | Everything in SQLite | One file | Relies heavily on Blood’s young SQLite, and images are large | No |
 | An agent layer on top of an existing registry | Quickest to build | Two programs to install and upgrade, and not a Blood project | No |
 
-The index holds only what makes Tinctura fast: tags, sizes, last use and which images to keep. Image content and the owner’s list of kept images are also saved as files, so `doctor` can rebuild everything.
+The index holds only what makes Tinctura fast: tags, sizes and last use. All of it comes from files, so every start builds it again. The owner’s list of kept images is a file too.
 
 ## Pulling, pushing and cleaning up
 
@@ -122,7 +122,7 @@ Tinctura repairs a fault by itself only when no image can be lost (R1). Everythi
 | --- | --- |
 | It crashed | The system service restarts it, and stops after three crashes in an hour |
 | A download or push never finished | Removes the rest once nothing is using it |
-| The index is lost or damaged | Rebuilds it from the files |
+| The index is lost | Cannot happen: it is built from the files at every start |
 | A cached image is damaged | Sets it aside and downloads the same version again, recognised by its checksum |
 | An image the owner pushed is damaged | Sets it aside and tells the owner, because there is no other copy |
 | The disk itself gives errors | Changes nothing and tells the owner |
@@ -207,7 +207,6 @@ Large uploads are the biggest technical risk, because Blood’s web server keeps
 | --- | --- |
 | Large pushes do not fit Blood’s web server | Test it in step 1. If needed, write our own streaming upload on Blood’s lower-level network functions |
 | One programming fault stops the whole server | The system service restarts it, and unfinished downloads and uploads are cleaned up at start |
-| Blood’s SQLite is young | It holds only an index that can be rebuilt |
 | Blood’s encryption is not audited | Tinctura uses it only to reach upstream, checks every checksum and stays off the internet |
 | Traffic on the home network is not encrypted | Stated in the README. Pushing works only from the server itself by default, and approvals never cross the network unprotected. A pull password could be read by others on the network, so use it only on a trusted one |
 | Only IPv4 connections to upstream | Stated in the README |

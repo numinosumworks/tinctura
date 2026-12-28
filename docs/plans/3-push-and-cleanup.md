@@ -381,9 +381,9 @@ The list is the file `<data>/keep.json`, replaced in one step and flushed. It wo
 
 ## Task 8: Cleanup on a real disk
 
-**Changes:** `tools/push-test.sh`, `README.md`, `docs/design.md`, `docs/errors.md`
+**Changes:** `tools/push-test.sh`, `tools/many-images.py`, `README.md`, `docs/design.md`
 
-- [ ] **Step 1: Add these checks** to `tools/push-test.sh`, on a separate 3 GB disk made from a file.
+- [x] **Step 1: Add these checks** to `tools/push-test.sh`, on a separate 3 GB disk made from a file.
 
 | Check | Passes when |
 |---|---|
@@ -391,12 +391,12 @@ The list is the file `<data>/keep.json`, replaced in one step and flushed. It wo
 | Kept and own | A kept and a pushed image are still there, whole |
 | Full | When only kept and own images are left, a push gives `DISK_LIMIT_REACHED`, and k3s still starts a new image directly from the internet |
 | Other programs | Another file fills the disk. Tinctura keeps answering |
-| Kill during cleanup | Tinctura is killed 20 times at random moments. Each time, `doctor` finds no missing or damaged data |
+| Kill during cleanup | Tinctura is killed 20 times at random moments. Each time, `doctor` finds no missing or damaged data, and every image that is left is whole. At least 10 kills come while images are being removed |
 
-- [ ] **Step 2: Measure** the program size, idle memory and peak memory, and update the README.
-- [ ] **Step 3: Update the README and the design:** how to push, who can push, what cleanup removes, and the result of decision 0006.
-- [ ] **Step 4: Run** `tools/check.sh`, `tools/conformance.sh`, `tools/push-test.sh` and `tools/pull-test.sh`. Expected: all exit 0 on both processors.
-- [ ] **Step 5: Commit** as `feat: prove cleanup on a real disk`.
+- [x] **Step 2: Measure** the program size, idle memory and peak memory, and update the README.
+- [x] **Step 3: Update the README and the design:** how to push, who can push, what cleanup removes, and the result of decision 0006.
+- [x] **Step 4: Run** `tools/check.sh`, `tools/conformance.sh`, `tools/push-test.sh` and `tools/pull-test.sh`. Expected: all exit 0 on both processors.
+- [x] **Step 5: Commit** as `feat: prove cleanup on a real disk`.
 
 ## When this plan is done
 

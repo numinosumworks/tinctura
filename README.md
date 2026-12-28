@@ -10,7 +10,7 @@
 
 A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. It stays under a disk limit. You can choose which images always stay. Next is testing the cleanup on a real, full disk.
+> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. It stays under a disk limit. You can choose which images always stay. The cleanup is tested on a real, full disk. Next are permissions and the interface for agents.
 
 ## What it will do
 
@@ -54,7 +54,7 @@ target/tinctura keep --data ./data --limit 30GB
 target/tinctura keep --data ./data
 ```
 
-The cleanup is not tested on a real, full disk yet, so use it only for testing. [Errors](docs/errors.md) explains every error code.
+Cleanup leaves everything from the last hour alone. When only pushed, kept and very new images are left, a push is refused, and k3s fetches new images from the internet itself. Use it only for testing for now. [Errors](docs/errors.md) explains every error code.
 
 ## Who it is for
 
@@ -72,11 +72,12 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 
 | | x86-64 | arm64 | Limit |
 |---|---|---|---|
-| Program on Linux | 2.1 MB | 1.8 MB | 20 MB |
-| Memory when idle | 6.2 MB | 5.7 MB | 50 MB |
-| Highest memory use while Docker and k3s pull | 11.4 MB | 10.2 MB | 67 MB |
+| Program on Linux | 2.4 MB | 2.1 MB | 20 MB |
+| Memory when idle | 6.8 MB | 6.5 MB | 50 MB |
+| Highest memory use while Docker and k3s pull | 12.0 MB | 10.8 MB | 67 MB |
+| Highest memory use while pushing and cleaning up | 17.2 MB | 17.4 MB | 67 MB |
 
-Measured on GitHub's machines on 2026-12-27, at the end of build plan 2. Every check on GitHub prints the current size, and [the pull test](tools/pull-test.sh) prints the memory use.
+Measured on GitHub's machines on 2026-12-28, at the end of build plan 3. Every check on GitHub prints the current size, and [the pull test](tools/pull-test.sh) and [the push test](tools/push-test.sh) print the memory use.
 
 ## Documents
 
