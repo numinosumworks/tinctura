@@ -405,9 +405,9 @@ This task was built before Task 6, with seven tools. The list is `agent_tools` i
 
 ## Task 10: An agent and an owner on a real server
 
-**Creates:** `tools/agent-test.sh`, `.github/workflows/agent.yml`. **Changes:** `README.md`, `docs/design.md`
+**Creates:** `tools/agent-test.sh`, `.github/workflows/agent.yml`. **Changes:** `tools/many-images.py`, `README.md`, `docs/design.md`
 
-- [ ] **Step 1: Write the test.** Tinctura, the agent and the owner have three separate Linux users.
+- [x] **Step 1: Write the test.** Tinctura, the agent and the owner have three separate Linux users.
 
 | Check | Passes when |
 |---|---|
@@ -420,10 +420,10 @@ This task was built before Task 6, with seven tools. The list is `agent_tools` i
 | Another user | A user outside the group gets `NOT_ALLOWED` |
 | Kill | Tinctura is killed 20 times during deletes, restores and repairs. Each time no other image is damaged and the log is whole |
 
-- [ ] **Step 2: Measure** the program size, idle memory and peak memory, and update the README.
-- [ ] **Step 3: Update the README and the design:** how the owner lifts the stop, how to give an agent access, and the known limits from decisions 0008 and 0012.
+- [ ] **Step 2: Measure** the program size, idle memory and peak memory, and update the README. The script prints the numbers. They go into the README after the first full run on GitHub.
+- [x] **Step 3: Update the README and the design:** how the owner lifts the stop, how to give an agent access, and the known limits from decisions 0008 and 0012.
 - [ ] **Step 4: Run** all scripts in `tools/`. Expected: all exit 0 on both processors.
-- [ ] **Step 5: Commit** as `feat: prove the limits with a real agent user`.
+- [x] **Step 5: Commit** as `feat: prove the limits with a real agent user`.
 
 ## When this plan is done
 

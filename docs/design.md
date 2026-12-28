@@ -106,7 +106,15 @@ Only the owner can lift the emergency stop and change the limit of changes in an
 
 Deleting a pushed image does not need the owner, because it can be undone for 7 days ([decision 0011](adr/0011-delete-with-an-undo.md)). The agent shows what goes, warns that it is destructive, and asks the user in the chat. No tool can remove the data earlier.
 
-**A limit to be honest about:** an agent with full administrator rights on the server can go around Tinctura by deleting its files. After installation, the agent must run as a normal user who cannot use `sudo` without a password. Tinctura cannot check that.
+**Limits to be honest about,** from decisions [0008](adr/0008-reach-management-through-a-unix-socket.md) and [0012](adr/0012-the-owner-uses-sudo.md):
+
+- An agent with full administrator rights on the server can go around Tinctura by deleting its files. So can one that runs as Tinctura's user, or that may use Docker. After installation, the agent must run as a normal user of its own who cannot use `sudo` without a password. Tinctura cannot check that.
+- The data folder must be closed to other users. Tinctura closes one that it makes itself, but does not change one that exists already.
+- Everyone in the group of the socket has the levels Read and Operate. Agents cannot have different rights.
+- An agent that does not ask can delete pushed images, until the change limit stops it. They can be restored for 7 days.
+- Every program on the server can push, also over a tag that exists. The older version stays in the store without its tag, and only the emergency stop prevents this.
+
+[The agent test](../tools/agent-test.sh) runs Tinctura and an agent as two Linux users on GitHub's machines, and the owner as an administrator. The agent tries every way around the owner that is known, and each attempt must fail.
 
 ### Emergency stop and limits
 
