@@ -680,6 +680,36 @@ test "new data is not set aside" {
     }
 }
 
+/// A disk where whole data takes the place of damaged data right before that is moved to quarantine.
+/// The file `new` beside the store is that data, and only the first move finds it.
+layer PushBeforeMove: std.sim.Disk needs { std.sim.Disk } {
+    fn run(op: std.sim.SimOp) -> std.sim.SimOut fails { std.sys.IoError } {
+        if op is .Rename { from, to } {
+            if to.contains("/quarantine/") { let _: Option<std.sim.SimOut> = try std.sim.Disk.run(.Rename { from: "/data/new", to: from.clone() }) }
+        }
+        std.sim.Disk.run(op)?
+    }
+    fn crash(seed: u64) { std.sim.Disk.crash(seed) }
+    fn crash_from(mut t: std.Tape) { std.sim.Disk.crash_from(mut t) }
+    fn faults(f: std.sim.SimFsFaults) { std.sim.Disk.faults(f) }
+    fn faults_from(mut t: std.Tape, max_eio_op: u64, max_space: u64) { std.sim.Disk.faults_from(mut t, max_eio_op, max_space) }
+}
+
+test "a push right before the move" {
+    provide { std.sim.SimDisk, PushBeforeMove, std.sys.SimFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        let d = save_bytes("/data", "u", "hello")?
+        std.sys.write_text("/data/new", "hello")?
+        damage("/data", d)?
+        let inode = std.sys.Fs.stat(blob_path("/data", d))?.inode
+        assert !Catalog.set_aside(d, inode)?
+        assert !std.sys.Fs.exists("/data/new")? && is_whole("/data", d) && copies_of("/data", d) == 0
+        // Without a push in between, damaged data still moves.
+        damage("/data", d)?
+        assert Catalog.set_aside(d, std.sys.Fs.stat(blob_path("/data", d))?.inode)?
+        assert !has_blob("/data", d)? && copies_of("/data", d) == 1
+    }
+}
+
 test "tinctura serve checks its data" {
     provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
         let answer = with_served() { _, path =>

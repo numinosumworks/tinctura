@@ -66,7 +66,7 @@ Each tool says whether it only reads or can change something. That is a hint for
 | `paused.next[].action` | text, optional | The step |
 | `paused.next[].needs` | text, optional | The level it needs |
 | `changes_left` | number, optional | How many changes tools can still make this hour. Left out when `changes.log` cannot be read, and then no change is possible |
-| `change_limit` | number | How many changes tools can make in an hour. Only the owner can set another number |
+| `change_limit` | number | How many changes tools can make in an hour. A confirmed change that fails counts too. Only the owner can set another number |
 | `change_limit_damaged.code` | text, optional | `CHANGE_LIMIT_DAMAGED`. The number that the owner chose cannot be read, so it is 10 |
 | `change_limit_damaged.about` | text, optional | The file in the data folder |
 | `change_limit_damaged.next` | list, optional | What to do next |
@@ -339,6 +339,8 @@ Without a number, it lists the images that were deleted in the last 7 days, the 
 - **A tag that points to another image by now** stays as it is. The preview says so. The image still comes back, and can be pulled by its checksum.
 - **When the same image was pushed again,** restoring is harmless.
 - **When a part of the image was lost,** such as on a damaged disk, it cannot be restored. Push it again.
+- **After the 7 days,** an image can still be restored until cleanup has removed it. Do not count on that.
+- **Take the number from the list each time.** After a restart, Tinctura can give the highest number again when that image was restored or removed for good.
 
 The list has the fields `deleted` and `more`. The other answers have the fields after them.
 
