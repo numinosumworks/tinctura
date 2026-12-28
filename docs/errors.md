@@ -2,14 +2,18 @@
 
 Every fault that Tinctura reports has a fixed code. The code is in the answer of a command, in the answer to a machine that pulls, or in the log. Agents should act on the code, not on the text beside it.
 
-## When pulling
+## When pulling and pushing
 
 | Code | Cause | Repair |
 |---|---|---|
 | `IMAGE_NOT_FOUND` | Neither the store nor the upstream registry has the image. Private images also give this | Check the name and tag |
 | `INVALID_NAME` | The request is not a valid registry request | Check the name |
 | `INVALID_RANGE` | A machine asked for a part of a layer that does not exist | Pull again |
+| `NAME_NOT_OWN` | A pushed image has a name that does not start with `own/` | Use a name such as `127.0.0.1:5000/own/app` |
 | `NOT_SUPPORTED` | A machine tried to push or delete. Tinctura can only be pulled from, for now | Pull only |
+| `TOO_MANY_UPLOADS` | 64 uploads are unfinished. Each is removed after an hour without data | Try again later |
+| `UPLOAD_NOT_FOUND` | The upload does not exist, was removed after an hour without data, or was lost because Tinctura restarted | Push again |
+| `UPLOAD_OUT_OF_ORDER` | A piece does not continue where the last one ended, or another request is still sending to this upload | Ask where to continue, or push again |
 | `TOO_MANY_CONNECTIONS` | More than 64 machines are connected at the same time | Try again |
 | `UPSTREAM_NOT_ALLOWED` | The image is not from Docker Hub or GitHub's registry | Use `docker.io` or `ghcr.io` |
 | `UPSTREAM_RATE_LIMITED` | The upstream registry allows no more downloads for now. Images in the store still work | Wait, then try again |
@@ -31,7 +35,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 
 | Code | Cause | Repair |
 |---|---|---|
-| `CHECKSUM_MISMATCH` | Stored data is damaged. In the log or when pulling, it can also mean that a download arrived damaged | `tinctura doctor --repair`, then pull again |
+| `CHECKSUM_MISMATCH` | Stored data is damaged. In the log or when pulling, it can also mean that a download arrived damaged. When pushing, it means that the data does not have the promised checksum, and nothing was stored | `tinctura doctor --repair`, then pull again. After a push, push again |
 | `BLOB_MISSING` | A tag points to data that is not stored | Pull the image again |
 | `BLOB_UNREADABLE` | Stored data cannot be read | Check the disk |
 | `FOLDER_UNREADABLE` | A folder in the store cannot be read | Check the disk and who owns the folder |
@@ -42,6 +46,6 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 
 ## Codes from the registry standard
 
-A machine that pulls receives two codes. `code` is one from the [registry standard](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#error-codes), such as `NAME_UNKNOWN`, so that Docker and k3s understand it. `detail.code` is one from the tables above.
+A machine that pulls or pushes receives two codes. `code` is one from the [registry standard](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#error-codes), such as `NAME_UNKNOWN`, so that Docker and k3s understand it. `detail.code` is one from the tables above.
 
-`BLOB_UNKNOWN`, `MANIFEST_UNKNOWN`, `NAME_INVALID` and `NAME_UNKNOWN` belong to the standard.
+`BLOB_UNKNOWN`, `BLOB_UPLOAD_INVALID`, `BLOB_UPLOAD_UNKNOWN`, `DIGEST_INVALID`, `MANIFEST_UNKNOWN`, `NAME_INVALID` and `NAME_UNKNOWN` belong to the standard.

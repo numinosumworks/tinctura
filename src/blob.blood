@@ -9,6 +9,15 @@ pub linear struct Save {
     priv size: u64,
 }
 
+/// A save that waits for more data. No file is open, but the checksum so far is known, so the data
+/// is never read again. End it with `PausedSave.resume` or `PausedSave.discard`.
+pub struct PausedSave {
+    priv root: str,
+    priv upload: str,
+    priv hash: std.crypto.Sha256,
+    priv size: u64,
+}
+
 /// No data with this checksum is in the store.
 @derive(std.Eq)
 pub struct NotStored { digest: Digest }
@@ -74,6 +83,27 @@ pub fn Save.abort(move s: Save) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.close_quiet(move fd)
     std.sys.Fs.remove(upload)?
 }
+
+/// Closes the file until more data comes. When it fails, the unfinished file is removed.
+pub fn Save.pause(move s: Save) -> PausedSave needs { std.sys.Fs } fails { std.sys.IoError } {
+    let Save { root, upload, fd, hash, size } = move s
+    errdefer remove_quiet(upload)
+    std.sys.Fs.close(move fd)?
+    PausedSave { root, upload, hash, size }
+}
+
+/// Continues a save. When it fails, the unfinished file is removed.
+pub fn PausedSave.resume(p: PausedSave) -> Save needs { std.sys.Fs } fails { std.sys.IoError } {
+    errdefer remove_quiet(p.upload)
+    let fd = std.sys.Fs.open(p.upload, .Append)?
+    Save { root: p.root.clone(), upload: p.upload.clone(), fd, hash: p.hash, size: p.size }
+}
+
+/// Removes the unfinished file.
+pub fn PausedSave.discard(p: PausedSave) needs { std.sys.Fs } { remove_quiet(p.upload) }
+
+/// How many bytes are saved so far.
+pub fn PausedSave.size(p: PausedSave) -> u64 { p.size }
 
 /// Whether finished data with the checksum `d` is in the store.
 pub fn has_blob(root: str, d: Digest) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {

@@ -92,12 +92,17 @@ fn Body.len(b: Body) -> u64 {
 /// The status line and the headers of an answer, up to and with the empty line.
 fn head_text(reply: Reply, keep_alive: bool) -> str {
     let connection = if keep_alive { "keep-alive" } else { "close" }
-    "HTTP/1.1 ${reply.status} ${reason(reply.status)}\r\nDocker-Distribution-Api-Version: registry/2.0\r\n${reply.headers}Content-Length: ${reply.body.len()}\r\nConnection: $connection\r\n\r\n"
+    // The web standard forbids a length with 204.
+    let length = if reply.status == 204 { "" } else { "Content-Length: ${reply.body.len()}\r\n" }
+    "HTTP/1.1 ${reply.status} ${reason(reply.status)}\r\nDocker-Distribution-Api-Version: registry/2.0\r\n${reply.headers}${length}Connection: $connection\r\n\r\n"
 }
 
 fn reason(status: u16) -> str {
     match status {
         200 => "OK",
+        201 => "Created",
+        202 => "Accepted",
+        204 => "No Content",
         206 => "Partial Content",
         400 => "Bad Request",
         403 => "Forbidden",

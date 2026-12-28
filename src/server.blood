@@ -235,7 +235,8 @@ fn read_request(rx: [u8], head: http.RequestHead) -> Request fails { std.Malform
     let path_len = head.path_len.to_u64()
     // Only the colon in a checksum is ever sent encoded. Names have no other characters to encode.
     let path = target[0..path_len].clone().replace("%3A", ":").replace("%3a", ":")
-    if path.contains("%") { fail InvalidName { text: path } }
+    // The number of an upload is only ever looked up in memory, so an odd one is simply unknown.
+    if path.contains("%") && !path.contains(UPLOADS) { fail InvalidName { text: path } }
     let ns: Option<str> = .None
     let query: Vec<(str, str)> = []
     if path_len < target.len() {

@@ -1,0 +1,86 @@
+namespace tinctura
+
+const MAX_UPLOADS: u64 = 64
+
+/// A layer that is being pushed, by the random number in its address. It is forgotten when Tinctura
+/// stops.
+struct Upload {
+    name: str,
+    /// `.None` until the first request with data. Until then there is no file.
+    saved: Option<PausedSave>,
+    /// A request is adding data now.
+    is_busy: bool,
+    /// When it was started or last got data.
+    last: u64,
+}
+
+fn Upload.size(u: Upload) -> u64 {
+    if u.saved is .Some(saved) { saved.size() } else { 0 }
+}
+
+enum Taken { Unknown, Busy { size: u64 }, Ready { saved: Option<PausedSave> } }
+
+fn new_uploads() -> std.sync.Shared<std.sync.Mutex<Map<str, Upload>>> { std.sync.Shared.new_mutex<Map<str, Upload>>(Map.new()) }
+
+fn free_uploads(move uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>) { std.sync.Shared.release_mutex<Map<str, Upload>>(move uploads) }
+
+/// Adds an upload for the image `name`, and returns false when there are too many.
+fn add_upload(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, name: str, id: str) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with_mutex<Map<str, Upload>, bool>(uploads) { mut all =>
+        if all.len() >= MAX_UPLOADS { return false }
+        all.insert(id.clone(), Upload { name: name.clone(), saved: .None, is_busy: false, last: now })
+        true
+    }
+}
+
+/// Reserves an upload for one request. End this with `put_back` or `forget_upload`.
+fn take_upload(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, name: str, id: str) -> Taken {
+    std.sync.Shared.with_mutex<Map<str, Upload>, Taken>(uploads) { mut all =>
+        let .Some(found) = all.lookup(id) else { return .Unknown }
+        if found.name != name { return .Unknown }
+        if found.is_busy { return .Busy { size: found.size() } }
+        let saved = found.saved.clone()
+        found.is_busy = true
+        all.insert(id.clone(), found)
+        .Ready { saved }
+    }
+}
+
+fn put_back(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, id: str, saved: Option<PausedSave>) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    std.sync.Shared.with_mutex<Map<str, Upload>, ()>(uploads) { mut all =>
+        let _ = all.modify(id) { mut u =>
+            u.saved = saved.clone()
+            u.is_busy = false
+            u.last = now
+        }
+    }
+}
+
+fn forget_upload(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, id: str) {
+    std.sync.Shared.with_mutex<Map<str, Upload>, ()>(uploads) { mut all => { let _ = all.remove(id) } }
+}
+
+/// How much of an upload is saved, or `.None` if the image `name` has no such upload.
+fn upload_size(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, name: str, id: str) -> Option<u64> {
+    std.sync.Shared.with_mutex<Map<str, Upload>, Option<u64>>(uploads) { mut all =>
+        match all.get_view(id) {
+            .Some(u) => if u.name == name { .Some(u.size()) } else { .None },
+            .None => .None,
+        }
+    }
+}
+
+/// Removes the uploads that got no data for an hour.
+fn expire_uploads(uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let old = std.sync.Shared.with_mutex<Map<str, Upload>, Vec<Upload>>(uploads) { mut all =>
+        let ids: Vec<str> = []
+        all.for_each() { id, u => if !u.is_busy && now - u.last >= HOUR { ids.push(id.clone()) } }
+        let old: Vec<Upload> = []
+        for id in ids { if all.remove(id) is .Some(u) { old.push(u) } }
+        old
+    }
+    for u in old { if u.saved is .Some(saved) { saved.discard() } }
+}
