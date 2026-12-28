@@ -350,7 +350,7 @@ fn restore_lost(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, res
 struct DoctorArgs { repair: bool = false }
 
 /// The answer to `doctor` without a repair.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct HealthReport {
     v: u64,
     ok: bool,

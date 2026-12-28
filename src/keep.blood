@@ -103,7 +103,7 @@ fn read_limit(text: str) -> Option<u64> fails { WrongKeep } {
 }
 
 /// One kept image. `stored` means that a machine can pull it without internet.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct KeptImage {
     name: str,
     stored: bool,
@@ -112,7 +112,7 @@ struct KeptImage {
 }
 
 /// The answer to `keep` without a change. Sizes are in bytes.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct KeepReport {
     v: u64,
     ok: bool,

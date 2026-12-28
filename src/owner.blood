@@ -184,7 +184,7 @@ fn wrong_codes(root: str) -> Option<u64> needs { std.sys.Fs } {
 const RESET_STEP: str = "stop tinctura serve, remove owner.json from the data folder and start it again"
 
 /// The owner code in the answer to `status`.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 pub struct OwnerReport {
     state: str,
     @std.Json(omit_empty)

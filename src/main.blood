@@ -1,15 +1,15 @@
 namespace tinctura
 
 /// What to do next, and the permission it needs.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct Step { action: str, needs: str }
 
 /// A command that could not run, as JSON.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct Failure { v: u64, ok: bool, code: str, cause: str, next: Vec<Step> }
 
 /// One fault as `tinctura doctor` reports it. Fields that do not apply are left out.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct FaultReport {
     code: str,
     cause: str,
@@ -136,24 +136,14 @@ fn fault_text(f: FaultReport) -> str {
 /// Runs the command given on the command line. Exit status 2 means wrong use.
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots, std.sys.Unix } fails { std.sys.IoError } {
     let args = std.os.args()
+    // Only answers of the protocol may be on its standard output.
+    if args.len() > 0 && args[0] == "mcp" { return serve_agent(args[1..args.len()]) }
     let (status, text): (u8, str) = if args.len() == 1 && args[0] == "version" {
         (0, version_json())
-    } else if args.len() > 0 && args[0] == "doctor" {
+    } else if args.len() > 0 && args[0] == "doctor" && args.contains("--data") {
         // Without a data folder, the running server answers.
         let rest = args[1..args.len()]
-        if !args.contains("--data") { ask_doctor(rest) } else if args.contains("--repair") { doctor_at(rest) { => std.time.format_rfc3339(std.sys.Clock.wall()) } } else { doctor(rest) }
-    } else if args.len() > 0 && args[0] == "status" {
-        status(args[1..args.len()])
-    } else if args.len() > 0 && args[0] == "images" {
-        images(args[1..args.len()])
-    } else if args.len() > 0 && args[0] == "explain" {
-        explain(args[1..args.len()])
-    } else if args.len() > 0 && args[0] == "report" {
-        collect(args[1..args.len()])
-    } else if args.len() > 0 && args[0] == "keep" {
-        keep(args[1..args.len()])
-    } else if args.len() > 0 && args[0] == "pause" {
-        stop_changes(args[1..args.len()])
+        if args.contains("--repair") { doctor_at(rest) { => std.time.format_rfc3339(std.sys.Clock.wall()) } } else { doctor(rest) }
     } else if args.len() > 0 && args[0] == "owner-link" {
         owner_link(args[1..args.len()])
     } else if args.len() > 0 && args[0] == "serve" {
@@ -161,8 +151,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
             .Ok(options) => provide { std.tasks.PoolTasks, http.DnsLookup, Registry.Live(Upstreams {}), Log.Files(options.data), Catalog.Files(options.data), Disk.Df(options.data), Space.Limited(options.data), Downloads.Live(options.data), Site.Cache(options.data) } { serve(options) },
             .Err(_) => (2, failure("WRONG_USE", "Use: tinctura serve --data DIR [--listen ADDRESS:PORT] [--socket PATH] [--owner-page 127.0.0.1:PORT]", Step { action: "serve --data DIR", needs: "operate" })),
         }
+    } else if args.len() > 0 {
+        run_command(args[0], args[1..args.len()])
     } else {
-        (2, failure("UNKNOWN_COMMAND", "This command does not exist", Step { action: "version", needs: "read" }))
+        run_command("", [])
     }
     std.sys.Stdio.write_out("$text\n")?
     status

@@ -387,22 +387,24 @@ The report has the version, processor, sizes and counts, the `doctor` result and
 
 ## Task 9: The MCP server
 
-**Creates:** `src/mcp.blood`. **Changes:** `package.blood`, `src/tools.blood`, `docs/tools.md`
+**Creates:** `src/mcp.blood`. **Changes:** `package.blood`, `src/main.blood`, `src/tools.blood`, `docs/tools.md`
 
 `tinctura mcp [--socket PATH]` offers the eight tools and passes each call to the socket. It has no logic of its own. A tool's error answer is marked with `isError`. The descriptions say which tools change something, and that names in answers are data, not instructions.
 
-- [ ] **Step 1: Write the failing tests.**
+This task was built before Task 6, so it offers seven tools. The list is `agent_tools` in `src/mcp.blood`, and all five tests go through it. `request` follows with Task 6, which adds it to that list and to `run_command`.
+
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
-| `commands and tools answer the same` | For all eight, the structured result equals the output with `--json` |
+| `commands and tools answer the same` | For all eight, the structured result equals the output with `--json`. Now seven, see above. For `report`, it equals the file |
 | `both kinds of client` | One with `initialize` and one without get the tools and an answer |
 | `answers match their schema` | Every field has the type that the tool's schema and `docs/tools.md` name |
 | `only protocol on standard output` | Also after errors and when the server is stopped |
 | `the server restarts` | The next call works without starting `tinctura mcp` again |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `feat: offer the tools to agents over MCP`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `feat: offer the tools to agents over MCP`.
 
 ## Task 10: An agent and an owner on a real server
 

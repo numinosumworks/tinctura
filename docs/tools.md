@@ -1,6 +1,6 @@
 # Tools
 
-What agents and the owner can ask the running server. Each tool is a command, and later also a tool of the MCP server. The commands print text, or one line of JSON with `--json`. When a command cannot do what was asked, it always prints JSON and ends with exit status 2.
+What agents and the owner can ask the running server. Each tool is a command, and also a tool that agents use [over MCP](#agents-over-mcp). The commands print text, or one line of JSON with `--json`. When a command cannot do what was asked, it always prints JSON and ends with exit status 2.
 
 Every JSON answer has `v`, the version of its shape, and `ok`. A new field can appear without a new version, so ignore fields that you do not know. A field that is marked optional is left out when it does not apply.
 
@@ -11,6 +11,28 @@ An answer with `"ok":false` has `code`, `cause` and `next`. The codes are in [er
 `tinctura serve` listens on a Unix socket: `tinctura.sock` in the data folder, or the path given with `--socket`. Only its user and group may open it. Commands look at `/run/tinctura/tinctura.sock`, or at the path given with `--socket`.
 
 A program can also use the socket itself. It sends one line of JSON, such as `{"tool":"status"}`, and gets one line back. A request can have the fields `tool`, `args` and `confirm`, has at most 64 KiB and must arrive within 10 seconds.
+
+## Agents over MCP
+
+`tinctura mcp [--socket PATH]` offers these tools to one agent, over the [Model Context Protocol](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio). The agent's program starts it and talks with it through standard input and output. It works with clients of 2026-07-28, 2025-11-25 and 2025-06-18.
+
+To connect an agent, add an MCP server to the settings of its program. The names of the settings differ, but they need this:
+
+```
+command: tinctura
+args: ["mcp"]
+```
+
+Use the full path of the program if the agent does not find `tinctura`. When the socket is not at `/run/tinctura/tinctura.sock`, the arguments are `["mcp", "--socket", "PATH"]`. The user that runs the agent must be in the group of the socket. Otherwise each tool answers `NOT_ALLOWED`. Do not run the agent as an administrator or as Tinctura's user, because then it can go around Tinctura.
+
+- **Tools:** `status`, `images`, `explain`, `doctor`, `report`, `keep` and `pause`, with the same names as the commands. `request` is not offered yet. `doctor` always asks the running server, never a data folder.
+- **Arguments:** the same as in `args` on the socket. `keep` and `doctor` also take `confirm`, the value from the preview. Unknown arguments are refused.
+- **Answers:** the same JSON as with `--json`, as structured content and as text. `report` answers with the report itself and writes no file. When `ok` is `false`, the answer is marked with `isError`.
+- **Steps in `next`** are written as commands. `keep --limit 30GB --confirm VALUE` is the tool `keep` with `{"limit":"30GB","confirm":"VALUE"}`.
+
+Each tool says whether it only reads or can change something. That is a hint for the agent's program and not a protection. The running server checks and logs every call, as for the commands.
+
+`tinctura mcp` can start before the server, and keeps working when the server restarts. Without a server, the tools answer `SERVER_NOT_RUNNING`. It answers one call after the other, and a message can have at most 64 KiB. It ends when its standard input closes.
 
 ## `status`
 
@@ -127,13 +149,15 @@ It answers at once with the result of the last check, and starts a new one. A ch
 
 The exit status is 0 when the last check found nothing, 1 when it found faults or none has ended yet, and 2 when the server gives no answer.
 
+The answer to a repair has the fields from `changed`. All others are the answer without `--repair`.
+
 | Field | Type | Meaning |
 |---|---|---|
 | `v` | number | 1 |
-| `ok` | boolean | `true`, also when there are faults |
-| `checking` | boolean | Whether a check is running now or starts at once |
+| `ok` | boolean | `true`, also when there are faults. `false` when the repair was refused |
+| `checking` | boolean, optional | Whether a check is running now or starts at once |
 | `checked` | text, optional | When the last check ended. Left out before the first one |
-| `faults` | list | At most 500 faults. Repaired ones are gone from it |
+| `faults` | list, optional | At most 500 faults. Repaired ones are gone from it |
 | `faults[].code` | text, optional | The code, see [errors.md](errors.md) |
 | `faults[].cause` | text, optional | Why it is a fault |
 | `faults[].name` | text, optional | The image name of a tag |
@@ -145,7 +169,19 @@ The exit status is 0 when the last check found nothing, 1 when it found faults o
 | `faults[].next` | list, optional | What to do next |
 | `faults[].next[].action` | text, optional | The step |
 | `faults[].next[].needs` | text, optional | The level it needs |
-| `more` | number | How many faults were left out |
+| `more` | number, optional | How many faults were left out |
+| `changed` | boolean, optional | Whether something was repaired just now |
+| `effects.action` | text, optional | `doctor --repair` |
+| `effects.target` | text, optional | `store` |
+| `effects.lines` | list, optional | What the repair does, as texts |
+| `confirm` | text, optional | The value that confirms exactly these effects |
+| `warnings` | list, optional | After a repair, that its result could not be logged |
+| `code` | text, optional | Why the repair was refused, see [errors.md](errors.md) |
+| `cause` | text, optional | The same for people |
+| `until` | text, optional | When a change is possible again, with `CHANGE_LIMIT_REACHED` |
+| `next` | list, optional | What to do next. After a preview, this is the command that confirms it |
+| `next[].action` | text, optional | The step |
+| `next[].needs` | text, optional | The level it needs |
 
 `tinctura doctor --repair [--confirm VALUE]` repairs what the last check found. Needs the level Operate. On the socket, `args` is `{"repair":true}`. It is a change, so it works as described in "How a change happens", and Tinctura checks each fault again before it repairs it. The daily check makes the same repairs by itself.
 

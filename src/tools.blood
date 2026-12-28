@@ -8,15 +8,15 @@ const DEFAULT_SOCKET: str = "/run/tinctura/tinctura.sock"
 @std.Json(deny_unknown_fields)
 struct NoArgs {}
 
-@derive(std.Json, Copy)
+@derive(std.Json, std.JsonSchema, Copy)
 struct ImageCounts { cached: u64, pushed: u64, kept: u64 }
 
 /// Why something does not work now, and what to do.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct Stopped { code: str, about: str, next: Vec<Step> }
 
 /// The answer to `status`. Sizes are in bytes, and are left out when the store cannot be read.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct StatusReport {
     v: u64,
     ok: bool,
@@ -48,7 +48,7 @@ struct StatusReport {
 }
 
 /// The emergency stop. Without `since` and `by`, its file cannot be read.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct PausedReport {
     @std.Json(omit_empty)
     since: str,
@@ -118,7 +118,7 @@ const MAX_SHOWN_IMAGES: u64 = 500
 /// More tags of one image are only counted, so that the answer is never too long.
 const SHOWN_TAGS: u64 = 10
 
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct ImageEntry {
     name: str,
     digest: str,
@@ -142,7 +142,7 @@ fn ImageEntry.of(image: StoredImage) -> ImageEntry {
 }
 
 /// The answer to `images`, the last used first.
-@derive(std.Json)
+@derive(std.Json, std.JsonSchema)
 struct ImageList { v: u64, ok: bool, images: Vec<ImageEntry>, more: u64, note: str }
 
 const SIZE_NOTE: str = "Each size also counts data that other images share, so the sum can be more than what is used"
@@ -193,6 +193,20 @@ fn tool_options(args: [str]) -> ToolOptions fails { WrongUse } {
     }
     if options.socket == "" { options.socket = DEFAULT_SOCKET }
     options
+}
+
+/// Runs the command of the tool `name` and returns the exit status and what to print.
+fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match name {
+        "status" => status(args),
+        "images" => images(args),
+        "explain" => explain(args),
+        "doctor" => ask_doctor(args),
+        "report" => collect(args),
+        "keep" => keep(args),
+        "pause" => stop_changes(args),
+        _ => (2, failure("UNKNOWN_COMMAND", "This command does not exist", Step { action: "version", needs: "read" })),
+    }
 }
 
 /// Runs `tinctura status` and returns the exit status and what to print.
