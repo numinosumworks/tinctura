@@ -350,7 +350,7 @@ The server checks all stored data once a day, one file at a time and at most 50 
 | A save that never finished and that nobody uses for an hour | Removed |
 | The disk gives read errors | Nothing is changed, and `status` tells the owner |
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -364,8 +364,8 @@ The server checks all stored data once a day, one file at a time and at most 50 
 | `repairs are logged` | With cause and result |
 | `the daily check is quiet` | Pulling 100 small images during a check takes at most twice as long. Measured on GitHub's machines |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `feat: repair safe faults while running`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `feat: repair safe faults while running`.
 
 ## Task 8: `report`
 

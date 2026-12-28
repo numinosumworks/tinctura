@@ -19,21 +19,27 @@ pub shareable service Manage {
     fn lift(shown: str) -> ChangeResult;
     /// Sets the change limit in the same way.
     fn set_change_limit(limit: str, shown: str) -> ChangeResult;
+    /// Checks the stored data and repairs it, until the surrounding scope is cancelled. `knows` tells
+    /// whether an upload can still continue, and `restore` downloads data again.
+    fn heal(knows: |str| -> bool, restore: |Lost| -> ());
 }
 
 /// `started` is when the server started, on the clock that nobody can set.
 pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space, Disk, Log, std.sys.Fs, std.sys.Clock } {
     let state: std.sync.Shared<std.sync.Mutex<ManageState>> = new_manage()
     defer free_manage(move state)
+    let health: std.sync.Shared<std.sync.Mutex<HealState>> = new_heal()
+    defer free_heal(move health)
 
     fn call(who: Caller, call: ToolCall) -> str {
         match call.tool {
             "status" => {
                 let left = std.sync.Shared.with_mutex<ManageState, Option<u64>>(state) { mut s => (try changes_left(root, mut s)).ok().map { move found => found.0 } }
-                status_answer(root, call, started, left)
+                status_answer(root, call, started, left, repair_state(root, health))
             }
             "images" => images_answer(call),
             "explain" => explain_answer(root, call),
+            "doctor" => doctor_answer(root, state, health, who, call),
             "keep" => keep_answer(root, state, who, call),
             "pause" => pause_answer(root, state, who, call),
             _ => failure("UNKNOWN_COMMAND", "This tool does not exist", Step { action: "status", needs: "read" }),
@@ -50,6 +56,8 @@ pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space,
         let wanted = std.num.parse_u64(limit) ?? 0
         change(root, state, the_owner(), "", .None, { => plan_change_limit(root, wanted, shown) }, { => try save_choice(root, CHANGE_LIMIT_FILE, std.json.encode(ChangeLimit { changes_an_hour: wanted })) })
     }
+
+    fn heal(knows: |str| -> bool, restore: |Lost| -> ()) { heal_store(root, state, health, knows, restore) }
 }
 
 /// The user with this number. Without a name for it, the number is the name.

@@ -1,0 +1,833 @@
+namespace tinctura
+
+/// What the last check of the server found, as `doctor` tells it.
+fn health(args: str) -> HealthReport needs { Manage } fails { std.sys.IoError } {
+    try { std.json.decode<HealthReport>(call_tool("doctor", args))? } catch { std.json.Bad { .. } => fail std.sys.IoError { kind: .Invalid, path: "doctor" } }
+}
+
+/// Starts a check with `doctor` and waits at most ten seconds for its result.
+fn check_again() -> HealthReport needs { Manage } fails { std.sys.IoError } {
+    let _ = health("")?
+    let before = last_time()?
+    for _ in 0..1000 {
+        pause()
+        if last_time()? != before { break }
+    }
+    health("")?
+}
+
+fn last_time() -> str needs { Manage } fails { std.sys.IoError } { health("")?.checked }
+
+fn repair_call(confirm: str) -> str needs { Manage } { Manage.call(Caller { uid: 1, user: "agent" }, ToolCall { tool: "doctor", args: "{\"repair\":true}", confirm: confirm.clone() }) }
+
+/// Repairs with preview and confirm, and returns the last answer.
+fn repair_now() -> str needs { Manage } { repair_call(confirm_in(repair_call(""))) }
+
+fn damage(root: str, d: Digest) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.sys.Fs.read_text(blob_path(root, d)) ?? ""
+    // The size stays the same, so only the checksum tells it.
+    std.sys.write_text(blob_path(root, d), "!${text[1..text.len()]}")?
+}
+
+fn is_whole(root: str, d: Digest) -> bool needs { std.sys.Fs } { (has_blob(root, d) ?? false) && !(is_damaged(root, d) ?? true) }
+
+fn copies_of(root: str, d: Digest) -> u64 needs { std.sys.Fs } {
+    let count: u64 = 0
+    for file in std.sys.Fs.list("$root/quarantine") ?? [] { if file.name.starts_with(d.hex()) { count += 1 } }
+    count
+}
+
+/// Every line in the log that Tinctura wrote about its own repairs.
+fn repairs_in(root: str) -> Vec<Change> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<Change> = []
+    for line in lines_of("$root/changes.log")? {
+        let read: Option<Change> = try std.json.decode<Change>(line)
+        if read is .Some(c) { if c.action == REPAIR { found.push(c) } }
+    }
+    found
+}
+
+/// The body of `with_healing` runs beside other work, where `assert` does not exist.
+fn must(ok: bool, what: str) fails { std.sys.IoError } { if !ok { fail std.sys.IoError { kind: .Invalid, path: what.clone() } } }
+
+/// Runs `body` while the server checks and repairs, and does its work between requests.
+fn with_healing<R>(body: || -> R) -> R needs { Manage, Site, Downloads, std.tasks.Tasks } {
+    scope {
+        let stop = std.tasks.scope_token()
+        let workers = fork { work_between_requests() }
+        let healing = fork { Manage.heal({ id => Site.knows(id) }, { lost => Site.restore(lost.name, lost.digest, lost.is_manifest) }) }
+        defer {
+            stop.cancel()
+            workers.join_ok()
+            healing.join_ok()
+        }
+        body()
+    }
+}
+
+/// Pushes an image as Docker does: only what the server does not have. Returns whether it was accepted.
+fn push_image(name: str, version: str, cpu: str) -> bool needs { Site } {
+    let files = image_files(version, cpu)
+    for i in 0u64..3 {
+        let d = Digest.of(files[i]).to_text()
+        let reply = Site.receive(push_request(.Post, "/v2/$name/blobs/uploads/?digest=$d", .None)) { => .Ok(.None) }
+        if reply.status == 201 { continue }
+        let sent = false
+        let _ = Site.receive(push_request(.Put, "${header_of(reply.headers, "Location")}?digest=$d", .None)) { =>
+            if sent { return .Ok(.None) }
+            sent = true
+            .Ok(.Some(std.bytes.of_str(files[i])))
+        }
+    }
+    let sent = false
+    let req = push_request(.Put, "/v2/$name/manifests/$version", .None)
+    Site.receive(req) { =>
+        if sent { return .Ok(.None) }
+        sent = true
+        .Ok(.Some(std.bytes.of_str(files[3])))
+    }.status == 201
+}
+
+/// A machine tries again when data is damaged or missing. Returns whether it got there, and was
+/// whole at that moment.
+fn push_until_done(root: str, name: str, version: str, cpu: str) -> bool needs { Site, std.sys.Fs } {
+    for _ in 0..1000 {
+        if push_image(name, version, cpu) { return files_left(root, version, cpu) == 4 }
+        pause()
+    }
+    false
+}
+
+fn pull_until_done(tag: str, version: str, cpu: str) -> bool needs { Site, Downloads, std.sys.Fs } {
+    for _ in 0..1000 {
+        if pull(tag, version, cpu) == "" { return true }
+        pause()
+    }
+    false
+}
+
+test "repair while pulling and pushing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for round in 0u64..5 {
+            let dir = std.r#test.TempDir.with_prefix("tinctura")?
+            defer dir.close() ?? ()
+            let root = dir.path().clone()
+            let fake = no_upstream()
+            defer free_fake(move fake)
+            for tag in ["1", "2"] { publish(fake, tag, "v$tag") }
+            provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Disk.False(500 * GB), Manage.Server(root, 0) } {
+                let (repaired, whole) = with_healing({ => try {
+                    for tag in ["1", "2"] { for cpu in ["amd64", "arm64"] { must(pull_until_done(tag, "v$tag", cpu), "pull")? } }
+                    // The pushed images share this layer with the cached ones.
+                    for cpu in ["amd64", "arm64"] { damage(root, Digest.of(image_files("v1", cpu)[1]))? }
+                    damage(root, Digest.of(image_files("v2", "amd64")[2]))?
+                    damage(root, manifest_of("v1", "arm64"))?
+                    must(check_again()?.faults.len() == 4, "the check")?
+                    scope {
+                        let tasks = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
+                        for i in 0u64..8 { tasks.push_linear(fork { pull_until_done("${i % 2 + 1}", "v${i % 2 + 1}", if i < 4 { "amd64" } else { "arm64" }) }) }
+                        for i in 0u64..2 { tasks.push_linear(fork { push_until_done(root, "own/app", "own$round", if i == 0 { "amd64" } else { "arm64" }) }) }
+                        let answer = repair_now()
+                        let whole: u64 = 0
+                        Vec.drain_with<std.tasks.Task<bool, std.tasks.NoError>>(move tasks) { move t => if t.join_ok() { whole += 1 } }
+                        (answer, whole)
+                    }
+                } })?
+                assert whole == 10 && repaired.contains("\"changed\":true")
+                for cpu in ["amd64", "arm64"] {
+                    for version in ["v1", "v2", "own$round"] { assert files_left(root, version, cpu) == 4 }
+                    assert copies_of(root, Digest.of(image_files("v1", cpu)[1])) == 1
+                }
+            }
+        }
+    }
+}
+
+test "a kept image is repaired" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        // A layer, the configuration, the manifest and the index.
+        for part in 0u64..4 {
+            let dir = std.r#test.TempDir.with_prefix("tinctura")?
+            defer dir.close() ?? ()
+            let root = dir.path().clone()
+            let fake = no_upstream()
+            defer free_fake(move fake)
+            publish(fake, "1", "v1")
+            let files = image_files("v1", "amd64")
+            let d = Digest.of([files[1].clone(), files[0].clone(), files[3].clone(), index_of("v1")][part])
+            std.sys.write_text("$root/keep.json", "{\"images\":[\"$CACHED:1\"]}")?
+            provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Disk.False(500 * GB), Manage.Server(root, 0) } {
+                let offline = with_healing({ => try {
+                    // It is kept as soon as its tag is saved, which happens after the pull.
+                    must(pull_until_done("1", "v1", "amd64") && wait_for_tag(root, "1", "v1"), "pull")?
+                    damage(root, d)?
+                    must(check_again()?.faults.len() == 1, "the check")?
+                    must(repair_now().contains("It is downloaded again at once"), "the repair")?
+                    for _ in 0..1000 {
+                        if is_whole(root, d) { break }
+                        pause()
+                    }
+                    break_upstream(fake, .Some(.Unreachable { cause: "offline" }))
+                    pull("1", "v1", "amd64")
+                } })?
+                assert offline == "" && copies_of(root, d) == 1
+                // `explain` shows it, and nothing is left to do.
+                let events = explained("app:1")?.events.filter { e => e.event == "repair done" }
+                assert events.len() == 1 && events[0].next[0].action == "doctor"
+            }
+        }
+    }
+}
+
+test "pushed images are never lost" {
+    // Every file of a pushed image, alone and when a cached image has the same data.
+    for (part, is_shared) in [(0u64, false), (1, false), (2, false), (3, false), (1, true)] {
+        provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null } {
+            let state = new_manage()
+            defer free_manage(move state)
+            let heal = new_heal()
+            defer free_heal(move heal)
+            provide { Log.Files("/data"), Catalog.Files("/data") } {
+                add_app("/data", "own/app", "1", "a")?
+                add_app("/data", "own/app", "2", "b")?
+                if is_shared { add_app("/data", CACHED, "v1", "a")? }
+                let d = Digest.of(image_files("1", "a")[part])
+                damage("/data", d)?
+                let text = std.sys.Fs.read_text(blob_path("/data", d))?
+                check_store("/data", heal) { _ => false }
+                repair_alone("/data", state, heal)
+                assert std.sys.Fs.read_text("/data/quarantine/${d.hex()}")? == text && !has_blob("/data", d)?
+                // The tag and the record stay, so that the owner learns which image it is.
+                assert tag_of("/data", "own/app", "1") == .Some(manifest_of("1", "a")) && files_left("/data", "2", "b") == 4
+                let asked: Vec<str> = []
+                restore_lost("/data", heal) { lost => asked.push("${lost.name} ${lost.digest.to_text()}") }
+                assert asked == if is_shared { ["$CACHED ${d.to_text()}"] } else { [] }
+                check_store("/data", heal) { _ => false }
+                let .Some(last) = last_check(heal) else {
+                    assert false
+                    return
+                }
+                let report = std.json.encode(last.faults.map { f => report_fault(f, false) })
+                assert report.contains("own/app") && !report.contains("own/app:2")
+                if part != 3 { assert report.contains("\"code\":\"IMAGE_INCOMPLETE\"") && report.contains("\"image\":\"own/app:1\"") }
+                let result = repairs_in("/data")?.filter({ c => c.target.starts_with("own/app@") && c.result != "" })
+                assert result.len() == 1 && result[0].tags == ["1"] && result[0].result.contains(if is_shared { "downloaded again at once" } else { "must be pushed again" })
+            }
+        }
+    }
+}
+
+test "a repair knows its images after a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere } {
+        let parts = [Digest.of(image_files("1", "arm64")[2]), Digest.of(index_of("1"))]
+        provide { Catalog.Files("/data") } {
+            for name in [CACHED, "own/app"] { Catalog.add(name, .Some("1"), save_version("/data", "1")?)? }
+        }
+        std.sys.write_text("/data/keep.json", "{\"images\":[\"$CACHED:1\"]}")?
+        for i in 0u64..2 {
+            provide { Catalog.Files("/data") } {
+                Catalog.load()
+                let users = Catalog.users(parts[i])
+                assert users.len() == 2
+                for user in users { assert user.tags == ["1"] && user.is_kept == (user.name == CACHED) && user.is_manifest == (i == 1) }
+                assert Catalog.users(Digest.of("other")).is_empty()
+            }
+        }
+    }
+}
+
+test "the third time" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB) } {
+        let state = new_manage()
+        defer free_manage(move state)
+        let heal = new_heal()
+        defer free_heal(move heal)
+        let d = Digest.of(image_files("1", "a")[1])
+        provide { Log.Files("/data"), Catalog.Files("/data"), Space.Endless } {
+            for _ in 0..2 {
+                add_app("/data", CACHED, "1", "a")?
+                damage("/data", d)?
+                check_store("/data", heal) { _ => false }
+                assert repair_state("/data", heal).1.is_none()
+                repair_alone("/data", state, heal)
+                assert !has_blob("/data", d)?
+                wait_minutes(20)
+            }
+            add_app("/data", CACHED, "1", "a")?
+            damage("/data", d)?
+        }
+        // A restart does not reset the count, and a new log does not either.
+        for is_restarted in [false, true] {
+            let fresh = new_heal()
+            defer free_heal(move fresh)
+            let used = if is_restarted { fresh.share() } else { heal.share() }
+            defer free_heal(move used)
+            if !is_restarted { std.sys.Fs.rename("/data/changes.log", "/data/other.log")? } else { std.sys.Fs.rename("/data/other.log", "/data/changes.log")? }
+            provide { Log.Files("/data"), Catalog.Files("/data"), Space.Endless } {
+                check_store("/data", used) { _ => false }
+                repair_alone("/data", state, used)
+                assert has_blob("/data", d)? && copies_of("/data", d) == 2
+                let who = Caller { uid: 1, user: "agent" }
+                let shown = doctor_answer("/data", state, used, who, ToolCall { tool: "doctor" })
+                assert shown.contains("\"code\":\"REPAIR_STOPPED\"") && shown.contains("\"action\":\"report\"")
+                assert doctor_answer("/data", state, used, who, ToolCall { tool: "doctor", args: "{\"repair\":true}" }).contains("\"ok\":false,\"code\":\"REPAIR_STOPPED\"")
+                let status = status_answer("/data", ToolCall { tool: "status" }, 0, .Some(10), repair_state("/data", used))
+                let differs = provide { std.sys.SystemFs } { differs_from_docs("status", status)? }
+                assert differs == "" && status.contains("\"faults\":1,\"repair_stopped\":{\"code\":\"REPAIR_STOPPED\",\"about\":\"${d.to_text()}\"")
+                assert status_text(std.json.decode<StatusReport>(status)?).contains("Repair stopped: REPAIR_STOPPED")
+            }
+        }
+        // An hour after the first repair, it is repaired again.
+        wait_minutes(21)
+        provide { Log.Files("/data"), Catalog.Files("/data") } {
+            repair_alone("/data", state, heal)
+            assert !has_blob("/data", d)? && copies_of("/data", d) == 3
+        }
+    }
+}
+
+test "doctor does not wait" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        // 3 GB take a minute at 50 MB a second. The file uses almost no space on the disk.
+        let d = Digest.of("large")
+        std.sys.Fs.make_dir_all(blob_folder(root, d))?
+        let fd = std.sys.Fs.open(blob_path(root, d), .ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, 3 * GB, std.bytes.of_str("x"))?
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Disk.False(500 * GB), Manage.Server(root, 0) } {
+            let from = std.sys.Clock.now()
+            let slowest = with_healing({ => try {
+                let slowest: u64 = 0
+                for _ in 0..100 {
+                    let asked = std.sys.Clock.now()
+                    let report = health("")?
+                    must(report.ok && report.checking && report.checked == "" && report.faults.is_empty(), "the answer")?
+                    slowest = std.num.max(slowest, std.sys.Clock.now() - asked)
+                    pause()
+                }
+                // Without a result, nobody knows what to repair.
+                must(repair_call("").contains("\"code\":\"NOT_CHECKED_YET\""), "the repair")?
+                slowest
+            } })?
+            assert slowest < 1_000_000_000
+            // The check was still at the file, and it stops at once.
+            assert std.sys.Clock.now() - from < 20_000_000_000
+        }
+    }
+}
+
+test "the check reads slowly" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let heal = new_heal()
+        defer free_heal(move heal)
+        let s = begin_save(root, "u")?
+        let bytes = Vec.filled<u8>(25_000_000, 'x')
+        let ok = (try s.append(bytes)).is_ok()
+        let _ = Save.commit(move s, Digest.of(bytes))?
+        let from = std.sys.Clock.now()
+        check_store(root, heal) { _ => false }
+        assert ok && std.sys.Clock.now() - from >= 500_000_000
+        let .Some(last) = last_check(heal) else {
+            assert false
+            return
+        }
+        assert last.faults.is_empty()
+    }
+}
+
+test "a disk with errors" {
+    for with_folder in [false, true] {
+        provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Stdio.Null } {
+            let state = new_manage()
+            defer free_manage(move state)
+            let heal = new_heal()
+            defer free_heal(move heal)
+            // The checksum of "hello" starts with 2c, and that folder cannot be read.
+            let bad = Digest.of("hello")
+            let other = Digest.of("other")
+            provide { std.sys.SimFs } {
+                for text in if with_folder { ["other", "hello"] } else { ["other", "other"] } { let _ = save_bytes("/data", "u", text)? }
+                std.sys.write_text(blob_path("/data", other), "Other")?
+                std.sys.write_text("/data/uploads/old", "half")?
+                watch_saves("/data", heal) { _ => false }
+                wait_minutes(61)
+                if !with_folder { std.sys.Fs.make_dir_all(blob_path("/data", bad))? }
+            }
+            provide { PartlyBadDisk, std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data") } {
+                check_store("/data", heal) { _ => false }
+                repair_alone("/data", state, heal)
+                let refused = doctor_answer("/data", state, heal, Caller { uid: 1, user: "agent" }, ToolCall { tool: "doctor", args: "{\"repair\":true}" })
+                assert refused.contains("\"ok\":false,\"code\":\"FOLDER_UNREADABLE\"") && refused.contains("The disk gives errors")
+                let (count, stopped) = repair_state("/data", heal)
+                assert count == .Some(3) && (stopped.map { move s => s.code }) == .Some("FOLDER_UNREADABLE")
+            }
+            provide { std.sys.SimFs } {
+                assert std.sys.Fs.read_text(blob_path("/data", other))? == "Other" && std.sys.Fs.read_text("/data/uploads/old")? == "half"
+                assert !std.sys.Fs.exists("/data/quarantine")? && !std.sys.Fs.exists("/data/changes.log")?
+                // The same without a server.
+            }
+            provide { PartlyBadDisk, std.sys.SimFs } { assert doctor(["--data", "/data", "--repair", "--json"]).1.contains("\"repaired\":0") }
+        }
+    }
+}
+
+test "a disk that fails during the repair" {
+    provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Stdio.Null } {
+        let state = new_manage()
+        defer free_manage(move state)
+        let heal = new_heal()
+        defer free_heal(move heal)
+        // The first one starts with 2c, which cannot be read later. The disk still reads the other one.
+        let (first, other) = (Digest.of("hello"), Digest.of("other"))
+        provide { std.sys.SimFs } {
+            for text in ["hello", "other"] { damage("/data", save_bytes("/data", "u", text)?)? }
+            check_store("/data", heal) { _ => false }
+        }
+        assert (last_check(heal).map { move c => c.faults }) == .Some([.DamagedBlob { digest: first.clone() }, .DamagedBlob { digest: other.clone() }])
+        provide { PartlyBadDisk, std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data") } {
+            repair_alone("/data", state, heal)
+            let .Some(stopped) = repair_state("/data", heal).1 else {
+                assert false
+                return
+            }
+            assert stopped.code == "BLOB_UNREADABLE" && stopped.about == first.to_text()
+            assert has_blob("/data", other)? && !std.sys.Fs.exists("/data/quarantine")?
+        }
+    }
+}
+
+test "no repair while paused" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null } {
+        let state = new_manage()
+        defer free_manage(move state)
+        let heal = new_heal()
+        defer free_heal(move heal)
+        let who = Caller { uid: 1, user: "agent" }
+        let ask = ToolCall { tool: "doctor", args: "{\"repair\":true}" }
+        provide { Log.Files("/data"), Catalog.Files("/data") } {
+            add_app("/data", CACHED, "1", "a")?
+            let d = Digest.of(image_files("1", "a")[1])
+            damage("/data", d)?
+            check_store("/data", heal) { _ => false }
+            std.sys.write_text("/data/paused.json", "{\"since\":\"2026-01-01T00:00:00Z\",\"by\":\"owner\"}")?
+            repair_alone("/data", state, heal)
+            assert has_blob("/data", d)? && repairs_in("/data")?.is_empty()
+            assert doctor_answer("/data", state, heal, who, ToolCall { tool: "doctor" }).contains("\"code\":\"CHECKSUM_MISMATCH\"")
+            assert doctor_answer("/data", state, heal, who, ask).contains("\"code\":\"CHANGES_PAUSED\"")
+            // The same without a server.
+            let (status, answer) = doctor(["--data", "/data", "--repair", "--json"])
+            assert status == 2 && answer.contains("\"code\":\"CHANGES_PAUSED\"") && has_blob("/data", d)?
+            std.sys.Fs.remove("/data/paused.json")?
+            // Without the log, nothing is repaired either.
+            provide { Log.Full } {
+                repair_alone("/data", state, heal)
+                let value = confirm_in(doctor_answer("/data", state, heal, who, ask))
+                let confirmed = ToolCall { tool: "doctor", args: ask.args.clone(), confirm: value.clone() }
+                assert value != "" && doctor_answer("/data", state, heal, who, confirmed).contains("\"code\":\"CHANGES_NOT_SAFE\"")
+            }
+            assert has_blob("/data", d)?
+            repair_alone("/data", state, heal)
+            assert !has_blob("/data", d)?
+        }
+    }
+}
+
+test "repairs are logged" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Space.Endless } {
+        let state = new_manage()
+        defer free_manage(move state)
+        let heal = new_heal()
+        defer free_heal(move heal)
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", CACHED, "1", "a")?
+            add_app("/data", "own/app", "2", "a")?
+            let d = Digest.of(image_files("1", "a")[1])
+            damage("/data", d)?
+            std.sys.write_text("/data/uploads/old", "half")?
+            watch_saves("/data", heal) { _ => false }
+            wait_minutes(61)
+            check_store("/data", heal) { _ => false }
+            repair_alone("/data", state, heal)
+            let logged = repairs_in("/data")?
+            // A line for each image and one for the save, each before and after.
+            assert logged.len() == 6
+            for target in ["$CACHED@${d.to_text()}", "own/app@${d.to_text()}", "uploads/old"] {
+                let lines = logged.filter { c => c.target == target }
+                assert lines.len() == 2 && lines[0].user == SELF && lines[0].via == SELF
+                assert lines[0].lines.len() == 1 && lines[0].result == "" && lines[1].result != ""
+            }
+            assert logged[0].lines == ["The data does not match its checksum"] && logged[2].result.starts_with("set aside in quarantine")
+            // They do not count as changes of an agent.
+            assert left_now()? == .Some(10)
+            for name in ["app:1", "own/app:2"] {
+                let events = explained(name)?.events
+                assert events.len() == 1 && events[0].event == "repair done" && events[0].cause.contains("downloaded again at once")
+            }
+            assert explained("app:9")?.events.is_empty()
+        }
+        wait_minutes(5)
+        // Without a server, with the same lines.
+        provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+            let d = Digest.of(image_files("2", "a")[2])
+            damage("/data", d)?
+            std.sys.write_text("/data/uploads/new", "half")?
+            let (_, answer) = doctor_at(["--data", "/data", "--repair", "--json"]) { => std.time.format_rfc3339(std.sys.Clock.wall()) }
+            assert answer.contains("\"repaired\":2")
+            let logged = repairs_in("/data")?
+            assert logged.len() == 10 && logged[6].target == "own/app@${d.to_text()}" && logged[6].tags == ["2"] && logged[6].lines.len() == 1
+            assert logged[7].result == PUSH_IT_AGAIN && logged[8].target == "uploads/new" && logged[9].result == "removed"
+            let events = explained("own/app:2")?.events
+            assert events[0].cause == PUSH_IT_AGAIN && events[0].next[0].action == "push it again"
+        }
+    }
+}
+
+test "a repair needs confirm" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Disk.False(500 * GB), Manage.Server(root, 0) } {
+            add_app(root, CACHED, "1", "a")?
+            let steps = with_healing({ => try {
+                confirm_steps(root)?
+                "all"
+            } })?
+            assert steps == "all"
+        }
+    }
+}
+
+fn confirm_steps(root: str) needs { Manage, std.sys.Fs } fails { std.sys.IoError } {
+    must(check_again()?.faults.is_empty() && repair_call("").contains("\"changed\":false"), "nothing to repair")?
+    let d = Digest.of(image_files("1", "a")[1])
+    damage(root, d)?
+    let report = check_again()?
+    must(report.faults.len() == 1 && report.more == 0, "one fault")?
+    let shown = repair_call("")
+    let lines = effects_in(shown) ?? []
+    must(lines == ["${d.to_text()} of \"$CACHED:1\" is damaged and will be $PULL_IT_AGAIN"], "the preview")?
+    must(shown.contains("\"action\":\"doctor --repair --confirm "), "the next step")?
+    must(repair_call("wrong").contains("\"code\":\"PREVIEW_OUTDATED\"") && has_blob(root, d)?, "a wrong value")?
+    let done = repair_call(confirm_in(shown))
+    must((effects_in(done) ?? []) == lines && !has_blob(root, d)? && (left_now() ?? .None) == .Some(9), "the repair")?
+    must(health("")?.faults.is_empty() && repair_call("").contains("\"changed\":false"), "nothing left")?
+    must(call_tool("doctor", "{\"all\":true}").contains("\"code\":\"WRONG_USE\""), "wrong use")?
+}
+
+test "doctor answers as documented" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null } {
+        let state = new_manage()
+        defer free_manage(move state)
+        let heal = new_heal()
+        defer free_heal(move heal)
+        provide { Log.Files("/data"), Catalog.Files("/data") } {
+            let _ = plant_faults()?
+            add_app("/data", "own/app", "1", "a")?
+            std.sys.Fs.remove(blob_path("/data", Digest.of(image_files("1", "a")[1])))?
+            std.sys.Fs.make_dir_all(blob_path("/data", Digest.of("folder")))?
+            std.sys.write_text("/data/tags/file", "")?
+            watch_saves("/data", heal) { _ => false }
+            wait_minutes(61)
+            check_store("/data", heal) { _ => false }
+            let text = doctor_answer("/data", state, heal, Caller { uid: 1, user: "agent" }, ToolCall { tool: "doctor" })
+            let differs = provide { std.sys.SystemFs } { differs_from_docs("doctor", text)? }
+            assert differs == ""
+            let shown = health_text(std.json.decode<HealthReport>(text)?)
+            assert shown.contains("Last check: ") && shown.contains("UPLOAD_LEFTOVER \"u4\"") && shown.contains("A new check is running")
+        }
+    }
+}
+
+test "doctor asks the server" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Log.Nowhere } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        with_tools(dir.path(), 1000) { path =>
+            let (status, text) = ask_doctor(["--socket", path.clone()])
+            assert status == 1 && text.contains("No check has ended since the start")
+            assert ask_doctor(["--socket", path.clone(), "--json"]).1.starts_with("{\"v\":1,\"ok\":true,\"checking\":true,\"faults\":[]")
+            assert ask_doctor(["--repair", "--socket", path.clone()]).1.contains("\"code\":\"NOT_CHECKED_YET\"")
+            for wrong in ["--fix", "--repair --confirm", "--confirm x", "--repair --confirm x y"] { assert has_error(ask_doctor(wrong.split(" ")), "WRONG_USE") }
+            .Ok(())
+        }?
+    }
+}
+
+test "the daily check repairs by itself" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        provide { Registry = Registry.False(fake.share()), Log = Log.Files("/data"), Space.Endless, Downloads.Live("/data"), Catalog.Files("/data"), Site.Cache("/data"), Disk.False(500 * GB), Manage.Server("/data", 0) } {
+            add_app("/data", CACHED, "1", "a")?
+            let days = with_healing({ => try {
+                // The clock may only move after the loop has started.
+                must(check_again()?.faults.is_empty(), "the check")?
+                let days: u64 = 0
+                // The first check comes an hour after the start, and the next ones a day later.
+                for (minutes, is_checked) in [(58i64, false), (3, true), (23 * 60, false), (62, true)] {
+                    let d = Digest.of(image_files("1", "a")[1])
+                    let _ = save_bytes("/data", "u", image_files("1", "a")[1]) ?? d
+                    damage("/data", d)?
+                    wait_minutes(minutes)
+                    let tries: u64 = if is_checked { 1000 } else { 60 }
+                    for _ in 0..tries {
+                        if !has_blob("/data", d)? { break }
+                        pause()
+                    }
+                    must(has_blob("/data", d)? != is_checked, "after $minutes minutes")?
+                    if is_checked { days += 1 }
+                }
+                days
+            } })?
+            assert days == 2
+        }
+    }
+}
+
+test "a save in use stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Log.Files("/data"), Catalog.Files("/data") } {
+        let state = new_manage()
+        defer free_manage(move state)
+        let heal = new_heal()
+        defer free_heal(move heal)
+        std.sys.Fs.make_dir_all("/data/uploads/folder")?
+        for id in ["known", "grows", "old"] { std.sys.write_text("/data/uploads/$id", "half")? }
+        for minute in 0..=60 {
+            watch_saves("/data", heal) { id => id == "known" }
+            if minute == 30 { std.sys.write_text("/data/uploads/grows", "more than half")? }
+            if minute == 59 {
+                // Not even a minute too early.
+                check_store("/data", heal) { id => id == "known" }
+                assert (last_check(heal).map { move c => c.faults.len() }) == .Some(0)
+            }
+            if minute < 60 { wait_minutes(1) }
+        }
+        check_store("/data", heal) { id => id == "known" }
+        let .Some(last) = last_check(heal) else {
+            assert false
+            return
+        }
+        assert last.faults == [.LeftoverUpload { id: "old" }]
+        // Someone continues it between the check and the repair.
+        std.sys.Fs.set_times("/data/uploads/old", .Omit, .At { value: std.sys.Clock.wall() })?
+        repair_alone("/data", state, heal)
+        assert std.sys.Fs.exists("/data/uploads/old")? && repairs_in("/data")?.is_empty()
+        check_store("/data", heal) { id => id == "known" }
+        wait_minutes(61)
+        check_store("/data", heal) { id => id == "known" }
+        repair_alone("/data", state, heal)
+        for (id, is_left) in [("old", false), ("grows", false), ("known", true), ("folder", true)] { assert "$id ${std.sys.Fs.exists("/data/uploads/$id")?}" == "$id $is_left" }
+    }
+}
+
+test "the server knows its uploads" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.tasks.PoolTasks, Registry.False(no_upstream()), Space.Endless, Catalog.Files("/data"), Downloads.Live("/data"), Site.Cache("/data") } {
+        let reply = Site.receive(push_request(.Post, "/v2/own/app/blobs/uploads/", .None)) { => .Ok(.None) }
+        let parts = header_of(reply.headers, "Location").split("/")
+        assert Site.knows(parts[parts.len() - 1]) && !Site.knows("other")
+    }
+}
+
+test "a push cannot rely on data that is set aside" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
+        let state = new_manage()
+        defer free_manage(move state)
+        let heal = new_heal()
+        defer free_heal(move heal)
+        let files = image_files("1", "a")
+        for part in 0u64..3 {
+            for i in 0u64..3 { let _ = save_bytes("/data", "u", files[i])? }
+            let d = Digest.of(files[part])
+            // The push found the data with its checksum, so it does not send it.
+            damage("/data", d)?
+            assert has_blob("/data", d)? && has_code(push_manifest("own/app/manifests/1", files[3], ""), "CHECKSUM_MISMATCH")
+            check_store("/data", heal) { _ => false }
+            repair_alone("/data", state, heal)
+            assert has_code(push_manifest("own/app/manifests/1", files[3], ""), "PARTS_MISSING")
+            // The repair came after the look at the parts, but before the image was added.
+            let _ = save_bytes("/data", "u", files[3])?
+            let added: Option<()> = try Catalog.add("own/app", .Some("1"), Digest.of(files[3]))
+            assert added.is_none()
+            assert tag_of("/data", "own/app", "1").is_none() && Catalog.all().is_empty()
+        }
+        let _ = save_bytes("/data", "u", files[2])?
+        assert push_manifest("own/app/manifests/1", files[3], "").status == 201 && files_left("/data", "1", "a") == 4
+    }
+}
+
+test "new data is not set aside" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        let d = save_bytes("/data", "u", "hello")?
+        damage("/data", d)?
+        let inode = std.sys.Fs.stat(blob_path("/data", d))?.inode
+        // A download put whole data in its place after the repair looked.
+        let _ = save_bytes("/data", "u", "hello")?
+        assert !Catalog.set_aside(d, inode)? && is_whole("/data", d)
+        // Cleanup was first.
+        std.sys.Fs.remove(blob_path("/data", d))?
+        assert !Catalog.set_aside(d, inode)? && !std.sys.Fs.exists("/data/quarantine")?
+    }
+}
+
+test "tinctura serve checks its data" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
+        let answer = with_served() { _, path =>
+            let answer = ask_doctor(["--socket", path.clone()])
+            for _ in 0..1000 {
+                if answer.0 == 0 { break }
+                pause()
+                answer = ask_doctor(["--socket", path.clone()])
+            }
+            .Ok(answer)
+        }?
+        // Exit status 0 means that a check ended and found nothing.
+        assert answer.0 == 0
+    }
+}
+
+test "one repair is limited" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        provide { Log.Files(root), Catalog.Files(root), std.sys.Clock.Test } {
+            let state = new_manage()
+            defer free_manage(move state)
+            let heal = new_heal()
+            defer free_heal(move heal)
+            let faults: Vec<Fault> = []
+            // These files use almost no space on the disk.
+            for size in [600_000_000u64, 400_000_000, 1, 1_000_000_001, 1] {
+                let d = Digest.of("${faults.len()}")
+                std.sys.Fs.make_dir_all(blob_folder(root, d))?
+                let fd = std.sys.Fs.open(blob_path(root, d), .ReadWriteCreate)?
+                defer std.sys.Fs.close_quiet(move fd)
+                let _ = std.sys.Fs.write_at(fd, size - 1, std.bytes.of_str("x"))?
+                faults.push(.DamagedBlob { digest: d.clone() })
+            }
+            // Exactly 1 GB fits, and a byte more does not. A larger file goes alone.
+            assert first_part(root, faults) == 2 && first_part(root, faults.slice(1, 5)) == 2
+            assert first_part(root, faults.slice(3, 5)) == 1 && first_part(root, []) == 0
+            let who = Caller { uid: 1, user: "agent" }
+            std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => h.last = .Some(CheckResult { at: std.sys.Clock.wall(), faults: faults.clone() }) }
+            let large = effects_in(doctor_answer(root, state, heal, who, ToolCall { tool: "doctor", args: "{\"repair\":true}" })) ?? []
+            assert large.len() == 3 && large[2] == "Faults left for the next repair: 3"
+
+            let small: Vec<Fault> = []
+            for i in 0u64..12 {
+                let d = save_bytes(root, "u", "small $i")?
+                damage(root, d)?
+                small.push(.DamagedBlob { digest: d.clone() })
+            }
+            std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => h.last = .Some(CheckResult { at: std.sys.Clock.wall(), faults: small.clone() }) }
+            for (count, left) in [(10u64, 2u64), (2, 0)] {
+                let shown = doctor_answer(root, state, heal, who, ToolCall { tool: "doctor", args: "{\"repair\":true}" })
+                let lines = effects_in(shown) ?? []
+                assert lines.len() == count + (if left > 0 { 1 } else { 0 })
+                assert lines.contains("Faults left for the next repair: $left") == (left > 0)
+                let done = doctor_answer(root, state, heal, who, ToolCall { tool: "doctor", args: "{\"repair\":true}", confirm: confirm_in(shown) })
+                assert done.contains("\"changed\":true")
+                let .Some(last) = last_check(heal) else {
+                    assert false
+                    return
+                }
+                assert last.faults.len() == left
+            }
+        }
+    }
+}
+
+test "a repair looks again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Log.Files("/data"), Catalog.Files("/data") } {
+        let state = new_manage()
+        defer free_manage(move state)
+        let heal = new_heal()
+        defer free_heal(move heal)
+        add_app("/data", CACHED, "1", "a")?
+        let files = image_files("1", "a")
+        for i in 0u64..2 { damage("/data", Digest.of(files[i]))? }
+        check_store("/data", heal) { _ => false }
+        // One was saved again and the other was removed.
+        let _ = save_bytes("/data", "u", files[0])?
+        std.sys.Fs.remove(blob_path("/data", Digest.of(files[1])))?
+        repair_alone("/data", state, heal)
+        assert is_whole("/data", Digest.of(files[0])) && repairs_in("/data")?.is_empty() && !std.sys.Fs.exists("/data/quarantine")?
+        let .Some(last) = last_check(heal) else {
+            assert false
+            return
+        }
+        assert last.faults.is_empty()
+    }
+}
+
+test "lost data is asked for until it is there" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let heal = new_heal()
+        defer free_heal(move heal)
+        let d = Digest.of("hello")
+        std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => h.lost.push(Lost { name: CACHED, digest: d.clone(), is_manifest: false }) }
+        let count: u64 = 0
+        for _ in 0..90 {
+            restore_lost("/data", heal) { _ => count += 1 }
+            wait_minutes(1)
+        }
+        assert count == 2
+        // The emergency stop comes first.
+        std.sys.Fs.make_dir_all("/data")?
+        std.sys.write_text("/data/paused.json", "{}")?
+        wait_minutes(60)
+        restore_lost("/data", heal) { _ => count += 1 }
+        assert count == 2
+        std.sys.Fs.remove("/data/paused.json")?
+        let _ = save_bytes("/data", "u", "hello")?
+        restore_lost("/data", heal) { _ => count += 1 }
+        assert count == 2 && std.sync.Shared.with_mutex<HealState, bool>(heal) { mut h => h.lost.is_empty() }
+    }
+}
+
+test "power loss while repairing" {
+    let moved: u64 = 0
+    // Includes the operations before the repair.
+    for seed in 0u64..4 {
+        for eio_at in 160u64..200 {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Stdio.Null } {
+                let d = Digest.of(image_files("1", "a")[1])
+                let state = new_manage()
+                defer free_manage(move state)
+                let heal = new_heal()
+                defer free_heal(move heal)
+                provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data") } {
+                    add_app("/data", "own/app", "1", "a")?
+                    damage("/data", d)?
+                    check_store("/data", heal) { _ => false }
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                    repair_alone("/data", state, heal)
+                }
+                std.sim.Disk.crash(seed)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                provide { std.sys.SimFs } {
+                    // The damaged copy is in one of both places, and its repair is in the log.
+                    let is_there = has_blob("/data", d)?
+                    assert is_there != (copies_of("/data", d) == 1)
+                    if !is_there {
+                        moved += 1
+                        assert !repairs_in("/data")?.is_empty()
+                    }
+                    assert tag_of("/data", "own/app", "1").is_some()
+                }
+            }
+        }
+    }
+    assert moved > 0 && moved < 160
+}

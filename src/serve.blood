@@ -148,12 +148,14 @@ fn run_until_signal(signals: std.sys.SignalWatcher, socket: std.os.Fd, page: std
         let between = fork { work_between() }
         let tools = fork { accept_tools(socket, CALL_MS) }
         let owner = fork { accept_page(page, PAGE_MS) }
+        let healing = fork { Manage.heal({ id => Site.knows(id) }, { lost => Site.restore(lost.name, lost.digest, lost.is_manifest) }) }
         defer {
             all.cancel()
             connections.join_ok()
             between.join_ok()
             tools.join_ok()
             owner.join_ok()
+            healing.join_ok()
         }
         while std.sys.Signals.wait(signals, .None)?.is_none() {}
         state.drain(STOP_NS)

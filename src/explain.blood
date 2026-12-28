@@ -123,8 +123,10 @@ fn add_past(mut found: Map<str, PastEvent>, move e: PastEvent) {
 /// A line without a result only counts until the line with the result follows.
 fn add_change(mut found: Map<str, PastEvent>, c: Change) {
     let started = "${c.action} not finished"
-    let again = if is_own(c.target) { "push it again" } else { "pull it again" }
-    let next: Vec<Step> = [Step { action: again, needs: "operate" }]
+    let again = Step { action: if is_own(c.target) { "push it again" } else { "pull it again" }, needs: "operate" }
+    // After most repairs nothing is left to do, and `doctor` tells whether that worked.
+    let is_open = c.action != REPAIR || c.result == PUSH_IT_AGAIN || c.result == PULL_IT_AGAIN
+    let next: Vec<Step> = [if is_open { again } else { Step { action: "doctor", needs: "read" } }]
     if c.result == "" {
         found.insert("$started ${c.target}", PastEvent { time: c.time.clone(), event: started, about: c.target.clone(), count: 1, cause: "Tinctura stopped in between", next })
         return

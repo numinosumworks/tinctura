@@ -81,6 +81,18 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Spac
     }
 
     fn work() { fill_images(root, state, fills, uploads) }
+
+    fn knows(id: str) -> bool { std.sync.Shared.with_mutex<Map<str, Upload>, bool>(uploads) { mut all => all.contains(id) } }
+
+    fn restore(name: str, d: Digest, is_manifest: bool) {
+        let image = try { image_name(name, .None)? } catch { InvalidName { .. } | UpstreamNotAllowed { .. } => return }
+        if !is_manifest {
+            // The download continues without us.
+            Downloads.leave(Downloads.join(image, d))
+            return
+        }
+        if (try need_manifest(root, flights, image, d)) is .Err(error) { let _ = report("$name@${d.to_text()}", error) }
+    }
 }
 
 fn new_state() -> std.sync.Shared<std.sync.Mutex<CacheState>> {

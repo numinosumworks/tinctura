@@ -37,6 +37,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `DATA_UNREADABLE` | The data folder cannot be read or changed. After `tinctura pause`, this means that the stop is not on | Check that the folder exists and belongs to Tinctura's user |
 | `KEEP_LIST_DAMAGED` | The file `keep.json` in the data folder cannot be read. Until it can, no image is removed. This code is also in the log | Move `keep.json` out of the data folder and set the kept images again |
 | `NOT_ALLOWED` | This user may not open the socket of the server | The owner adds the user to the group of the socket |
+| `NOT_CHECKED_YET` | No check of the stored data has ended since the server started, so there is nothing to repair yet. A check is running now | Run `tinctura doctor` until it shows the time of a check |
 | `OWNER_CODE_DAMAGED` | The file `owner.json` in the data folder cannot be read. Until it can, no owner code is accepted and none can be set. This code is also in the log | The owner stops `tinctura serve`, removes `owner.json`, starts it again and sets a new code |
 | `OWNER_CODE_SET` | An owner code is set already, so there is no setup link | Nothing to do. If the code is forgotten, do the same as for `OWNER_CODE_DAMAGED` |
 | `OWNER_CODE_WRONG` | Only in the log: somebody entered a wrong owner code. For 5 seconds, no code is accepted | Ask the owner whether it was them. If not, see [the owner page](tools.md#the-owner-page) |
@@ -50,17 +51,18 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 
 | Code | Cause | Repair |
 |---|---|---|
-| `CHECKSUM_MISMATCH` | Stored data is damaged. In the log or when pulling, it can also mean that a download arrived damaged. When pushing, it means that the data does not have the promised checksum, and nothing was stored | `tinctura doctor --repair`, then pull again. After a push, push again |
+| `CHECKSUM_MISMATCH` | Stored data is damaged. In the log or when pulling, it can also mean that a download arrived damaged. When pushing, it means that the data does not have the promised checksum, or that a part of the image is stored but damaged, and the image was not stored | `tinctura doctor --repair`, then pull or push again |
 | `BLOB_MISSING` | A tag points to data that is not stored | Pull the image again |
 | `BLOB_UNREADABLE` | Stored data cannot be read | Check the disk |
 | `FOLDER_UNREADABLE` | A folder in the store cannot be read | Check the disk and who owns the folder |
 | `IMAGE_INCOMPLETE` | A pushed image needs data that is damaged or missing. Tinctura cannot fetch it, because only you have it | Push the image again |
+| `REPAIR_STOPPED` | The same fault came back for the third time in an hour, so it is not repaired again | Run `tinctura report`. The disk or the memory may be failing. An hour later, Tinctura tries again |
 | `TAG_DAMAGED` | A tag cannot be read | Pull the image again |
-| `UPLOAD_LEFTOVER` | A save never finished | `tinctura doctor --repair`. `tinctura serve` also removes it when it starts |
+| `UPLOAD_LEFTOVER` | A save never finished, and nobody used it for an hour | `tinctura doctor --repair`. `tinctura serve` also removes it when it starts |
 
-The log line `cleanup stopped` means that something in the store cannot be read, so nobody can say what is still needed. Then Tinctura removes nothing until it is repaired. Stop Tinctura, run `tinctura doctor --repair` and start it again. If the log names an image under `own/`, also push that same image again: without its manifest, nobody knows which layers belong to it. `tinctura doctor` names the pushed images that are not whole.
+The log line `cleanup stopped` means that something in the store cannot be read, so nobody can say what is still needed. Then Tinctura removes nothing until it is repaired. Run `tinctura doctor`, and `tinctura doctor --repair` when it found something. If the log names an image under `own/`, also push that same image again: without its manifest, nobody knows which layers belong to it. `tinctura doctor` names the pushed images that are not whole.
 
-`tinctura doctor --repair` needs Tinctura to be stopped.
+`tinctura doctor` asks the running server. When it is stopped, use `tinctura doctor --data DIR`. With `--repair`, that one needs Tinctura to be stopped.
 
 ## Codes from the registry standard
 
