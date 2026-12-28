@@ -357,8 +357,8 @@ Plan 3 can be written when all of these are true:
 - [x] `tools/check.sh` and `tools/pull-test.sh` pass on x86-64 and arm64
 - [x] A second agent, which did not write the code, has written at least ten hidden tests for pulling and caching, and they pass (B3)
 - [x] The program size and idle memory are recorded in the README, with their limits
-- [ ] The owner has pulled an image through Tinctura with the internet unplugged
-- [ ] The G1 exception was looked at again
+- [x] The owner has pulled an image through Tinctura with the internet unplugged
+- [x] The G1 exception was looked at again
 
 ## Not in this plan, on purpose
 
