@@ -573,3 +573,29 @@ test "a push across a wrong clock and a restart" {
         }
     }
 }
+
+test "an image that frees nothing is not removed" {
+    provide { std.sys.MemFs, std.sys.Clock.TestControl = std.sys.Clock.Test, std.sys.Clock = Clock.Shifted, Log.Nowhere, Disk.False(500 * GB) } {
+        set_clock_ahead(1000)?
+        provide { Catalog.Files("/data") } {
+            for version in ["v1", "v2", "v3"] {
+                add_app("/data", CACHED, version, version)?
+                stamp_files(image_files(version, version))?
+            }
+            // Another name for the same data.
+            Catalog.add("docker.io/library/other", .None, manifest_of("v1", "v1"))?
+        }
+        set_clock_ahead(0)?
+        wait_minutes(120)
+        let size = size_of("v1", "v1")
+        set_limit("/data", 3 * size, [])?
+        provide { Catalog.Files("/data"), Space.Limited("/data") } {
+            Catalog.load()
+            // Nobody knows how old the data is, so it stays for an hour, and the images with it.
+            assert has_no_room(size)? && records("/data")?.len() == 4
+            wait_minutes(61)
+            assert !has_no_room(size)?
+            assert files_left("/data", "v1", "v1") + files_left("/data", "v2", "v2") + files_left("/data", "v3", "v3") == 8
+        }
+    }
+}
