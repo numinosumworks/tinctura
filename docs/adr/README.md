@@ -11,5 +11,5 @@ The important choices in this project, and why they were made. How and when to w
 | [0005](0005-pass-data-on-while-downloading.md) | Pass image data on while it is downloading | Accepted |
 | [0006](0006-keep-the-index-in-memory.md) | Keep the index in memory | Accepted |
 | [0007](0007-names-of-pushed-images.md) | Names of pushed images start with `own/` | Accepted |
-| [0008](0008-reach-management-through-a-unix-socket.md) | Reach management through a Unix socket | Proposed |
-| [0009](0009-approve-with-an-owner-code.md) | Approve on a local page with an owner code | Proposed |
+| [0008](0008-reach-management-through-a-unix-socket.md) | Reach management through a Unix socket | Accepted |
+| [0009](0009-approve-with-an-owner-code.md) | Approve on a local page with an owner code | Accepted |

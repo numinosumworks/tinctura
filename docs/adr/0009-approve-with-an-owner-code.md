@@ -1,6 +1,6 @@
 # 0009. Approve on a local page with an owner code
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-28
 
 ## Context
