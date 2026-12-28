@@ -1,21 +1,27 @@
 namespace tinctura
 
-/// Runs the command with these options, separated by spaces, on the folder `/data`.
-fn run_keep(options: str) -> (u8, str) needs { Disk, std.sys.Fs, std.sys.Clock } { run_keep_in("/data", options) }
-
-fn run_keep_in(root: str, options: str) -> (u8, str) needs { Disk, std.sys.Fs, std.sys.Clock } {
-    let args: Vec<str> = ["--data", root.clone(), "--json"]
-    for option in options.split(" ") { if option != "" { args.push(option.clone()) } }
-    match try keep_options(args) {
-        .Ok(chosen) => keep(chosen),
-        .Err(WrongKeep { cause }) => (2, wrong_keep_answer(cause)),
-    }
+/// Asks the server with these options, separated by spaces, and confirms the preview if there is one.
+fn run_keep(options: str) -> (u8, str) needs { Manage } {
+    let (status, text) = ask_keep(options)
+    let shown = confirm_in(text)
+    if status != 0 || shown == "" { return (status, text) }
+    ask_keep("$options --confirm $shown")
 }
+
+/// Asks once, so a change is only shown.
+fn ask_keep(options: str) -> (u8, str) needs { Manage } {
+    let args = options.split(" ").filter { option => option != "" }
+    let call = try { keep_call(args)?.1 } catch { WrongUse { .. } => return (2, wrong_keep_answer("wrong options")) }
+    let answer = Manage.call(Caller { uid: 1, user: "agent" }, call)
+    (if answer.starts_with("{\"v\":1,\"ok\":true,") { 0 } else { 2 }, answer)
+}
+
+fn confirm_in(answer: str) -> str { (std.json.decode<ChangeAnswer>(answer) ?? ChangeAnswer { v: 1, ok: false }).confirm }
 
 fn kept_now(root: str) -> Vec<str> needs { std.sys.Fs } { if (try read_keep(root)) is .Ok(list) { list.images } else { ["damaged"] } }
 
 test "kept images stay" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
         add_app("/data", CACHED, "v1", "a")?
         add_app("/data", CACHED, "v2", "b")?
         wait_minutes(120)
@@ -40,7 +46,7 @@ test "kept images stay" {
 }
 
 test "keep says what is missing" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
         add_app("/data", "own/app", "1", "a")?
         add_app("/data", CACHED, "v1", "b")?
         add_app("/data", CACHED, "other", "c")?
@@ -49,30 +55,33 @@ test "keep says what is missing" {
         assert run_keep("--add app:v1").0 == 0
         let missing = "{\"name\":\"ghcr.io/a/b:2\",\"stored\":false,\"next\":[{\"action\":\"pull it once\",\"needs\":\"operate\"}]}"
         let sizes = "\"used\":$used,\"own_and_kept\":$own_and_kept"
-        assert run_keep("--add ghcr.io/a/b:2") == (0, "{\"ok\":true,\"limit\":50000000000,$sizes,\"images\":[{\"name\":\"$CACHED:v1\",\"stored\":true},$missing]}")
+        assert run_keep("--add ghcr.io/a/b:2").0 == 0
+        assert run_keep("") == (0, "{\"v\":1,\"ok\":true,\"limit\":50000000000,$sizes,\"images\":[{\"name\":\"$CACHED:v1\",\"stored\":true},$missing]}")
         // An image that lost a layer is not stored whole.
         std.sys.Fs.remove(blob_path("/data", Digest.of(image_files("v1", "b")[1])))?
         assert run_keep("").1.contains("\"name\":\"$CACHED:v1\",\"stored\":false")
-        let (status, text) = keep(KeepOptions { data: "/data", change: .Nothing, json: false })
-        assert status == 0 && text.contains("Limit: 50.0 GB\n") && text.contains("Kept, but not stored yet: ghcr.io/a/b:2. Next: pull it once")
+        let text = keep_text(std.json.decode<KeepReport>(run_keep("").1)?)
+        assert text.contains("Limit: 50.0 GB\n") && text.contains("Kept, but not stored yet: ghcr.io/a/b:2. Next: pull it once")
     }
 }
 
 test "keep refuses wrong use" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.False(500 * GB) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
         std.sys.Fs.make_dir_all("/data")?
         assert run_keep("--add nginx:1").0 == 0 && run_keep("--limit 30GB").0 == 0
         let before = std.sys.Fs.read_text("/data/keep.json")?
         let wrong = ["--all", "nginx:1", "--add", "--add nginx", "--add nginx:", "--add :1", "--add Nginx:1", "--add ../x:1", "--add nginx:a/b", "--add own/x:1", "--remove own/x:1",
             "--add quay.io/a/b:1", "--add localhost:5000/a:1", "--add nginx@sha256:${Digest.of("x").hex()}", "--limit", "--limit 0", "--limit 0GB", "--limit -5GB", "--limit +5GB", "--limit 5", "--limit GB", "--limit 1.5GB",
-            "--limit 99999999999GB", "--limit 99999999999999999999999GB", "--limit Default", "--add a:1 --add b:1", "--add a:1 --limit 5GB", "--data /other"]
+            "--limit 99999999999GB", "--limit 99999999999999999999999GB", "--limit Default", "--add a:1 --add b:1", "--add a:1 --limit 5GB", "--data /other", "--confirm x", "--add a:1 --confirm x --confirm y"]
         for options in wrong {
             let (status, text) = run_keep(options)
             assert status == 2 && text.contains("\"code\":\"WRONG_USE\"")
         }
-        assert (try keep_options(["--json"])).is_err() && (try keep_options(["--data", ""])).is_err()
+        // A program can send anything to the socket.
+        for args in ["{\"add\":\"a:1\",\"limit\":\"5GB\"}", "{\"add\":\"\"}", "{\"add\":1}", "{\"all\":true}", "x"] { assert call_tool("keep", args).contains("\"code\":\"WRONG_USE\"") }
         assert std.sys.Fs.read_text("/data/keep.json")? == before
-        assert run_keep_in("/typo", "--add nginx:1").1.contains("DATA_UNREADABLE") && !std.sys.Fs.exists("/typo")?
+        // A folder that is gone is not made again.
+        provide { Manage.Server("/typo", 0) } { assert run_keep("--add nginx:1").1.contains("DATA_UNREADABLE") && !std.sys.Fs.exists("/typo")? }
         // The list is full, but an image that is on it can still be named and removed.
         let images: Vec<str> = []
         for i in 0..1000 { images.push("docker.io/library/app:$i") }
@@ -86,11 +95,11 @@ test "keep refuses wrong use" {
 }
 
 test "the limit can be set and unset" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Disk.False(500 * GB) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
         std.sys.Fs.make_dir_all("/data")?
-        assert run_keep("--limit 30GB").1.contains("\"limit\":30000000000,")
-        assert run_keep("--add nginx:1").1.contains("\"limit\":30000000000,")
-        assert run_keep("--limit default").1.contains("\"limit\":50000000000,")
+        assert run_keep("--limit 30GB").0 == 0 && run_keep("").1.contains("\"limit\":30000000000,")
+        assert run_keep("--add nginx:1").0 == 0 && run_keep("").1.contains("\"limit\":30000000000,")
+        assert run_keep("--limit default").0 == 0 && run_keep("").1.contains("\"limit\":50000000000,")
         assert kept_now("/data") == ["docker.io/library/nginx:1"]
     }
 }
@@ -100,22 +109,25 @@ test "two keep commands at once" {
         let dir = std.r#test.TempDir.with_prefix("tinctura")?
         defer dir.close() ?? ()
         let root = dir.path().clone()
-        provide { Disk.False(500 * GB) } {
-            let good = scope {
-                let tasks = Vec.new_linear<std.tasks.Task<bool, std.tasks.NoError>>()
-                for i in 0..8 { tasks.push_linear(fork { run_keep_in(root, "--add app:$i").0 == 0 }) }
-                let count: u64 = 0
-                Vec.drain_with<std.tasks.Task<bool, std.tasks.NoError>>(move tasks) { move t => if t.join_ok() { count += 1 } }
-                count
+        provide { Log.Nowhere, Disk.False(500 * GB), Catalog.Files(root), Space.Endless, Manage.Server(root, 0) } {
+            let answers = scope {
+                let tasks = Vec.new_linear<std.tasks.Task<(u8, str), std.tasks.NoError>>()
+                for i in 0..8 { tasks.push_linear(fork { run_keep("--add app:$i") }) }
+                let all: Vec<(u8, str)> = []
+                Vec.drain_with<std.tasks.Task<(u8, str), std.tasks.NoError>>(move tasks) { move t => all.push(t.join_ok()) }
+                all
             }
-            assert good == 8 && kept_now(root).len() == 8
+            // No change is lost: each one happens, or its caller is told.
+            let good = answers.filter { a => a.0 == 0 && a.1.contains("\"changed\":true") }.len()
+            for (status, text) in answers { assert status == 0 || text.contains("\"code\":\"PREVIEW_OUTDATED\"") }
+            assert good > 0 && kept_now(root).len() == good
         }
     }
 }
 
 test "keep does not guess" {
     for text in ["", "{", "{\"limit\":0,\"images\":[]}", "{\"images\":[\"../x:1\"]}"] {
-        provide { std.sys.MemFs, std.sys.Clock.Test, Disk.False(500 * GB) } {
+        provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
             std.sys.Fs.make_dir_all("/data")?
             std.sys.write_text("/data/keep.json", text)?
             for options in ["", "--add nginx:1", "--remove nginx:1", "--limit 5GB", "--limit default"] {
@@ -128,13 +140,13 @@ test "keep does not guess" {
 }
 
 test "a limit below what is stored" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
         add_app("/data", "own/app", "1", "a")?
         add_app("/data", CACHED, "kept", "b")?
         add_app("/data", CACHED, "old", "c")?
         wait_minutes(120)
         let staying = size_of("1", "a") + size_of("kept", "b")
-        assert !run_keep("--add app:kept").1.contains("warnings")
+        assert run_keep("--add app:kept").0 == 0 && !run_keep("").1.contains("warnings")
         set_limit("/data", staying, ["$CACHED:kept"])?
         assert run_keep("").1.contains("the cached images that were not used for the longest time will be removed")
         Space.tidy()
@@ -149,7 +161,7 @@ test "a limit below what is stored" {
 }
 
 test "keep warns when cleanup cannot work" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(5), Catalog.Files("/data") } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(5), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
         add_app("/data", "own/app", "1", "a")?
         std.sys.write_text(blob_path("/data", manifest_of("1", "a")), "damaged")?
         let text = run_keep("").1
@@ -163,13 +175,13 @@ test "power loss while keeping" {
     let has_new: u64 = 0
     for eio_at in 1..=40 {
         for seed in 0..8 {
-            provide { std.sim.SimDisk, std.sys.Clock.Test, Disk.False(500 * GB) } {
-                provide { std.sys.SimFs } {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB) } {
+                provide { std.sys.SimFs, Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
                     std.sys.Fs.make_dir_all("/data")?
                     assert run_keep("--add app:old").0 == 0
                 }
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
-                let is_done = provide { std.sys.SimFs } { run_keep("--add app:new").0 == 0 }
+                let is_done = provide { std.sys.SimFs, Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } { run_keep("--add app:new").0 == 0 }
                 std.sim.Disk.crash(seed)
                 std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
                 provide { std.sys.SimFs } {

@@ -31,9 +31,25 @@ struct StatusReport {
     cleanup_stopped: Option<Stopped>,
     @std.Json(omit_empty)
     log_stopped: Option<Stopped>,
+    @std.Json(omit_empty)
+    paused: Option<PausedReport>,
+    /// Left out when the log of changes cannot be read. Then no change is possible.
+    @std.Json(omit_empty)
+    changes_left: Option<u64>,
 }
 
-fn status_answer(root: str, call: ToolCall, started: u64) -> str needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock } {
+/// The emergency stop. Without `since` and `by`, its file cannot be read.
+@derive(std.Json)
+struct PausedReport {
+    @std.Json(omit_empty)
+    since: str,
+    @std.Json(omit_empty)
+    by: str,
+    about: str,
+    next: Vec<Step>,
+}
+
+fn status_answer(root: str, call: ToolCall, started: u64, left: Option<u64>) -> str needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock } {
     if (try std.json.decode<NoArgs>(if call.args == "" { "{}" } else { call.args.clone() })).is_err() { return wrong_call("status takes no arguments") }
     let space: Option<SpaceState> = try Space.state()
     let (cached, pushed) = Catalog.counts()
@@ -49,6 +65,8 @@ fn status_answer(root: str, call: ToolCall, started: u64) -> str needs { Catalog
         images: ImageCounts { cached, pushed, kept },
         cleanup_stopped: stopped,
         log_stopped: Log.stopped().map { move file => Stopped { code: "STORE_FAILED", about: file, next: [Step { action: "check the free space and who owns the file", needs: "owner" }] } },
+        paused: read_pause(root).map { move p => PausedReport { about: if p.time == "" { "paused.json cannot be read, so this counts as a stop" } else { "only pulling continues" }, since: p.time, by: p.user, next: [ask_to_lift()] } },
+        changes_left: left,
     })
 }
 
@@ -58,6 +76,11 @@ fn status_text(r: StatusReport) -> str {
     lines.push("Images: ${r.images.cached} cached, ${r.images.pushed} pushed, ${r.images.kept} kept")
     if r.cleanup_stopped is .Some(stopped) { lines.push("Cleanup stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
     if r.log_stopped is .Some(stopped) { lines.push("Log stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
+    if r.paused is .Some(p) {
+        let who = if p.since == "" { "" } else { " since ${quoted(p.since)} by ${quoted(p.by)}" }
+        lines.push("Changes are paused$who: ${p.about}. Next: ${p.next[0].action}")
+    }
+    lines.push(if r.changes_left is .Some(left) { "Changes left this hour: $left" } else { "No changes are possible, because changes.log cannot be read" })
     std.text.join(lines, "\n")
 }
 
@@ -199,6 +222,84 @@ pub fn explain(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.
         if options.rest.len() != 1 || options.rest[0].starts_with("-") { fail WrongUse {} }
         run_tool(options, ToolCall { tool: "explain", args: std.json.encode(ExplainArgs { name: options.rest[0].clone() }) }) { answer => (try std.json.decode<Explanation>(answer)).ok().map { move e => explain_text(e) } }
     } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura explain NAME[:TAG] [--socket PATH] [--json]", Step { action: "explain NAME", needs: "read" })) }
+}
+
+/// Runs `tinctura pause` in the same way.
+pub fn stop_changes(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = tool_options(args)?
+        if !options.rest.is_empty() { fail WrongUse {} }
+        run_tool(options, ToolCall { tool: PAUSE }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura pause [--socket PATH] [--json]", Step { action: "pause", needs: "operate" })) }
+}
+
+/// Runs `tinctura keep` in the same way. A change is only shown, until it is asked for again with the
+/// value that the preview gave.
+pub fn keep(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = tool_options(args)?
+        let (wanted, call) = keep_call(options.rest)?
+        run_tool(options, call) { answer => if wanted {
+            (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) }
+        } else {
+            (try std.json.decode<KeepReport>(answer)).ok().map { move r => keep_text(r) }
+        } }
+    } catch { WrongUse { .. } => (2, wrong_keep_answer("Use: tinctura keep [--add NAME:TAG | --remove NAME:TAG | --limit 30GB | --limit default] [--confirm VALUE] [--socket PATH] [--json]")) }
+}
+
+/// Reads the options of `tinctura keep`, and tells whether they ask for a change. The server checks
+/// the values.
+fn keep_call(rest: [str]) -> (bool, ToolCall) fails { WrongUse } {
+    let wanted = KeepArgs {}
+    let confirm = ""
+    let has_change = false
+    let at: u64 = 0
+    while at < rest.len() {
+        if at + 1 == rest.len() || rest[at + 1] == "" { fail WrongUse {} }
+        let value = rest[at + 1].clone()
+        if rest[at] == "--confirm" && confirm == "" {
+            confirm = value
+        } else if has_change {
+            fail WrongUse {}
+        } else {
+            has_change = true
+            match rest[at] {
+                "--add" => wanted.add = .Some(value),
+                "--remove" => wanted.remove = .Some(value),
+                "--limit" => wanted.limit = .Some(value),
+                _ => fail WrongUse {},
+            }
+        }
+        at += 2
+    }
+    if confirm != "" && !has_change { fail WrongUse {} }
+    (has_change, ToolCall { tool: "keep", args: std.json.encode(wanted), confirm })
+}
+
+/// The answer to a change for people. A preview ends with the exact command that confirms it.
+fn change_text(a: ChangeAnswer, socket: str) -> str {
+    let lines: Vec<str> = []
+    if a.effects is .Some(effects) {
+        lines.push(if a.changed { "Done:" } else { "Nothing changed yet. This will happen:" })
+        for line in effects.lines { lines.push("- $line") }
+    } else {
+        lines.push("Nothing to change")
+    }
+    for warning in a.warnings { lines.push("Warning: $warning") }
+    if a.confirm != "" {
+        let place = if socket == DEFAULT_SOCKET { "" } else { " --socket ${shell_word(socket)}" }
+        lines.push("To confirm: tinctura ${a.next[0].action}$place")
+    }
+    std.text.join(lines, "\n")
+}
+
+/// Writes text so that a shell takes it as one word.
+fn shell_word(text: str) -> str {
+    for b in std.bytes.of_str(text) {
+        let is_plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || "/._-".contains(std.text.from_utf8_lossy([b]))
+        if !is_plain { return "'${text.replace("'", "'\\''")}'" }
+    }
+    text.clone()
 }
 
 /// Asks the server, and shows its answer as text unless JSON is wanted. A server of another version

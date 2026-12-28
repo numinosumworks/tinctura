@@ -12,3 +12,496 @@ test "the system says who asked" {
         assert Caller.of(1001) == Caller { uid: 1001, user: "agent" }
     }
 }
+
+/// Does not save any change.
+layer Log.Full: Log {
+    fn line(_text: str) {}
+    fn change(_text: str) -> bool { false }
+}
+
+fn text_of(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+/// What the log says about changes that did not come from Tinctura itself.
+fn logged_by_users(root: str) -> Vec<Change> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found: Vec<Change> = []
+    for line in lines_of("$root/changes.log")? {
+        let read: Option<Change> = try std.json.decode<Change>(line)
+        if read is .Some(c) { if c.via != SELF { found.push(c) } }
+    }
+    found
+}
+
+fn has_error(answer: (u8, str), code: str) -> bool { answer.0 == 2 && answer.1.starts_with("{\"v\":1,\"ok\":false,\"code\":\"$code\",") }
+
+fn is_done(answer: (u8, str)) -> bool { answer.0 == 0 && answer.1.contains("\"changed\":true") }
+
+fn left_now() -> Option<u64> needs { Manage } fails { std.json.Bad } { std.json.decode<StatusReport>(call_tool("status", ""))?.changes_left }
+
+fn effects_in(answer: str) -> Vec<str> fails { std.json.Bad } {
+    let .Some(effects) = std.json.decode<ChangeAnswer>(answer)?.effects else { return [] }
+    effects.lines
+}
+
+test "nothing changes without confirm" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert !is_done(ask_keep("--add nginx:1")) && !std.sys.Fs.exists("/data/keep.json")? && !std.sys.Fs.exists("/data/changes.log")?
+        assert is_done(run_keep("--add nginx:1"))
+        // Nothing went wrong with the image, so `explain` has no events.
+        assert explained("nginx:1")?.kept && explained("nginx")?.events.is_empty()
+        let (list, log) = (text_of("/data/keep.json"), text_of("/data/changes.log"))
+        for options in ["--add app:v1", "--remove nginx:1", "--limit 30GB"] {
+            let (status, text) = ask_keep(options)
+            let answer = std.json.decode<ChangeAnswer>(text)?
+            assert status == 0 && !answer.changed && answer.confirm.len() == 16 && !effects_in(text)?.is_empty()
+            // The next step is the whole command.
+            assert answer.next[0].action.starts_with("keep --") && answer.next[0].action.ends_with(" --confirm ${answer.confirm}")
+            let differs = provide { std.sys.SystemFs } { differs_from_docs("keep", text)? }
+            assert differs == ""
+            assert text_of("/data/keep.json") == list && text_of("/data/changes.log") == log
+        }
+        assert left_now()? == .Some(9)
+        // People see the command, and it works as it is shown.
+        let shown = change_text(std.json.decode<ChangeAnswer>(ask_keep("--limit 30GB").1)?, "/run/my data/it's.sock")
+        assert shown.contains("Nothing changed yet") && shown.contains("- The limit changes from the default (50.0 GB) to 30 GB")
+        let command = shown[shown.find("To confirm: tinctura keep ")? + 26..shown.find(" --socket '/run/my data/it'\\''s.sock'")?].clone()
+        assert is_done(ask_keep(command))
+        assert !change_text(std.json.decode<ChangeAnswer>(ask_keep("--limit 5GB").1)?, DEFAULT_SOCKET).contains("--socket")
+    }
+}
+
+test "the preview is what happens" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        preview_changes(dir.path())?
+    }
+}
+
+fn preview_changes(root: str) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, InvalidName, NotStored, BadManifest, DigestMismatch, std.json.Bad, KeepDamaged } {
+    provide { Disk.False(500 * GB), Log.Files(root), Catalog.Files(root), Space.Endless, Manage.Server(root, 0) } {
+        add_app(root, CACHED, "v1", "a")?
+        // One byte more than 1 GB, without using that much of the disk.
+        let fd = std.sys.Fs.open("$root/blobs/other", .ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let _ = std.sys.Fs.write_at(fd, GB - size_of("v1", "a"), std.bytes.of_str("x"))?
+        let too_much = "More than the limit is used, so the cached images that were not used for the longest time will be removed"
+        for (options, lines, limit, images) in [
+            ("--add app:v1", "$CACHED:v1 will be kept, so cleanup never removes it", 0u64, "$CACHED:v1"),
+            ("--add nginx:1", "docker.io/library/nginx:1 will be kept, so cleanup never removes it|docker.io/library/nginx:1 is not stored yet, so pull it once", 0, "$CACHED:v1 docker.io/library/nginx:1"),
+            ("--remove nginx:1", "docker.io/library/nginx:1 will not be kept any more, so cleanup can remove it", 0, "$CACHED:v1"),
+            ("--limit 30GB", "The limit changes from the default (50.0 GB) to 30 GB", 30, "$CACHED:v1"),
+            ("--limit 1GB", "The limit changes from 30 GB to 1 GB|$too_much", 1, "$CACHED:v1"),
+            ("--limit default", "The limit changes from 1 GB to the default (50.0 GB)", 0, "$CACHED:v1"),
+        ] {
+            let before = std.json.decode<KeepReport>(run_keep("").1)?
+            let shown = ask_keep(options).1
+            let expected = lines.split("|")
+            assert effects_in(shown)? == expected
+            let done = run_keep(options)
+            assert is_done(done) && effects_in(done.1)? == expected
+            // Nothing else differs, and new warnings were in the preview.
+            let list = read_keep(root)?
+            assert std.text.join(list.images, " ") == images && list.limit == if limit == 0 { .None } else { .Some(limit * GB) }
+            let after = std.json.decode<KeepReport>(run_keep("").1)?
+            assert after.warnings.filter { w => !before.warnings.contains(w) } == expected.filter { l => l == too_much }
+            let log = logged_by_users(root)?
+            assert log[log.len() - 2].lines == expected && log[log.len() - 1].result == "done"
+        }
+    }
+}
+
+test "an outdated preview" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+        std.sys.Fs.make_dir_all("/data")?
+        let old = confirm_in(ask_keep("--limit 30GB").1)
+        assert is_done(run_keep("--limit 20GB"))
+        let (list, log) = (text_of("/data/keep.json"), text_of("/data/changes.log"))
+        let refused = ask_keep("--limit 30GB --confirm $old")
+        assert has_error(refused, "PREVIEW_OUTDATED") && effects_in(refused.1)? == ["The limit changes from 20 GB to 30 GB"]
+        let differs = provide { std.sys.SystemFs } { differs_from_docs("keep", refused.1)? }
+        assert differs == ""
+        // A value for something else does not fit either.
+        let other = confirm_in(ask_keep("--add nginx:1").1)
+        for wrong in [other.clone(), "x", "${confirm_in(refused.1)}0"] { assert has_error(ask_keep("--limit 30GB --confirm $wrong"), "PREVIEW_OUTDATED") }
+        assert text_of("/data/keep.json") == list && text_of("/data/changes.log") == log && left_now()? == .Some(9)
+        assert is_done(ask_keep("--limit 30GB --confirm ${confirm_in(refused.1)}"))
+    }
+}
+
+test "the same change twice" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+        std.sys.Fs.make_dir_all("/data")?
+        for options in ["--add nginx:1", "--limit 30GB", "--remove nginx:1", "--limit default"] {
+            let shown = confirm_in(ask_keep(options).1)
+            assert is_done(ask_keep("$options --confirm $shown"))
+            let (log, left) = (text_of("/data/changes.log"), left_now()?)
+            // Also with the value that was used already.
+            for again in [options.clone(), "$options --confirm $shown"] { assert ask_keep(again) == (0, "{\"v\":1,\"ok\":true,\"changed\":false}") }
+            assert text_of("/data/changes.log") == log && left_now()? == left
+        }
+        assert left_now()? == .Some(6)
+        assert change_text(std.json.decode<ChangeAnswer>(ask_keep("--limit default").1)?, DEFAULT_SOCKET) == "Nothing to change"
+    }
+}
+
+/// Asks for a change as this user, and confirms it.
+fn change_as(user: str, limit: u64) -> str needs { Manage } {
+    let who = Caller { uid: 7, user: user.clone() }
+    let args = "{\"limit\":\"${limit}GB\"}"
+    let shown = Manage.call(who, ToolCall { tool: "keep", args: args.clone() })
+    Manage.call(who, ToolCall { tool: "keep", args, confirm: confirm_in(shown) })
+}
+
+test "the eleventh change" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        let first: i64 = 0
+        provide { Manage.Server("/data", 0) } {
+            // Only changes from tools count, not cleanup, the page, older lines or the stop.
+            for i in 0u64..12 {
+                assert log_change(Change { user: SELF, via: SELF, action: "cleanup", target: "$i" }) && log_change(Change { user: SELF, action: "cleanup", target: "socket" })
+                assert log_change(Change { user: "owner", via: "page", action: "lift", target: "socket" }) && log_change(Change { user: "a", via: "socket", action: PAUSE, target: "changes" })
+            }
+            for i in 1u64..=10 {
+                if i == 1 { first = std.sys.Clock.wall().ns }
+                assert left_now()? == .Some(11 - i)
+                // The server itself often runs as a user with this name.
+                assert change_as("tinctura", i).contains("\"changed\":true")
+                wait_minutes(1)
+            }
+            let refused = change_as("other", 11)
+            assert has_error((2, refused.clone()), "CHANGE_LIMIT_REACHED") && read_keep("/data")?.limit == .Some(10 * GB)
+            assert when(std.json.decode<ChangeAnswer>(refused)?.until) == first + HOUR.to_i64()
+            let differs = provide { std.sys.SystemFs } { differs_from_docs("keep", refused)? }
+            assert differs == ""
+        }
+        // After a restart, with a line that was cut off.
+        std.sys.write_text("/data/changes.log", "${text_of("/data/changes.log")}{\"time\":\"2020\",\"via\":\"socket\"")?
+        provide { Manage.Server("/data", 0) } {
+            assert left_now()? == .Some(0)
+            let refused = change_as("other", 11)
+            assert refused.contains("CHANGE_LIMIT_REACHED") && when(std.json.decode<ChangeAnswer>(refused)?.until) == first + HOUR.to_i64()
+            // Looking, repeating and stopping still work.
+            assert run_keep("").0 == 0 && change_as("other", 10).contains("\"changed\":false")
+            std.sys.Clock.Test.advance(std.time.Duration { ns: first + HOUR.to_i64() - std.sys.Clock.wall().ns - 1 })
+            assert change_as("other", 11).contains("CHANGE_LIMIT_REACHED")
+            std.sys.Clock.Test.advance(std.time.Duration { ns: 1 })
+            assert change_as("other", 11).contains("\"changed\":true")
+            assert change_as("other", 12).contains("CHANGE_LIMIT_REACHED")
+            assert call_tool("pause", "").contains("\"changed\":true")
+        }
+    }
+}
+
+/// How long after now a refused change becomes possible.
+fn wait_after(answer: str) -> i64 needs { std.sys.Clock } fails { std.json.Bad } {
+    let refused = std.json.decode<ChangeAnswer>(answer)?
+    assert refused.code == "CHANGE_LIMIT_REACHED"
+    when(refused.until) - std.sys.Clock.wall().ns
+}
+
+test "the limit and the clock" {
+    provide { std.sys.MemFs, std.sys.Clock.TestControl = std.sys.Clock.Test, std.sys.Clock = Clock.Shifted, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        provide { Manage.Server("/data", 0) } {
+            // The time of day jumps every few minutes, forwards and backwards.
+            let made: Vec<u64> = []
+            for i in 0u64..400 {
+                set_clock_ahead([1000i64, 1002, 1003, 1001, 1004, 1000, 1009][i / 7 % 7])?
+                if change_as("a", i + 1).contains("\"changed\":true") { made.push(std.sys.Clock.Test.reading()) }
+                wait_minutes(1)
+            }
+            assert made.len() > 10
+            for at in made {
+                let close: u64 = 0
+                for other in made { if other <= at && at - other < HOUR { close += 1 } }
+                assert close <= 10
+            }
+        }
+        // After a restart only the log is left. Changes up to an hour in the future count.
+        std.sys.Fs.remove("/data/changes.log")?
+        set_clock_ahead(1009)?
+        provide { Manage.Server("/data", 0) } {
+            for i in 0u64..10 { assert change_as("a", 500 + i).contains("\"changed\":true") }
+            // The other clock holds the limit when the time of day was wrong and is right again.
+            for hours in [1000i64, 1008, 1009, 1010, 2000] {
+                set_clock_ahead(hours)?
+                assert left_now()? == .Some(0) && wait_after(change_as("a", 600))? == HOUR.to_i64()
+            }
+        }
+        set_clock_ahead(1008)?
+        provide { Manage.Server("/data", 0) } { assert left_now()? == .Some(0) && wait_after(change_as("a", 600))? == HOUR.to_i64() }
+        set_clock_ahead(1010)?
+        provide { Manage.Server("/data", 0) } { assert left_now()? == .Some(10) }
+        // Later ones were made with a wrong clock, so they do not block for as long as it was wrong.
+        set_clock_ahead(1007)?
+        provide { Manage.Server("/data", 0) } {
+            for i in 0u64..10 { assert change_as("a", 700 + i).contains("\"changed\":true") }
+            assert change_as("a", 800).contains("CHANGE_LIMIT_REACHED")
+        }
+    }
+}
+
+test "paused" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data") } {
+        let uploads = new_uploads()
+        defer free_uploads(move uploads)
+        let address = ""
+        let all = size_of("own", "a") + size_of("old", "b")
+        provide { Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
+            add_app("/data", "own/app", "own", "a")?
+            add_app("/data", CACHED, "old", "b")?
+            let _ = save_bytes("/data", "u", "left by a broken push")?
+            address = start(uploads, "own/app")
+            wait_minutes(120)
+            set_limit("/data", all, [])?
+            let stopped = call_tool("pause", "")
+            let differs = provide { std.sys.SystemFs } { differs_from_docs("pause", stopped)? }
+            assert differs == "" && stopped.contains("\"changed\":true") && left_now()? == .Some(10)
+            assert text_of("/data/paused.json") == "{\"time\":\"${std.time.format_rfc3339(std.sys.Clock.wall())}\",\"user\":\"agent\"}\n"
+            let log = logged_by_users("/data")?
+            assert log.len() == 2 && log[0].action == "pause" && log[0].user == "agent" && log[0].result == "" && log[1].result == "done"
+        }
+        let own = image_files("own", "a")
+        // The second time is after a restart, and the third time the file cannot be read.
+        for round in 0..3 {
+            if round == 2 { std.sys.write_text("/data/paused.json", "damaged")? }
+            provide { Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
+                Catalog.load()
+                wait_minutes(120)
+                let log = text_of("/data/changes.log")
+                let stop = text_of("/data/paused.json")
+                assert call_tool("pause", "") == "{\"v\":1,\"ok\":true,\"changed\":false}"
+                // Every way to push.
+                for reply in [push(uploads, .Post, "/v2/own/app/blobs/uploads/", .None, [], false), push(uploads, .Patch, address, .None, ["data"], false), push(uploads, .Put, "$address?digest=${Digest.of("data").to_text()}", .None, ["data"], false), push_manifest("own/app/manifests/new", own[3], OCI_IMAGE)] {
+                    assert reply.status == 403 && has_code(reply, "DENIED") && has_code(reply, "CHANGES_PAUSED")
+                }
+                assert stored_text("data") == "" && tag_of("/data", "own/app", "new").is_none()
+                let told = explained("own/app:new")?
+                assert told.events.any { e => e.event == "push refused" && e.code == "CHANGES_PAUSED" && e.next[0].needs == "owner" }
+                // Changes, also those that would change nothing.
+                for options in ["--add nginx:1", "--limit 30GB", "--limit default", "--remove nginx:1"] { assert has_error(ask_keep(options), "CHANGES_PAUSED") }
+                assert text_of("/data/changes.log") == log && text_of("/data/paused.json") == stop && read_keep("/data")?.limit == .Some(all)
+                // Cleanup, once a minute and to make room.
+                Space.tidy()
+                assert has_no_room(1)?
+                assert files_left("/data", "old", "b") == 4 && stored_text("left by a broken push") != ""
+                // Looking, and pulling what is stored.
+                let status = call_tool("status", "")
+                let differs = provide { std.sys.SystemFs } { differs_from_docs("status", status)? }
+                assert differs == ""
+                let text = status_text(std.json.decode<StatusReport>(status)?)
+                if round < 2 { assert status.contains("\"paused\":{\"since\":\"") && text.contains(" by \"agent\": only pulling continues") } else { assert text.contains("Changes are paused: paused.json cannot be read") && !status.contains("since") }
+                assert run_keep("").0 == 0 && call_tool("images", "").contains("own/app")
+                assert own_reply("/data", .Tag { name: "own/app", tag: "own" }, .None)?.status == 200
+            }
+        }
+        // Without the stop, everything goes on where it was.
+        std.sys.Fs.remove("/data/paused.json")?
+        provide { Catalog.Files("/data"), Space.Limited("/data"), Manage.Server("/data", 0) } {
+            Catalog.load()
+            assert !call_tool("status", "").contains("paused") && push(uploads, .Patch, address, .None, [], false).status == 202
+            Space.tidy()
+            assert stored_text("left by a broken push") == "" && !has_no_room(1)? && files_left("/data", "old", "b") == 0
+            assert is_done(run_keep("--limit 30GB"))
+        }
+    }
+}
+
+test "a stop while something is running" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+        for file in image_files("v1", "a") { let _ = save_bytes("/data", "u", file)? }
+        let sent = false
+        let reply = manifest_push_reply("/data", push_request(.Put, "/v2/own/app/manifests/1", .None)) { =>
+            if sent { return .Ok(.None) }
+            sent = true
+            let _ = call_tool("pause", "")
+            .Ok(.Some(std.bytes.of_str(image_files("v1", "a")[3])))
+        }
+        assert has_code(reply, "CHANGES_PAUSED") && tag_of("/data", "own/app", "1").is_none()
+    }
+}
+
+test "pulling goes on while paused" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        publish(fake, "2", "v2")
+        std.sys.write_text("$root/paused.json", "{\"time\":\"2026-01-01T00:00:00Z\",\"user\":\"a\"}")?
+        provide { Registry.False(fake.share()), Disk.False(500 * GB), Catalog.Files(root), Space.Limited(root), Downloads.Live(root), Site.Cache(root) } {
+            let (pulled, saved) = with_cache() { => (pull("1", "v1", "amd64"), wait_for_tag(root, "1", "v1")) }
+            assert pulled == "" && saved
+        }
+        // The store is full, and what could be removed stays.
+        make_old(root)?
+        let used = size_below("$root/blobs")?
+        set_limit(root, used, [])?
+        provide { Registry.False(fake.share()), Disk.False(500 * GB), Catalog.Files(root), Space.Limited(root), Downloads.Live(root), Site.Cache(root) } {
+            Catalog.load()
+            let (new, stored) = with_cache() { => (get("manifests/2"), pull("1", "v1", "amd64")) }
+            assert new.0 == 507 && new.1.contains("DISK_LIMIT_REACHED") && stored == ""
+            assert size_below("$root/blobs")? == used
+        }
+    }
+}
+
+test "every change is logged first" {
+    let unfinished: u64 = 0
+    let finished: u64 = 0
+    let nothing: u64 = 0
+    for tool in ["keep", "pause"] {
+        for eio_at in 0..=30 {
+            for seed in 0..6 {
+                provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB) } {
+                    provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+                        std.sys.Fs.make_dir_all("/data")?
+                        assert is_done(run_keep("--add app:old"))
+                    }
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                    // Only the stop may happen without its line, and then it says so.
+                    let is_unlogged = false
+                    let is_made = provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+                        if tool == "keep" { is_done(run_keep("--add app:new")) } else {
+                            let stopped = call_tool("pause", "")
+                            is_unlogged = stopped.contains("could not be logged")
+                            stopped.contains("\"changed\":true")
+                        }
+                    }
+                    std.sim.Disk.crash(seed)
+                    std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                    provide { std.sys.SimFs } {
+                        let is_there = if tool == "keep" { kept_now("/data").contains("$CACHED:new") } else { read_pause("/data").is_some() }
+                        let lines = logged_by_users("/data")?.filter { c => c.action.starts_with(tool) && c.target != "$CACHED:old" }
+                        assert !is_there || is_unlogged || (!lines.is_empty() && lines[0].result == "" && !lines[0].lines.is_empty())
+                        assert is_there || !is_made
+                        if is_there { if lines.len() < 2 { unfinished += 1 } else { finished += 1 } } else { nothing += 1 }
+                    }
+                }
+            }
+        }
+    }
+    // Shows that the power went at different steps.
+    assert unfinished > 0 && finished > 0 && nothing > 0
+}
+
+test "a change that fails is logged" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB), Log.Files("/data"), Catalog.Files("/data"), Space.Endless } {
+        std.sys.Fs.make_dir_all("/data")?
+        let state = new_manage()
+        defer free_manage(move state)
+        let who = Caller { uid: 7, user: "owner", via: .Page }
+        let plan = "{\"action\":\"test\",\"target\":\"x\",\"lines\":[\"it differs\"]}"
+        // The page has no preview and no limit, but its approval number is logged.
+        for i in 0u64..12 {
+            let result = change("/data", state, who, "", .Some(i), { => .Ok(std.json.decode<Effects>(plan) ?? Effects { action: "", target: "", lines: [] }) }, { => .Err(cannot_change("x")) })
+            assert result is .Refused { .. }
+        }
+        let log = logged_by_users("/data")?
+        assert log.len() == 24 && log[23].result == "failed: Cannot read or change x" && log[22].approval == .Some(11) && log[22].via == "page" && log[22].user == "owner"
+        // The page cannot go around the stop.
+        std.sys.write_text("/data/paused.json", "")?
+        let stopped = change("/data", state, who, "", .None, { => .Ok(Effects { action: "test", target: "x", lines: ["it differs"] }) }, { => .Ok(()) })
+        assert change_answer(stopped, "").contains("CHANGES_PAUSED") && logged_by_users("/data")?.len() == 24
+    }
+}
+
+test "a log that cannot be written stops changes" {
+    // Neither read nor written.
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        std.sys.Fs.make_dir_all("$root/changes.log")?
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        publish(fake, "1", "v1")
+        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Disk.False(500 * GB), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Manage.Server(root, 0) } {
+            assert has_error(run_keep("--add app:1"), "CHANGES_NOT_SAFE") && !std.sys.Fs.exists("$root/keep.json")?
+            let status = call_tool("status", "")
+            assert differs_from_docs("status", status)? == "" && !status.contains("changes_left")
+            assert status_text(std.json.decode<StatusReport>(status)?).contains("No changes are possible")
+            let (pulled, saved) = with_cache() { => (pull("1", "v1", "amd64"), wait_for_tag(root, "1", "v1")) }
+            assert pulled == "" && saved
+            // Only the stop still works, and it says what is missing.
+            let stopped = call_tool("pause", "")
+            assert differs_from_docs("pause", stopped)? == "" && stopped.contains("\"changed\":true") && read_pause(root).map { move p => p.user } == .Some("agent")
+            assert change_text(std.json.decode<ChangeAnswer>(stopped)?, DEFAULT_SOCKET).contains("Warning: This could not be logged")
+            assert call_tool("pause", "") == "{\"v\":1,\"ok\":true,\"changed\":false}" && has_error(run_keep("--add app:1"), "CHANGES_PAUSED")
+        }
+    }
+    // Only not written, such as on a full disk. That does not count.
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Full, Disk.False(500 * GB), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+        std.sys.Fs.make_dir_all("/data")?
+        for _ in 0..12 { assert has_error(run_keep("--limit 5GB"), "CHANGES_NOT_SAFE") }
+        assert !std.sys.Fs.exists("/data/keep.json")? && left_now()? == .Some(10)
+    }
+}
+
+test "a stop on a full or broken disk" {
+    // From no space at all to enough for everything.
+    let empty: u64 = 0
+    let unlogged: u64 = 0
+    let whole: u64 = 0
+    for space in 1..=600 {
+        provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Stdio.Null, Disk.False(500 * GB) } {
+            provide { std.sys.SimFs, Log.Files("/data"), Catalog.Files("/data"), Space.Endless, Manage.Server("/data", 0) } {
+                std.sys.Fs.make_dir_all("/data")?
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space })
+                let stopped = call_tool("pause", "")
+                assert stopped.contains("\"changed\":true") && run_keep("--limit 5GB").1.contains("CHANGES_PAUSED")
+                let is_logged = logged_by_users("/data")?.len() == 2
+                assert stopped.contains("could not be logged") != is_logged
+                if is_logged { whole += 1 } else { unlogged += 1 }
+            }
+            std.sim.Disk.crash(space)
+            provide { std.sys.SimFs } {
+                let stop = read_pause("/data")
+                assert stop.is_some()
+                if stop is .Some(p) { if p.user == "" { empty += 1 } }
+            }
+        }
+    }
+    assert empty > 0 && unlogged > 0 && whole > 0
+    // Without the data folder, nothing can be saved. Then the answer must not calm anybody.
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Full, Disk.False(500 * GB), Catalog.Files("/gone"), Space.Endless, Manage.Server("/gone", 0) } {
+        let failed = call_tool("pause", "")
+        assert has_error((2, failed.clone()), "DATA_UNREADABLE") && failed.contains("The emergency stop is NOT on") && failed.contains("\"changed\":false")
+        let differs = provide { std.sys.SystemFs } { differs_from_docs("pause", failed)? }
+        assert differs == "" && read_pause("/gone").is_none()
+    }
+}
+
+test "the log names the real user" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("t")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        provide { Log.Files(root) } {
+            let (claims, shown, done, stopped) = with_tools(root, CALL_MS, { path => try {
+                let claims: Vec<str> = []
+                for request in ["{\"tool\":\"keep\",\"args\":\"{\\\"limit\\\":\\\"5GB\\\",\\\"user\\\":\\\"root\\\"}\"}", "{\"tool\":\"pause\",\"user\":\"root\"}", "{\"tool\":\"pause\",\"via\":\"page\"}", "{\"tool\":\"pause\",\"args\":\"{\\\"user\\\":\\\"root\\\"}\"}"] { claims.push(ask_socket(path, "$request\n")?) }
+                let shown = keep(["--limit", "5GB", "--socket", path.clone()])
+                let value = shown.1[(shown.1.find("--confirm ") ?? 0) + 10..shown.1.find(" --socket") ?? 0].clone()
+                (claims, shown, keep(["--limit", "5GB", "--confirm", value, "--socket", path.clone()]), stop_changes(["--socket", path.clone()]))
+            } })?
+            for answer in claims { assert answer.contains("\"code\":\"WRONG_USE\"") }
+            assert shown.0 == 0 && done.0 == 0 && done.1.starts_with("Done:\n- The limit changes") && stopped.0 == 0 && stopped.1.contains("- Pulling continues")
+            let (one, two) = std.sys.Unix.pair()?
+            defer {
+                std.sys.Net.close_quiet(move one)
+                std.sys.Net.close_quiet(move two)
+            }
+            let me = Caller.of(std.sys.Unix.peer(one)?.uid()).user
+            let log = logged_by_users(root)?
+            assert log.len() == 4
+            for line in log { assert line.user == me && line.via == "socket" }
+            assert read_pause(root).map { move p => p.user } == .Some(me)
+        }
+        for args in ["x", "--data /d"] { assert stop_changes(args.split(" ")).0 == 2 }
+    }
+}

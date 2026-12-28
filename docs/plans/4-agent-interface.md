@@ -30,7 +30,7 @@ Decided on 2026-12-28, before building started.
 
 - Everything under “Global constraints” in plans 1 to 3 still applies, except that approved requests may delete own images. `DELETE` in the registry stays refused with status 405.
 - **One check:** every change from a command, a tool or the page goes through `change` in `src/manage.blood`. No other code path may change something for them.
-- **Fail closed:** when the log, the stop or the list of requests cannot be read or written, changes are refused with `CHANGES_NOT_SAFE`. Pulling continues.
+- **Fail closed:** when the log, the stop or the list of requests cannot be read or written, changes are refused with `CHANGES_NOT_SAFE`. Pulling continues. The one exception is `pause`: it also works when the log cannot be read or written, and says that it could not be logged. An emergency stop that fails on a full disk is worse than a missing line.
 - **Secrets:** the owner code, its hash and the setup link never appear in output, logs or command arguments (S7). The only exception is `owner-link`, whose job is to print the link.
 - **Text from outside:** image labels and descriptions never appear in an answer, the log or the page. Names, tags and checksums are checked before they are stored, and the page escapes them.
 - **Memory:** at most 64 MB at the peak and 50 MB when idle, also just after an owner code was checked.
@@ -259,7 +259,7 @@ fn change(who: Caller, confirm: str, approval: Option<u64>, plan: || -> Result<E
 
 `change` holds one lock from working out the effects until the change is made.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -274,9 +274,9 @@ fn change(who: Caller, confirm: str, approval: Option<u64>, plan: || -> Result<E
 | `a log that cannot be written stops changes` | `CHANGES_NOT_SAFE`, and pulling continues |
 | `the log names the real user` | A request that claims another user is logged under the user that the system reports |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Update** `docs/errors.md` and the README, where `keep` is used.
-- [ ] **Step 4: Run the tests and commit** as `feat!: preview, limit and log every change`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Update** `docs/errors.md` and the README, where `keep` is used.
+- [x] **Step 4: Run the tests and commit** as `feat!: preview, limit and log every change`.
 
 ## Task 5: The owner page
 

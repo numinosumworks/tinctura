@@ -1,19 +1,31 @@
 namespace tinctura
 
+/// Where a request came in.
+@derive(std.Eq, Copy)
+pub enum Via { Socket, Page }
+
 /// Who asked, as the system reports it.
 @derive(std.Eq)
-pub struct Caller { uid: u32, user: str }
+pub struct Caller { uid: u32, user: str, via: Via = .Socket }
 
 /// Answers the tools of agents and the commands. Every change for them goes through here.
 pub shareable service Manage { fn call(who: Caller, call: ToolCall) -> str; }
 
 /// `started` is when the server started, on the clock that nobody can set.
-pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock } {
-    fn call(_who: Caller, call: ToolCall) -> str {
+pub layer Manage.Server(root: str, started: u64): Manage needs { Catalog, Space, Disk, Log, std.sys.Fs, std.sys.Clock } {
+    let state: std.sync.Shared<std.sync.Mutex<ManageState>> = new_manage()
+    defer free_manage(move state)
+
+    fn call(who: Caller, call: ToolCall) -> str {
         match call.tool {
-            "status" => status_answer(root, call, started),
+            "status" => {
+                let left = std.sync.Shared.with_mutex<ManageState, Option<u64>>(state) { mut s => (try changes_left(root, mut s)).ok().map { move found => found.0 } }
+                status_answer(root, call, started, left)
+            }
             "images" => images_answer(call),
             "explain" => explain_answer(root, call),
+            "keep" => keep_answer(root, state, who, call),
+            "pause" => pause_answer(root, state, who, call),
             _ => failure("UNKNOWN_COMMAND", "This tool does not exist", Step { action: "status", needs: "read" }),
         }
     }
@@ -32,3 +44,223 @@ fn user_name(users: str, uid: u32) -> Option<str> {
     }
     .None
 }
+
+/// How many changes tools can make in an hour.
+const CHANGES_AN_HOUR: u64 = 10
+/// More changes than this never matter for the limit.
+const REMEMBERED_CHANGES: u64 = 100
+
+/// When the newest changes that count were made, oldest first.
+struct ManageState {
+    /// By the time of day, also from before the start. `.None` until the log was read.
+    logged: Option<Vec<i64>>,
+    /// Since the start, on the clock that nobody can set.
+    running: Vec<i64>,
+}
+
+fn new_manage() -> std.sync.Shared<std.sync.Mutex<ManageState>> { std.sync.Shared.new_mutex<ManageState>(ManageState { logged: .None, running: [] }) }
+
+fn free_manage(move state: std.sync.Shared<std.sync.Mutex<ManageState>>) { std.sync.Shared.release_mutex<ManageState>(move state) }
+
+/// What a change will do, in the order it happens. This is what is shown, logged and compared.
+/// Without lines, it changes nothing.
+@derive(std.Json, std.Eq)
+pub struct Effects { action: str, target: str, lines: Vec<str> }
+
+/// Why a change does not happen. `until` is when it becomes possible, if that is known.
+pub struct Refused { code: str, cause: str, until: str = "", next: Vec<Step> }
+
+pub enum ChangeResult {
+    Unchanged,
+    /// Nothing happened yet. The same request with this `confirm` makes the change.
+    Preview { effects: Effects, confirm: str },
+    /// As a preview, because `confirm` belongs to other effects.
+    Outdated { effects: Effects, confirm: str },
+    /// `is_logged` is false when the log does not show it, or not how it ended.
+    Done { effects: Effects, is_logged: bool },
+    Refused { why: Refused },
+}
+
+/// The only way to change something for a command, a tool or the page. It holds one lock from working
+/// out the effects until the result is logged. Tools must confirm the preview and have a limit. The
+/// owner on the page has neither.
+fn change(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, confirm: str, approval: Option<u64>, plan: || -> Result<Effects, Refused>, run: || -> Result<(), Refused>) -> ChangeResult needs { Log, std.sys.Fs, std.sys.Clock } {
+    std.sync.Shared.with_mutex<ManageState, ChangeResult>(state) { mut s =>
+        let planned = plan()
+        // Stopping must work at once, and again without an error.
+        let is_pause = if planned is .Ok(e) { e.action == PAUSE } else { false }
+        if !is_pause && read_pause(root).is_some() { return .Refused { why: Refused { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, next: [ask_to_lift()] } } }
+        let effects = match planned {
+            .Ok(e) => e.clone(),
+            .Err(why) => return .Refused { why: why.clone() },
+        }
+        if effects.lines.is_empty() { return .Unchanged }
+        let has_limit = who.via == .Socket && !is_pause
+        if has_limit {
+            let expected = confirm_value(effects)
+            if confirm == "" { return .Preview { effects, confirm: expected } }
+            if confirm != expected { return .Outdated { effects, confirm: expected } }
+            let (left, until) = try { changes_left(root, mut s)? } catch { std.sys.IoError { .. } => return .Refused { why: not_safe() } }
+            if left == 0 {
+                let time = std.time.format_rfc3339(until)
+                return .Refused { why: Refused { code: "CHANGE_LIMIT_REACHED", cause: "At most $CHANGES_AN_HOUR changes can be made in an hour", until: time, next: [Step { action: "wait until $time", needs: "operate" }] } }
+            }
+        }
+        let via = match who.via { .Socket => VIA_SOCKET, .Page => "page" }
+        let line = Change { user: who.user.clone(), via, action: effects.action.clone(), target: effects.target.clone(), approval, lines: effects.lines.clone() }
+        let now = std.sys.Clock.wall().ns
+        let is_logged = log_change(line.clone())
+        // A stop that fails on a full disk is worse than a line missing in the log.
+        if !is_logged && !is_pause { return .Refused { why: not_safe() } }
+        if has_limit {
+            let logged = s.logged ?? []
+            remember_time(mut logged, now)
+            s.logged = .Some(logged)
+            remember_time(mut s.running, std.sys.Clock.now().to_i64())
+        }
+        let done = run()
+        line.lines = []
+        line.result = if done is .Err(why) { "failed: ${why.cause}" } else { "done" }
+        // The change is made, so it is too late to refuse it.
+        if !log_change(line) { is_logged = false }
+        match done {
+            .Ok(_) => .Done { effects, is_logged },
+            .Err(why) => .Refused { why: why.clone() },
+        }
+    }
+}
+
+/// The first 16 digits of the checksum of the effects. It protects against mistakes, not attackers.
+fn confirm_value(effects: Effects) -> str { Digest.of(std.json.encode(effects)).hex()[0..16].clone() }
+
+fn not_safe() -> Refused {
+    Refused { code: "CHANGES_NOT_SAFE", cause: "The log of changes cannot be read or written, so nothing was changed", next: [Step { action: "doctor", needs: "read" }, Step { action: "tell the owner to check changes.log and the free space", needs: "owner" }] }
+}
+
+const VIA_SOCKET: str = "socket"
+
+fn remember_time(mut times: Vec<i64>, at: i64) {
+    times.push(at)
+    if times.len() > REMEMBERED_CHANGES { times = times.slice(1, times.len()) }
+}
+
+/// How many changes are left this hour, and when the next one is possible. The log knows the changes
+/// from before a restart, and the other clock cannot be set. The stricter one counts.
+fn changes_left(root: str, mut s: ManageState) -> (u64, std.time.Timestamp) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    // Only `change` adds lines that count, so reading them once is enough.
+    let logged = if s.logged is .Some(times) { times.clone() } else { logged_changes(root)? }
+    s.logged = .Some(logged.clone())
+    let wall = std.sys.Clock.wall().ns
+    let (by_log, log_wait) = in_last_hour(logged, wall)
+    let (by_clock, clock_wait) = in_last_hour(s.running, std.sys.Clock.now().to_i64())
+    let used = std.num.max(by_log, by_clock)
+    let wait = std.num.min(std.num.max(log_wait, clock_wait), HOUR.to_i64())
+    (if used < CHANGES_AN_HOUR { CHANGES_AN_HOUR - used } else { 0 }, std.time.Timestamp { ns: wall + wait })
+}
+
+/// How many of these times are less than an hour ago, and how long it takes until another change
+/// fits. A time up to an hour in the future counts too. A later one means that the clock was wrong.
+fn in_last_hour(times: [i64], now: i64) -> (u64, i64) {
+    let recent: Vec<i64> = []
+    for t in times { if t > now - HOUR.to_i64() && t <= now + HOUR.to_i64() { recent.push(t) } }
+    recent.sort()
+    if recent.len() < CHANGES_AN_HOUR { return (recent.len(), 0) }
+    (recent.len(), recent[recent.len() - CHANGES_AN_HOUR] - now + HOUR.to_i64())
+}
+
+/// When the newest changes that count were logged. Each has a line without a result.
+fn logged_changes(root: str) -> Vec<i64> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let times: Vec<i64> = []
+    each_line("$root/changes.log") { line =>
+        // Most lines are about cleanup, and reading JSON takes longer.
+        if line.contains(VIA_SOCKET) {
+            // A line that was cut off belongs to a change that never happened.
+            let read: Option<Change> = try std.json.decode<Change>(line)
+            if read is .Some(c) { if c.via == VIA_SOCKET && c.action != PAUSE && c.result == "" { remember_time(mut times, when(c.time)) } }
+        }
+    }?
+    times
+}
+
+/// The answer to every tool that changes something. `code`, `cause` and `until` say why it did not.
+@derive(std.Json)
+struct ChangeAnswer {
+    v: u64,
+    ok: bool,
+    @std.Json(omit_empty)
+    code: str = "",
+    @std.Json(omit_empty)
+    cause: str = "",
+    @std.Json(omit_empty)
+    until: str = "",
+    changed: bool = false,
+    @std.Json(omit_empty)
+    effects: Option<Effects> = .None,
+    @std.Json(omit_empty)
+    confirm: str = "",
+    @std.Json(omit_empty)
+    warnings: Vec<str> = [],
+    @std.Json(omit_empty)
+    next: Vec<Step> = [],
+}
+
+/// `command` is what was asked, such as `keep --limit 30GB`.
+fn change_answer(result: ChangeResult, command: str) -> str {
+    std.json.encode(match result {
+        .Unchanged => ChangeAnswer { v: 1, ok: true },
+        .Preview { effects, confirm } => ChangeAnswer { v: 1, ok: true, effects: .Some(effects.clone()), confirm: confirm.clone(), next: [Step { action: "$command --confirm $confirm", needs: "operate" }] },
+        .Outdated { effects, confirm } => ChangeAnswer { v: 1, ok: false, code: "PREVIEW_OUTDATED", cause: "The effects are not those of the preview that was confirmed, so nothing was changed", effects: .Some(effects.clone()), confirm: confirm.clone(), next: [Step { action: "$command --confirm $confirm", needs: "operate" }] },
+        .Done { effects, is_logged } => ChangeAnswer { v: 1, ok: true, changed: true, effects: .Some(effects.clone()), warnings: if is_logged { [] } else { ["This could not be logged, because changes.log cannot be written"] } },
+        .Refused { why } => ChangeAnswer { v: 1, ok: false, code: why.code.clone(), cause: why.cause.clone(), until: why.until.clone(), next: why.next.clone() },
+    })
+}
+
+/// The tool and the action that stop all changes.
+const PAUSE: str = "pause"
+const PAUSED_CAUSE: str = "The emergency stop is on, so only pulling works"
+
+fn ask_to_lift() -> Step { Step { action: "ask the owner to lift the stop", needs: "owner" } }
+
+/// The emergency stop, from `<data>/paused.json`. It is on while that file exists.
+@derive(std.Json)
+struct Pause { time: str, user: str }
+
+/// Whether the emergency stop is on. A file that cannot be read counts too, with empty fields.
+fn read_pause(root: str) -> Option<Pause> needs { std.sys.Fs } {
+    try {
+        if !std.sys.Fs.exists("$root/paused.json")? { return .None }
+        .Some(std.json.decode<Pause>(std.sys.Fs.read_text("$root/paused.json")?)?)
+    } catch { std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } => .Some(Pause { time: "", user: "" }) }
+}
+
+fn pause_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, call: ToolCall) -> str needs { Log, std.sys.Fs, std.sys.Clock } {
+    if (try std.json.decode<NoArgs>(if call.args == "" { "{}" } else { call.args.clone() })).is_err() { return wrong_call("pause takes no arguments") }
+    let result = change(root, state, who, "", .None, { =>
+        let lines: Vec<str> = if read_pause(root).is_some() { [] } else { ["Pushes, changes and cleanup stop until the owner lifts this", "Pulling continues"] }
+        .Ok(Effects { action: PAUSE, target: "changes", lines })
+    }, { => try save_pause(root, Pause { time: std.time.format_rfc3339(std.sys.Clock.wall()), user: who.user.clone() }) })
+    change_answer(result, PAUSE)
+}
+
+/// Switches the stop on. On a full disk, an empty file still fits, and that counts as a stop too.
+fn save_pause(root: str, pause: Pause) needs { std.sys.Fs } fails { Refused } {
+    if (try save_choice(root, "paused.json", std.json.encode(pause))).is_ok() { return }
+    try {
+        let fd = std.sys.Fs.open("$root/paused.json", .ReadWriteCreate)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.sync(fd, .Stable)?
+        flush_folder(root)?
+    } catch {
+        // The file can be there although saving it failed.
+        std.sys.IoError { .. } => if read_pause(root).is_none() {
+            fail Refused { code: "DATA_UNREADABLE", cause: "The emergency stop is NOT on, because paused.json cannot be written", next: [Step { action: "stop tinctura serve, and check the data folder", needs: "owner" }] }
+        },
+    }
+}
+
+/// Saves a file with something that was chosen. After power loss, it is the old or the new one.
+fn save_choice(root: str, file: str, text: str) needs { std.sys.Fs } fails { Refused } {
+    try { std.sys.Fs.write_durable("$root/$file", std.bytes.of_str("$text\n"), .Stable)? } catch { std.sys.IoError { path, .. } => fail cannot_change(path) }
+}
+
+fn cannot_change(path: str) -> Refused { Refused { code: "DATA_UNREADABLE", cause: "Cannot read or change $path", next: [Step { action: "check the data folder", needs: "owner" }] } }

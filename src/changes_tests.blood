@@ -52,7 +52,7 @@ test "a log that cannot be written" {
         let fake = no_upstream()
         defer free_fake(move fake)
         publish(fake, "1", "v1")
-        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Manage.Server(root, 0) } {
+        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Disk.False(500 * GB), Manage.Server(root, 0) } {
             let (pulled, saved) = with_cache() { => (pull("1", "v1", "amd64"), wait_for_tag(root, "1", "v1")) }
             assert pulled == "" && saved
             let me = Caller { uid: 1, user: "agent" }

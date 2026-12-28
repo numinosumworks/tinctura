@@ -26,6 +26,7 @@ fn push_reply(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload
         log_refused(req, "NAME_NOT_OWN", "only names that start with own/ can be pushed")
         return refused
     }
+    if refuse_paused(root, req) is .Some(refused) { return refused }
     try {
         if req.method != .Post { return add_data(root, uploads, req, name, id, piece)? }
         if id != "" { return not_supported() }
@@ -67,6 +68,13 @@ fn refuse_name(req: Request, name: str) -> Option<Reply> {
     }
     if is_own { return .None }
     .Some(error_reply(403, "DENIED", "NAME_NOT_OWN", "Pushed images need a name that starts with own/", Step { action: "use a name that starts with own/", needs: "operate" }))
+}
+
+/// Refuses and logs a push during an emergency stop.
+fn refuse_paused(root: str, req: Request) -> Option<Reply> needs { Log, std.sys.Fs, std.sys.Clock } {
+    if read_pause(root).is_none() { return .None }
+    log_refused(req, "CHANGES_PAUSED", "the emergency stop is on")
+    .Some(error_reply(403, "DENIED", "CHANGES_PAUSED", PAUSED_CAUSE, ask_to_lift()))
 }
 
 fn start_upload(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, name: str) -> Reply needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
@@ -230,6 +238,8 @@ fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u
             return error_reply(413, "MANIFEST_INVALID", "MANIFEST_TOO_LARGE", "A manifest can have at most 4 MiB", Step { action: "use fewer layers or labels", needs: "operate" })
         }
     }
+    // Looked at only now, because the stop can come while the manifest arrives.
+    if refuse_paused(root, req) is .Some(refused) { return refused }
     let d = Digest.of(bytes)
     if stated is .Some(want) { if want != d { return wrong_checksum() } }
     let what = if tag is .Some(t) { "$name:$t@${d.to_text()}" } else { image_key(name, d) }

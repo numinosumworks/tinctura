@@ -100,7 +100,8 @@ fn read_past(root: str, name: str, tag: str, mut found: Map<str, PastEvent>) nee
         if line.contains(name) {
             let read: Option<Change> = try std.json.decode<Change>(line)
             if read is .Some(c) {
-                if is_about(c.target, name, "") && (tag == "" || c.tags.contains(tag)) { add_change(mut found, c) }
+                // What somebody chose to keep did nothing to the image itself.
+                if !c.action.starts_with("keep ") && is_about(c.target, name, "") && (tag == "" || c.tags.contains(tag)) { add_change(mut found, c) }
             }
         }
     }?
@@ -145,6 +146,7 @@ fn next_steps(code: str) -> Vec<Step> {
         "MANIFEST_NOT_USABLE" => ("build the image again", "operate"),
         "MANIFEST_TOO_LARGE" => ("use fewer layers or labels", "operate"),
         "PARTS_MISSING" => ("push the whole image", "operate"),
+        "CHANGES_PAUSED" => ("ask the owner to lift the stop", "owner"),
         _ => ("doctor", "read"),
     }
     [Step { action, needs }]

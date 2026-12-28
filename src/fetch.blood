@@ -73,7 +73,7 @@ pub layer Downloads.Live(root: str): Downloads needs { Registry, Space, Log, std
 
     fn leave(id: u64) {
         std.sync.Shared.with_mutex<DownloadList, ()>(list) { mut l =>
-            change(mut l, id) { mut d => d.readers -= 1 }
+            change_download(mut l, id) { mut d => d.readers -= 1 }
         }
     }
 
@@ -103,7 +103,7 @@ fn free_jobs(move jobs: std.sync.Channel<Job>) { std.sync.Channel.release<Job>(m
 /// Returns the number of the download and whether it is new.
 fn join_list(mut l: DownloadList, key: str) -> (u64, bool) {
     if l.running.lookup(key) is .Some(id) {
-        change(mut l, id) { mut d => d.readers += 1 }
+        change_download(mut l, id) { mut d => d.readers += 1 }
         return (id, false)
     }
     let id = l.next
@@ -114,7 +114,7 @@ fn join_list(mut l: DownloadList, key: str) -> (u64, bool) {
 }
 
 /// Changes one download, and forgets it once it is finished and nobody follows it.
-fn change(mut l: DownloadList, id: u64, how: |mut Download| -> ()) {
+fn change_download(mut l: DownloadList, id: u64, how: |mut Download| -> ()) {
     let .Some(d) = l.all.remove(id) else { return }
     how(mut d)
     if d.readers > 0 || d.result.is_none() { l.all.insert(id, d) }
@@ -122,7 +122,7 @@ fn change(mut l: DownloadList, id: u64, how: |mut Download| -> ()) {
 
 /// Later requests start again, but those who follow this download still learn the result.
 fn finish(mut l: DownloadList, id: u64, result: Result<(), FetchError>) {
-    change(mut l, id) { mut d => d.result = .Some(result.clone()) }
+    change_download(mut l, id) { mut d => d.result = .Some(result.clone()) }
     l.running.retain { _, running => running != id }
 }
 
@@ -183,7 +183,7 @@ fn write_layer(mut save: Save, mut held: u64, path: str, list: std.sync.Shared<s
         }
         if stored {
             std.sync.Shared.with_mutex<DownloadList, ()>(list) { mut l =>
-                change(mut l, job.id) { mut d =>
+                change_download(mut l, job.id) { mut d =>
                     d.path = path.clone()
                     d.size = whole
                     d.have += piece.len()

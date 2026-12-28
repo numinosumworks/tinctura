@@ -46,12 +46,18 @@ Podman needs `podman push --tls-verify=false`, because there is no encryption.
 
 Only this computer can connect, unless you add `--listen ADDRESS:PORT` with an address of the server, such as `192.168.1.5:5000`. There are no logins yet. **Everyone who can reach that address can pull,** also the images you pushed. **Everything that runs on the server can push,** also a tunnel or proxy there. With `--listen 0.0.0.0:5000`, nobody can push.
 
-Tinctura uses at most 20% of the disk, and never more than 50 GB. When it is full, the pulled images that were not used for the longest time are removed. Pushed images always stay. Choose which pulled images stay too, also while Tinctura runs:
+Tinctura uses at most 20% of the disk, and never more than 50 GB. When it is full, the pulled images that were not used for the longest time are removed. Pushed images always stay. Choose which pulled images stay too. Tinctura first shows what a change will do, with the command that confirms it:
 
 ```sh
-target/tinctura keep --data ./data --add nginx:1.29
-target/tinctura keep --data ./data --limit 30GB
-target/tinctura keep --data ./data
+target/tinctura keep --add nginx:1.29 --socket ./data/tinctura.sock
+target/tinctura keep --limit 30GB --socket ./data/tinctura.sock
+target/tinctura keep --socket ./data/tinctura.sock
+```
+
+At most 10 changes an hour are possible, and each one is in `changes.log` in the data folder. In an emergency, stop all changes, pushes and cleanup. Pulling continues. To lift the stop, remove `paused.json` from the data folder:
+
+```sh
+target/tinctura pause --socket ./data/tinctura.sock
 ```
 
 Ask the running server how it is doing, what is stored, and why a pull failed or an image is gone. [Tools](docs/tools.md) explains the answer:
