@@ -227,3 +227,28 @@ test "power loss while adding an image" {
     // Shows that the faults hit the save both before and after the tag moved.
     assert kept_old > 0 && has_new > 0 && failed > 0
 }
+
+test "asking does not make an own image" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        // Of a cached index, usually one processor is stored.
+        let index = save_version("/data", "v1")?
+        for file in image_files("v1", "arm64") { std.sys.Fs.remove(blob_path("/data", Digest.of(file)))? }
+        Catalog.add("docker.io/library/app", .Some("1"), index)?
+        let inside = Digest.of(image_files("v1", "amd64")[3])
+        for d in [index.clone(), inside.clone()] {
+            let reply = own_reply("/data", .Manifest { name: "own/app", digest: d.clone() }, .None)?
+            assert reply.status == 404 && has_code(reply, "IMAGE_NOT_FOUND")
+            Catalog.used("own/app", d)
+        }
+        assert records("/data")?.len() == 1 && !std.sys.Fs.exists("/data/images/own")?
+        std.sys.Clock.Test.advance(std.time.seconds(7200))
+        assert Catalog.remove_oldest().is_some()
+        // A manifest inside a pushed index can be asked for by its checksum, under that name only.
+        let own = save_version("/data", "v2")?
+        Catalog.add("own/app", .Some("1"), own)?
+        let part = Digest.of(image_files("v2", "amd64")[3])
+        for name in ["own/app", "own/other", "own/app/more"] {
+            assert own_reply("/data", .Manifest { name: name.clone(), digest: part.clone() }, .None)?.status == (if name == "own/app" { 200 } else { 404 })
+        }
+    }
+}

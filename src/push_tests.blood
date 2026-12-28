@@ -469,3 +469,25 @@ test "power loss while an image becomes visible" {
     // Shows that the faults hit the push both before and after the tag moved.
     assert kept_old > 0 && has_new > 0
 }
+
+test "a name that looks like an upload" {
+    for (path, name, id) in [("own/a/blobs/uploads/", "own/a", ""), ("own/a/blobs/uploads/blobs/uploads/", "own/a/blobs/uploads", ""), ("own/a/blobs/uploads/blobs/uploads/7", "own/a/blobs/uploads", "7"),
+        ("own/blobs/uploads/blobs/uploads/7", "own/blobs/uploads", "7"), ("own/blobs/uploads/app/blobs/uploads/7", "own/blobs/uploads/app", "7")] {
+        assert read_upload("/v2/$path") == .Some((name.clone(), id.clone()))
+    }
+    for path in ["own/a/blobs/uploads/manifests/1", "own/a/blobs/uploads/tags/list", "own/a/blobs/uploads/referrers/x", "own/a/blobs/uploads/blobs/x", "own/blobs/uploads/app/manifests/1", "blobs/uploads/7"] {
+        assert read_upload("/v2/$path").is_none()
+    }
+    assert read_upload("/v2/blobs/uploads/").is_none() && read_upload("/v1/a/blobs/uploads/").is_none()
+}
+
+test "annotations must be text" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
+        let config = save_bytes("/data", "u", "{}")?.to_text()
+        for (note, is_good) in [("\"text\"", true), ("1", false), ("{}", false), ("[\"a\"]", false)] {
+            let text = "{\"schemaVersion\":2,\"config\":{\"digest\":\"$config\",\"size\":2},\"layers\":[],\"annotations\":{\"note\":$note}}"
+            let reply = push_manifest("own/app/manifests/1", text, OCI_IMAGE)
+            assert reply.status == (if is_good { 201 } else { 400 }) && has_code(reply, "MANIFEST_NOT_USABLE") != is_good
+        }
+    }
+}

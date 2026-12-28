@@ -409,3 +409,193 @@ test "power loss during cleanup" {
     // Shows that the power went both before and after an image was removed.
     assert gone > 0 && whole > 0
 }
+
+/// The test clock, whose time of day is ahead by the nanoseconds in the file `/ahead`.
+layer Clock.Shifted: std.sys.Clock needs { std.sys.Fs, std.sys.Clock.TestControl } {
+    fn now() -> u64 { std.sys.Clock.Test.reading() }
+    fn wall() -> std.time.Timestamp {
+        std.time.Timestamp { ns: std.sys.Clock.Test.reading().to_i64() + (std.num.parse_i64(std.sys.Fs.read_text("/ahead") ?? "0") ?? 0) }
+    }
+    fn sleep(d: std.time.Duration) { std.sys.Clock.Test.advance(d) }
+    fn zone_offset(_t: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+}
+
+fn set_clock_ahead(hours: i64) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text("/ahead", "${hours * HOUR.to_i64()}")? }
+
+/// Real disks give new files the time of day.
+fn stamp_files(files: [str]) needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for file in files { std.sys.Fs.set_times(blob_path("/data", Digest.of(file)), .Omit, .At { value: std.sys.Clock.wall() })? }
+}
+
+test "a clock that jumps ahead removes nothing in use" {
+    provide { std.sys.MemFs, std.sys.Clock.TestControl = std.sys.Clock.Test, std.sys.Clock = Clock.Shifted, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+        add_app("/data", CACHED, "v1", "a")?
+        wait_minutes(50)
+        Catalog.used(CACHED, manifest_of("v1", "a"))
+        wait_minutes(1)
+        set_clock_ahead(1000)?
+        assert Catalog.remove_oldest().is_none() && files_left("/data", "v1", "a") == 4
+        wait_minutes(60)
+        assert Catalog.remove_oldest().is_some() && files_left("/data", "v1", "a") == 0
+    }
+}
+
+test "images from a wrong clock free their space" {
+    provide { std.sys.MemFs, std.sys.Clock.TestControl = std.sys.Clock.Test, std.sys.Clock = Clock.Shifted, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+        set_clock_ahead(1000)?
+        for version in ["v1", "v2", "v3"] {
+            add_app("/data", CACHED, version, version)?
+            stamp_files(image_files(version, version))?
+        }
+        set_clock_ahead(0)?
+        wait_minutes(120)
+        let size = size_of("v1", "v1")
+        set_limit("/data", 3 * size, [])?
+        assert !has_no_room(size)?
+        assert files_left("/data", "v1", "v1") + files_left("/data", "v2", "v2") + files_left("/data", "v3", "v3") == 8
+    }
+}
+
+test "a small push does not empty the cache" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB), Catalog.Files("/data"), Space.Limited("/data") } {
+        for version in ["v1", "v2"] { add_app("/data", CACHED, version, version)? }
+        wait_minutes(120)
+        let size = size_of("v1", "v1")
+        // A whole step only fits when the cache is empty, or not at all.
+        for limit in [2 * size + 10, STEP + 10] {
+            set_limit("/data", limit, [])?
+            wait_minutes(2)
+            let held: u64 = 0
+            hold(mut held, 10, STEP)?
+            Space.release(held)
+            assert held == 10 && files_left("/data", "v1", "v1") == 4 && files_left("/data", "v2", "v2") == 4
+        }
+        // With enough room, it takes a step at once.
+        set_limit("/data", 2 * STEP, [])?
+        wait_minutes(2)
+        let held: u64 = 0
+        hold(mut held, 10, STEP)?
+        assert held == STEP
+        // One byte too many removes one image, not both.
+        set_limit("/data", STEP + 2 * size, [])?
+        wait_minutes(2)
+        hold(mut held, STEP + 1, STEP)?
+        assert held == STEP + 1 && files_left("/data", "v1", "v1") + files_left("/data", "v2", "v2") == 4
+    }
+}
+
+test "data that is a layer and a manifest" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
+        let inner = image_files("v1", "a")
+        for file in inner.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
+        assert push_manifest("own/app/manifests/${manifest_of("v1", "a").to_text()}", inner[3], OCI_IMAGE).status == 201
+        let part = "{\"digest\":\"${Digest.of(inner[3]).to_text()}\",\"size\":${inner[3].len()}}"
+        let config = "{\"digest\":\"${Digest.of(inner[0]).to_text()}\",\"size\":${inner[0].len()}}"
+        let outer = "{\"schemaVersion\":2,\"config\":$config,\"layers\":[$part]}"
+        assert push_manifest("own/other/manifests/${Digest.of(outer).to_text()}", outer, OCI_IMAGE).status == 201
+        let index = "{\"schemaVersion\":2,\"manifests\":[{\"digest\":\"${Digest.of(outer).to_text()}\",\"size\":${outer.len()}},$part]}"
+        assert push_manifest("own/index/manifests/1", index, OCI_INDEX).status == 201
+        // Only the index still refers to them.
+        std.sys.Fs.remove(record_path("/data", "own/app", manifest_of("v1", "a")))?
+        std.sys.Fs.remove(record_path("/data", "own/other", Digest.of(outer)))?
+        wait_minutes(120)
+        provide { Catalog.Files("/data") } {
+            Catalog.load()
+            let _ = Catalog.remove_leftovers()
+        }
+        assert files_left("/data", "v1", "a") == 4 && has_blob("/data", Digest.of(outer))?
+    }
+}
+
+test "asking for a layer survives a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Disk.False(500 * GB) } {
+        let files = image_files("v1", "a")
+        provide { Catalog.Files("/data") } {
+            add_app("/data", CACHED, "v1", "a")?
+            wait_minutes(120)
+            Catalog.asked(Digest.of(files[1]))
+            wait_minutes(50)
+        }
+        provide { Catalog.Files("/data") } {
+            Catalog.load()
+            assert Catalog.remove_oldest().is_some()
+            assert files_left("/data", "v1", "a") == 1 && has_blob("/data", Digest.of(files[1]))?
+            wait_minutes(20)
+            assert Catalog.remove_leftovers() == files[1].len()
+        }
+    }
+}
+
+test "asking for unknown data is not remembered" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere } {
+        let d = save_bytes("/data", "u", "known")?
+        let s = empty_catalog()
+        for i in 0..100 { note_asked("/data", mut s, Digest.of("unknown $i")) }
+        note_asked("/data", mut s, d)
+        assert s.asked.len() == 1
+    }
+}
+
+test "a layer that is finished late stays" {
+    let uploads = new_uploads()
+    defer free_uploads(move uploads)
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Space.Endless, Catalog.Files("/data") } {
+        let d = Digest.of("late")
+        let address = start(uploads, "own/app")
+        assert push(uploads, .Patch, address, .None, ["late"], false).status == 202
+        wait_minutes(59)
+        assert push(uploads, .Put, "$address?digest=${d.to_text()}", .None, [], false).status == 201
+        wait_minutes(59)
+        // The file says when it was finished, also after a restart.
+        provide { Catalog.Files("/data") } {
+            Catalog.load()
+            assert Catalog.remove_leftovers() == 0
+            wait_minutes(2)
+            assert Catalog.remove_leftovers() == 4
+        }
+    }
+}
+
+test "a push across a wrong clock and a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.TestControl = std.sys.Clock.Test, std.sys.Clock = Clock.Shifted, Log.Nowhere } {
+        let _ = save_bytes("/data", "u", "old")?
+        set_clock_ahead(1000)?
+        let _ = save_bytes("/data", "u", "new")?
+        stamp_files(["new"])?
+        set_clock_ahead(0)?
+        wait_minutes(120)
+        provide { Catalog.Files("/data") } {
+            Catalog.load()
+            assert Catalog.remove_leftovers() == 3
+            assert stored_text("new") == "new"
+            wait_minutes(61)
+            assert Catalog.remove_leftovers() == 3 && stored_text("new") == ""
+        }
+    }
+}
+
+test "an image that frees nothing is not removed" {
+    provide { std.sys.MemFs, std.sys.Clock.TestControl = std.sys.Clock.Test, std.sys.Clock = Clock.Shifted, Log.Nowhere, Disk.False(500 * GB) } {
+        set_clock_ahead(1000)?
+        provide { Catalog.Files("/data") } {
+            for version in ["v1", "v2", "v3"] {
+                add_app("/data", CACHED, version, version)?
+                stamp_files(image_files(version, version))?
+            }
+            // Another name for the same data.
+            Catalog.add("docker.io/library/other", .None, manifest_of("v1", "v1"))?
+        }
+        set_clock_ahead(0)?
+        wait_minutes(120)
+        let size = size_of("v1", "v1")
+        set_limit("/data", 3 * size, [])?
+        provide { Catalog.Files("/data"), Space.Limited("/data") } {
+            Catalog.load()
+            // Nobody knows how old the data is, so it stays for an hour, and the images with it.
+            assert has_no_room(size)? && records("/data")?.len() == 4
+            wait_minutes(61)
+            assert !has_no_room(size)?
+            assert files_left("/data", "v1", "v1") + files_left("/data", "v2", "v2") + files_left("/data", "v3", "v3") == 8
+        }
+    }
+}

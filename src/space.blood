@@ -213,15 +213,18 @@ fn read_df(text: str) -> Option<DiskSize> {
     .None
 }
 
-/// Reserves more when a save that holds `held` bytes needs `needed`. It takes `step` at once if that fits.
+/// Reserves more when a save that holds `held` bytes needs `needed`. It takes `step` at once if that
+/// fits without removing anything, because nobody knows whether so much is needed.
 fn hold(mut held: u64, needed: u64, step: u64) needs { Space } fails { DiskFull, std.sys.IoError } {
     if needed <= held { return }
     let missing = needed - held
-    if step > missing {
+    let now = Space.state()?
+    if step > missing && step <= now.limit && now.used <= now.limit - step {
         let taken = try {
             Space.reserve(step)?
             true
         } catch {
+            // Another save was faster.
             DiskFull { .. } => false,
             std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
         }

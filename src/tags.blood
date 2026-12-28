@@ -33,13 +33,14 @@ pub fn read_tag(root: str, name: str, tag: str) -> Digest needs { std.sys.Fs } f
     Digest.parse(text[0..text.len() - 1].clone())?
 }
 
-/// The tags of the image `name` in byte order, or an empty list for an unknown image.
+/// The tags of the image `name` in byte order, or an empty list for an unknown image. Anything that
+/// can never be a tag, such as an editor's temporary file, is left out.
 pub fn list_tags(root: str, name: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, InvalidName } {
     check_stored_name(name)?
     let folder = tag_folder(root, name)
     let tags: Vec<str> = []
     if !std.sys.Fs.exists(folder)? { return tags }
-    for entry in std.sys.Fs.list(folder)? { tags.push(entry.name.clone()) }
+    for entry in std.sys.Fs.list(folder)? { if entry.kind != .Dir && (try check_tag(entry.name)).is_ok() { tags.push(entry.name.clone()) } }
     tags.sort()
     tags
 }

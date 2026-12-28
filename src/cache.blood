@@ -160,7 +160,11 @@ fn own_reply(root: str, target: Target, range: Option<str>) -> Reply needs { Cat
             Catalog.asked(digest)
             return layer_reply(root, image_key(name, digest), digest, range)?
         }
-        .Manifest { name, digest } => (name.clone(), image_key(name, digest), digest.clone()),
+        .Manifest { name, digest } => {
+            // The data can belong to another image.
+            if !Catalog.has(name, digest) { return not_found("MANIFEST_UNKNOWN", image_key(name, digest)) }
+            (name.clone(), image_key(name, digest), digest.clone())
+        }
         .Tag { name, tag } => {
             let what = "$name:$tag"
             let d = try { read_tag(root, name, tag)? } catch {
