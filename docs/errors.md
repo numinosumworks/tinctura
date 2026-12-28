@@ -6,7 +6,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 
 | Code | Cause | Repair |
 |---|---|---|
-| `DISK_LIMIT_REACHED` | The store is full, and only pushed images, kept images and images used in the last hour are left. Or the new data is larger than the whole limit. Everything stored still works | Raise the limit or keep fewer images |
+| `DISK_LIMIT_REACHED` | The store is full, and only pushed images, kept images and images used in the last hour are left. Or the new data is larger than the whole limit. Everything stored still works | Raise the limit with `tinctura keep --limit`, or keep fewer images |
 | `IMAGE_NOT_FOUND` | Neither the store nor the upstream registry has the image. Private images also give this | Check the name and tag |
 | `INVALID_NAME` | The request is not a valid registry request | Check the name |
 | `INVALID_RANGE` | A machine asked for a part of a layer that does not exist | Pull again |
@@ -31,8 +31,9 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 |---|---|---|
 | `CANNOT_LISTEN` | The address does not belong to this computer, or another program uses the port | Choose another address with `--listen` |
 | `DATA_UNREADABLE` | The data folder cannot be read or changed | Check that the folder exists and belongs to Tinctura's user |
-| `STORE_IN_USE` | Another Tinctura uses the data folder | Stop the other one first |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `doctor` or `serve` |
+| `KEEP_LIST_DAMAGED` | The file `keep.json` in the data folder cannot be read. Until it can, no image is removed. This code is also in the log | Move `keep.json` out of the data folder and set the kept images again |
+| `STORE_IN_USE` | Another Tinctura uses the data folder. For `keep`, another `keep` is changing the list | Stop the other one first. For `keep`, try again |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `doctor`, `keep` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice | Use the command as the answer shows |
 
 ## From `tinctura doctor`
@@ -40,14 +41,14 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | Code | Cause | Repair |
 |---|---|---|
 | `CHECKSUM_MISMATCH` | Stored data is damaged. In the log or when pulling, it can also mean that a download arrived damaged. When pushing, it means that the data does not have the promised checksum, and nothing was stored | `tinctura doctor --repair`, then pull again. After a push, push again |
-| `KEEP_LIST_DAMAGED` | Only in the log. `keep.json` in the data folder cannot be read, so nothing is removed | Move the file away and set the kept images again |
 | `BLOB_MISSING` | A tag points to data that is not stored | Pull the image again |
 | `BLOB_UNREADABLE` | Stored data cannot be read | Check the disk |
 | `FOLDER_UNREADABLE` | A folder in the store cannot be read | Check the disk and who owns the folder |
+| `IMAGE_INCOMPLETE` | A pushed image needs data that is damaged or missing. Tinctura cannot fetch it, because only you have it | Push the image again |
 | `TAG_DAMAGED` | A tag cannot be read | Pull the image again |
 | `UPLOAD_LEFTOVER` | A save never finished | `tinctura doctor --repair`. `tinctura serve` also removes it when it starts |
 
-The log line `cleanup stopped` means that something in the store cannot be read, so nobody can say what is still needed. Then Tinctura removes nothing until it is repaired. Stop Tinctura, run `tinctura doctor --repair` and start it again. If the log names an image under `own/`, also push that same image again: without its manifest, nobody knows which layers belong to it.
+The log line `cleanup stopped` means that something in the store cannot be read, so nobody can say what is still needed. Then Tinctura removes nothing until it is repaired. Stop Tinctura, run `tinctura doctor --repair` and start it again. If the log names an image under `own/`, also push that same image again: without its manifest, nobody knows which layers belong to it. `tinctura doctor` names the pushed images that are not whole.
 
 `tinctura doctor --repair` needs Tinctura to be stopped.
 

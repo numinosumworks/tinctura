@@ -360,9 +360,9 @@ An image is removed in this order, and each step is flushed to disk before the n
 | `.. --remove NAME:TAG` | Stops keeping it. It is not deleted now, but cleanup may remove it later |
 | `.. --limit 30GB` or `--limit default` | Sets the limit |
 
-The list is the file `<data>/keep.json`, replaced in one step and flushed. It works while the server runs, which reads the file again before each image it removes. When a kept tag moves to a newer image, the newer one is kept.
+The list is the file `<data>/keep.json`, replaced in one step and flushed. It works while the server runs, which reads the file again before each image it removes. When a kept tag moves to a newer image, the newer one is kept. One run makes at most one change, and `--json` gives the answer as JSON.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -373,10 +373,11 @@ The list is the file `<data>/keep.json`, replaced in one step and flushed. It wo
 | `keep does not guess` | A damaged list gives `KEEP_LIST_DAMAGED`, and no option changes it. The answer tells the owner to move the file away and set the kept images again |
 | `a limit below what is stored` | Cached images go at the next cleanup. Own and kept images stay, and the answer warns about it |
 | `doctor names damaged own images` | A damaged layer of a pushed image is reported with the names of the images that must be pushed again. `--repair` sets it aside and keeps the tag |
+| `an own image without its manifest` | `doctor` names it, also when it is an old version without a tag |
 | `power loss while keeping` | The file holds the old or the new list |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `feat: choose which images stay`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `feat: choose which images stay`.
 
 ## Task 8: Cleanup on a real disk
 
