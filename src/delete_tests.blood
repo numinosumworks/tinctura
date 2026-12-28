@@ -239,24 +239,24 @@ test "deleted data stays for seven days" {
 test "nobody can remove it earlier" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, std.sys.Net.Live, std.sys.Poll.Live, std.tasks.PoolTasks, Disk.False(500 * GB), Registry.False(no_upstream()) } {
         std.sys.Fs.make_dir_all("/data")?
-        save_code("/data")?
-        provide { Log.Files("/data"), Owner.Files("/data", .None), Downloads.Live("/data"), Catalog.Files("/data"), Space.Limited("/data"), Site.Cache("/data"), Manage.Server("/data", 0) } {
+        provide { Log.Files("/data"), Downloads.Live("/data"), Catalog.Files("/data"), Space.Limited("/data"), Site.Cache("/data"), Manage.Server("/data", 0) } {
             add_app("/data", "own/app", "1", "a")?
             let d = manifest_of("1", "a").to_text()
             wait_minutes(120)
             assert is_changed(delete_now("own/app:1"))
             // Every tool, also with every value that could name the image, and with a real confirm.
-            for tool in "status images explain doctor report keep delete restore pause request approve purge cleanup".split(" ") {
+            for tool in "status images explain doctor report keep delete restore pause resume limit request approve purge cleanup".split(" ") {
                 for args in ["", "{}", "{\"image\":\"own/app:1\"}", "{\"image\":\"own/app@$d\"}", "{\"name\":\"own/app:1\"}", "{\"number\":0}", "{\"number\":2}", "{\"number\":1,\"force\":true}", "{\"number\":1,\"delete\":true}", "{\"repair\":true}", "{\"limit\":\"1GB\"}", "{\"limit\":\"default\"}", "{\"remove\":\"own/app:1\"}", "{\"delete\":\"own/app:1\"}"] {
                     let shown = tool_call(tool, args, "")
                     if confirm_in(shown) != "" { let _ = tool_call(tool, args, confirm_in(shown)) }
+                    // The owner has no way either.
+                    let _ = as_owner(tool, args)
                 }
                 std.sys.Fs.remove("/data/paused.json") ?? ()
                 Space.tidy()
                 assert files_left("/data", "1", "a") == 4 && std.sys.Fs.exists("/data/deleted/1.json")?
             }
             provide { std.sys.Clock.Live } {
-                for path in ["/lift", "/limit", "/approve", "/refuse", "/delete", "/restore"] { for fields in ["", "limit=1&", "number=1&"] { let _ = send_decision(path, fields, Manage.owner_view().checksum(), CODE)? } }
                 for method in ["DELETE", "PUT", "POST", "PATCH"] { for what in ["manifests/1", "manifests/$d", "blobs/$d", "blobs/${Digest.of(image_files("1", "a")[1]).to_text()}", "tags/1"] {
                     let answer = with_server(Limits {}, { port => try { ask(port, "$method /v2/own/app/$what HTTP/1.1\r\nHost: tinctura\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")? } })?
                     assert answer.starts_with("HTTP/1.1 4")
