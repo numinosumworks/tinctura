@@ -47,7 +47,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `TAG_DAMAGED` | A tag cannot be read | Pull the image again |
 | `UPLOAD_LEFTOVER` | A save never finished | `tinctura doctor --repair`. `tinctura serve` also removes it when it starts |
 
-The log line `cleanup stopped` means that something in the store cannot be read, so nobody can say what is still needed. Then Tinctura removes nothing until it is repaired. Stop Tinctura, run `tinctura doctor --repair` and start it again.
+The log line `cleanup stopped` means that something in the store cannot be read, so nobody can say what is still needed. Then Tinctura removes nothing until it is repaired. Stop Tinctura, run `tinctura doctor --repair` and start it again. If the log names an image under `own/`, also push that same image again: without its manifest, nobody knows which layers belong to it.
 
 `tinctura doctor --repair` needs Tinctura to be stopped.
 
