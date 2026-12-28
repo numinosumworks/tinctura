@@ -400,14 +400,14 @@ The list is the file `<data>/keep.json`, replaced in one step and flushed. It wo
 
 ## When this plan is done
 
-Plan 4 can be written when all of these are true:
+Plan 4 can be written when all of these are true, except one that the owner moved:
 
-- [ ] All four scripts pass on x86-64 and arm64
-- [ ] The official tests for pull, push and content discovery pass, with only the allowed skips
-- [ ] A second agent, which did not write the code, has written at least fifteen hidden tests for pushing and cleanup, and they pass (B3)
-- [ ] The program size and memory use are recorded in the README, with their limits
-- [ ] The owner has pushed an image of their own and pulled it on another machine
-- [ ] The G1 exception was looked at again
+- [x] All four scripts pass on x86-64 and arm64
+- [x] The official tests for pull, push and content discovery pass, with only the allowed skips
+- [x] A second agent, which did not write the code, has written at least fifteen hidden tests for pushing and cleanup, and they pass (B3). It wrote 31. They found 15 faults, two of them in the first fixes, and all are fixed
+- [x] The program size and memory use are recorded in the README, with their limits
+- [ ] Moved to before the first release, because the owner has no second machine now: the owner has pushed an image of their own and pulled it on another machine. Until then, only `tools/push-test.sh` covers this: k3s starts a pushed image through the network address of the same machine
+- [x] The G1 exception was looked at again
 
 ## Not in this plan, on purpose
 
