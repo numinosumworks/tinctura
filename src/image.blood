@@ -14,10 +14,12 @@ struct ManifestText {
     config: Option<PartText>,
     layers: Option<Vec<PartText>>,
     manifests: Option<Vec<PartText>>,
+    subject: Option<PartText>,
+    artifactType: Option<str>,
 }
 
 @derive(std.Json)
-struct PartText { digest: str, size: u64, platform: Option<PlatformText> }
+struct PartText { digest: str, size: u64, mediaType: Option<str>, platform: Option<PlatformText> }
 
 @derive(std.Json)
 struct PlatformText { architecture: Option<str> }
@@ -74,6 +76,22 @@ pub fn image_name(path: str, ns: Option<str>) -> ImageName fails { InvalidName, 
     }
 }
 
+/// Whose image a request means.
+@derive(std.Eq)
+pub enum Named {
+    /// An image that the owner pushed. The name starts with `own/`, also in the store.
+    Own { name: str },
+    /// An image from an upstream registry.
+    Cached { image: ImageName },
+}
+
+/// Works out which image a request means. Docker Hub cannot give the name `own` to anyone.
+pub fn read_name(path: str, ns: Option<str>) -> Named fails { InvalidName, UpstreamNotAllowed } {
+    check_image_name(path)?
+    if ns.is_none() && path.starts_with("own/") { return .Own { name: path.clone() } }
+    .Cached { image: image_name(path, ns)? }
+}
+
 /// The name in the image store. It always starts with the registry.
 pub fn ImageName.stored(n: ImageName) -> str {
     let host = match n.upstream {
@@ -107,6 +125,33 @@ pub fn read_manifest(bytes: [u8]) -> Manifest fails { BadManifest } {
     let parts = read_parts(m.layers ?? [])?
     if m.config is .Some(config) { parts.push(read_part(config)?) }
     .Image { parts }
+}
+
+/// Everything a manifest refers to, so that nothing it needs is removed.
+pub struct References {
+    /// The configuration and layers, or the manifests of an index with its build records.
+    parts: Vec<Part>,
+    is_index: bool,
+    /// The image that this one belongs to, such as the one it is a signature of.
+    subject: Option<Digest>,
+    artifact_type: str,
+}
+
+/// Reads everything a manifest refers to. The manifest is untrusted.
+pub fn references(bytes: [u8]) -> References fails { BadManifest } {
+    let m = read_text(bytes)?
+    kind_of(m)?
+    let subject: Option<Digest> = if m.subject is .Some(s) { .Some(read_part(s)?.digest) } else { .None }
+    if m.manifests is .Some(images) {
+        return References { parts: read_parts(images)?, is_index: true, subject, artifact_type: m.artifactType ?? "" }
+    }
+    let parts = read_parts(m.layers ?? [])?
+    let kind = m.artifactType ?? ""
+    if m.config is .Some(config) {
+        parts.push(read_part(config)?)
+        if kind == "" { kind = config.mediaType ?? "" }
+    }
+    References { parts, is_index: false, subject, artifact_type: kind }
 }
 
 /// Docker lists build records beside the images, for the processor "unknown".

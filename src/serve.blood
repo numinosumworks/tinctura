@@ -34,7 +34,7 @@ pub fn serve_options(args: [str]) -> ServeOptions fails { WrongUse } {
 
 /// Runs the registry until the program is asked to stop, and returns the exit status and what to
 /// print.
-pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
+pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalog, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
     try {
         std.sys.Fs.make_dir_all(options.data)?
         let .Some(lock) = try_lock(options.data)? else {
@@ -42,6 +42,7 @@ pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Log, s
         }
         defer lock.release()
         remove_unfinished(options.data)?
+        Catalog.load()
         serve_until_stopped(options)
     } catch {
         std.sys.IoError { path, .. } => (2, failure("DATA_UNREADABLE", "Cannot read or change $path", Step { action: "check the data folder", needs: "owner" })),
