@@ -1,0 +1,326 @@
+namespace tinctura
+
+/// A list for the requests that the false registry receives, each with its headers.
+fn new_heads() -> std.sync.Shared<std.sync.Mutex<Vec<str>>> { std.sync.Shared.new_mutex<Vec<str>>([]) }
+
+fn free_heads(move heads: std.sync.Shared<std.sync.Mutex<Vec<str>>>) { std.sync.Shared.release_mutex<Vec<str>>(move heads) }
+
+fn all_heads(heads: std.sync.Shared<std.sync.Mutex<Vec<str>>>) -> Vec<str> {
+    std.sync.Shared.with_mutex<Vec<str>, Vec<str>>(heads) { mut v => v.clone() }
+}
+
+fn count_heads(heads: std.sync.Shared<std.sync.Mutex<Vec<str>>>, part: str) -> u64 {
+    let n: u64 = 0
+    for head in all_heads(heads) { if head.contains(part) { n += 1 } }
+    n
+}
+
+/// Runs `body` while a false registry answers on `listener`. The name of an image decides how the
+/// registry misbehaves, see `false_reply`.
+fn with_registry<R>(listener: std.os.Fd, heads: std.sync.Shared<std.sync.Mutex<Vec<str>>>, body: || -> R) -> R needs { std.sys.Net, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let stop = std.tasks.scope_token()
+        let server = fork {
+            while !std.tasks.scope_cancelled() { serve_false(listener, heads) ?? () }
+        }
+        defer {
+            stop.cancel()
+            server.join_ok()
+        }
+        body()
+    }
+}
+
+fn serve_false(listener: std.os.Fd, heads: std.sync.Shared<std.sync.Mutex<Vec<str>>>) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let port = std.sys.Net.local_port(listener)?
+    let fd = std.sys.Net.accept(listener)?
+    defer std.sys.Net.close_quiet(move fd)
+    let rx = std.bytes.Bytes.new()
+    loop {
+        if std.sys.Net.recv_upto(fd, mut rx, 65536)? == 0 { return }
+        if std.text.from_utf8_lossy(rx.view_of()).contains("\r\n\r\n") { break }
+    }
+    let head = std.text.from_utf8_lossy(rx.view_of())
+    let earlier = all_heads(heads)
+    std.sync.Shared.with_mutex<Vec<str>, ()>(heads) { mut v => v.push(head.clone()) }
+    let (pieces, then) = false_reply(head, port, earlier)
+    for piece in pieces {
+        std.sys.Net.send(fd, piece)?
+        if pieces.len() > 1 { std.sys.Clock.sleep(std.time.millis(100)) }
+    }
+    // Holds the connection open until the other side gives up.
+    if then == "hold" {
+        rx.clear()
+        while std.sys.Net.recv_upto(fd, mut rx, 65536)? > 0 {}
+    }
+}
+
+fn text_reply(status: str, headers: str, body: str) -> str {
+    "HTTP/1.1 $status\r\n${headers}Content-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+}
+
+const SAMPLE: str = "0123456789"
+
+/// What to send in pieces, and whether to hold the connection open after that.
+fn false_reply(head: str, port: u16, earlier: [str]) -> (Vec<str>, str) {
+    let line = head.lines()[0].clone()
+    if line.contains("/token?") {
+        if line.contains("denied/app") { return ([text_reply("403 Forbidden", "", "{}")], "") }
+        let n: u64 = 1
+        for old in earlier { if old.contains("/token?") { n += 1 } }
+        let seconds = if line.contains("brief/app") { 0u64 } else { 300 }
+        return ([text_reply("200 OK", "", "{\"token\":\"secret-$n\",\"expires_in\":$seconds}")], "")
+    }
+    let evil = "WWW-Authenticate: Bearer realm=\"http://127.0.0.1:$port/evil\",service=\"evil\"\r\n"
+    let digest = "Docker-Content-Digest: ${Digest.of(SAMPLE).to_text()}\r\n"
+    if line.contains("/renewed/app/") && line.contains("/second ") && head.contains("secret-1") { return ([text_reply("401 Unauthorized", evil, "")], "") }
+    if line.contains("/private/app/") { return ([text_reply("401 Unauthorized", evil, "")], "") }
+    if line.contains("/gone/app/") { return ([text_reply("404 Not Found", "", "")], "") }
+    if line.contains("/busy/app/") { return ([text_reply("429 Too Many Requests", "", "")], "") }
+    if line.contains("/broken/app/") { return ([text_reply("500 Oops", "", "")], "") }
+    if line.contains("/silent/app/") { return ([], "hold") }
+    if line.contains("/moved/app/") { return ([text_reply("307 Moved", "Location: http://127.0.0.1:$port/elsewhere\r\n", "")], "") }
+    if line.contains("/inside/app/") { return ([text_reply("307 Moved", "Location: https://127.0.0.1:$port/elsewhere\r\n", "")], "") }
+    if line.contains("/loop/app/") { return ([text_reply("307 Moved", "Location: /v2/loop/app/again\r\n", "")], "") }
+    if line.contains("/stalled/app/") { return (["HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234"], "hold") }
+    if line.contains("/halved/app/") { return (["HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n01234"], "") }
+    if line.contains("/slow/app/") { return (["HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\n", "01", "23", "45", "67", "89"], "") }
+    if line.contains("/large/app/") { return (["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n", "500000\r\n${std.text.repeat("x", 0x500000)}\r\n"], "hold") }
+    if line.starts_with("HEAD ") { return (["HTTP/1.1 200 OK\r\n${digest}Content-Length: 10\r\nConnection: close\r\n\r\n"], "") }
+    ([text_reply("200 OK", digest, SAMPLE)], "")
+}
+
+/// The false registry in place of Docker Hub and GitHub.
+fn false_upstreams(port: u16) -> Upstreams {
+    let base = "http://127.0.0.1:$port"
+    Upstreams { hub: base.clone(), hub_token: "$base/token?service=hub", github: base.clone(), github_token: "$base/token?service=github", local: true, answer_ms: 300, idle_ms: 300 }
+}
+
+fn hub(path: str) -> ImageName { ImageName { upstream: .DockerHub, path: path.clone() } }
+
+/// The checksum of a tag, or why there is none.
+fn ask_tag(path: str, tag: str) -> Result<Digest, UpstreamError> needs { Registry } { try Registry.digest_of(hub(path), tag) }
+
+/// A whole layer, or why it did not arrive.
+fn ask_layer(path: str) -> Result<str, UpstreamError> needs { Registry } {
+    let got = std.bytes.Bytes.new()
+    try {
+        let size = Registry.blob(hub(path), Digest.of(SAMPLE), { piece, whole =>
+            got.push_bytes(piece)
+            whole == .Some(10)
+        })?
+        "$size ${std.text.from_utf8_lossy(got.view_of())}"
+    }
+}
+
+fn unreached(cause: str) -> UpstreamError { .Unreachable { cause: cause.clone() } }
+
+test "token is fetched and reused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        provide { Registry.Live(false_upstreams(std.sys.Net.local_port(listener)?)) } {
+            let got = with_registry(listener, heads) { => [ask_tag("a/app", "1"), ask_tag("a/app", "2")] }
+            assert got[0] == .Ok(Digest.of(SAMPLE)) && got[1] == .Ok(Digest.of(SAMPLE))
+            assert count_heads(heads, "/token?service=hub&scope=repository:a/app:pull ") == 1
+            assert count_heads(heads, "Bearer secret-1") == 2
+            // This registry refuses the first token for the second tag.
+            let renewed = with_registry(listener, heads) { => [ask_tag("renewed/app", "first"), ask_tag("renewed/app", "second")] }
+            assert renewed[1] == .Ok(Digest.of(SAMPLE))
+            // These tokens expire at once.
+            let before = count_heads(heads, "/token?")
+            let _ = with_registry(listener, heads) { => [ask_tag("brief/app", "1"), ask_tag("brief/app", "2")] }
+            assert count_heads(heads, "/token?") == before + 2
+        }
+    }
+}
+
+test "token server is fixed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        provide { Registry.Live(up) } {
+            let _ = with_registry(listener, heads) { => ask_tag("private/app", "1") }
+            assert count_heads(heads, "/v2/private/app/") == 1
+            assert count_heads(heads, "/evil") == 0
+            let real = Upstreams {}
+            assert real.hub_token.starts_with("https://auth.docker.io/") && real.github_token.starts_with("https://ghcr.io/")
+            assert !real.local && !real.local_redirects
+        }
+    }
+}
+
+test "redirect loses the token" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        up.local_redirects = true
+        provide { Registry.Live(up) } {
+            assert with_registry(listener, heads) { => ask_layer("moved/app") } == .Ok("10 $SAMPLE")
+            assert count_heads(heads, "GET /elsewhere ") == 1
+            for head in all_heads(heads) {
+                assert head.contains("Bearer") == head.contains("/v2/")
+            }
+        }
+    }
+}
+
+test "bad redirects are refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        provide { Registry.Live(up) } {
+            let got = with_registry(listener, heads) { => [ask_layer("moved/app"), ask_layer("inside/app")] }
+            assert got[0] == .Err(unreached("the address is not allowed"))
+            assert got[1] == .Err(unreached("the address is not allowed"))
+            assert count_heads(heads, "/elsewhere") == 0
+        }
+    }
+}
+
+test "endless redirects are refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        up.local_redirects = true
+        provide { Registry.Live(up) } {
+            assert with_registry(listener, heads) { => ask_layer("loop/app") } == .Err(unreached("too many redirects"))
+            assert count_heads(heads, "/v2/loop/app/") == 6
+        }
+    }
+}
+
+test "missing image" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        provide { Registry.Live(up) } {
+            let got = with_registry(listener, heads) { => [ask_tag("gone/app", "1"), ask_tag("private/app", "1"), ask_tag("denied/app", "1")] }
+            for one in got { assert one == .Err(.NotFound) }
+        }
+    }
+}
+
+test "rate limit" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        provide { Registry.Live(up) } {
+            let got = with_registry(listener, heads) { => [ask_tag("busy/app", "1"), ask_tag("broken/app", "1")] }
+            assert got[0] == .Err(.RateLimited)
+            assert got[1] == .Err(.Refused { status: 500 })
+        }
+    }
+}
+
+test "no connection" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        provide { Registry.Live(up) } {
+            let start = std.sys.Clock.now()
+            assert with_registry(listener, heads) { => ask_tag("silent/app", "1") } == .Err(unreached("no answer in time"))
+            assert std.sys.Clock.now() - start < 3_000_000_000
+        }
+    }
+}
+
+/// A port that nothing listens on.
+fn closed_port() -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    std.sys.Net.local_port(listener)?
+}
+
+test "a closed port is no connection" {
+    provide { std.sys.Host, http.DnsLookup } {
+        provide { Registry.Live(false_upstreams(closed_port()?)) } {
+            assert ask_tag("a/app", "1") == .Err(unreached("no connection"))
+        }
+    }
+}
+
+test "a stalled download ends" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        provide { Registry.Live(up) } {
+            let got = with_registry(listener, heads) { => [ask_layer("stalled/app"), ask_layer("halved/app"), ask_layer("slow/app")] }
+            assert got[0] == .Err(unreached("no answer in time"))
+            assert got[1].is_err()
+            // Takes longer than the limit for silence, but always sends something.
+            assert got[2] == .Ok("10 $SAMPLE")
+        }
+    }
+}
+
+test "large manifest is refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        provide { Registry.Live(up) } {
+            let got = with_registry(listener, heads) { => [try Registry.manifest(hub("large/app"), Digest.of("")), try Registry.manifest(hub("a/app"), Digest.of(""))] }
+            assert got[0] == .Err(unreached("the answer is too large"))
+            assert got[1] == .Ok(std.bytes.of_str(SAMPLE))
+        }
+    }
+}
+
+test "tokens stay secret" {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.DnsLookup } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+        defer std.sys.Net.close_quiet(move listener)
+        let heads = new_heads()
+        defer free_heads(move heads)
+        let up = false_upstreams(std.sys.Net.local_port(listener)?)
+        provide { Registry.Live(up) } {
+            let got = with_registry(listener, heads) { => [
+                ask_layer("gone/app"),
+                ask_layer("private/app"),
+                ask_layer("broken/app"),
+                ask_layer("inside/app"),
+                ask_layer("stalled/app"),
+                ask_layer("halved/app"),
+                ask_layer("silent/app"),
+            ] }
+            assert count_heads(heads, "Bearer secret-") >= 7
+            for one in got {
+                let shown = match one {
+                    .Err(.Unreachable { cause }) => cause.clone(),
+                    .Err(_) => "",
+                    .Ok(_) => "arrived",
+                }
+                assert shown != "arrived" && !shown.contains("secret") && !shown.contains("127.0.0.1")
+            }
+        }
+    }
+}
