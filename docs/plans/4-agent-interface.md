@@ -420,20 +420,20 @@ This task was built before Task 6, with seven tools. The list is `agent_tools` i
 | Another user | A user outside the group gets `NOT_ALLOWED` |
 | Kill | Tinctura is killed 20 times during deletes, restores and repairs. Each time no other image is damaged and the log is whole |
 
-- [ ] **Step 2: Measure** the program size, idle memory and peak memory, and update the README. The script prints the numbers. They go into the README after the first full run on GitHub.
+- [x] **Step 2: Measure** the program size, idle memory and peak memory, and update the README.
 - [x] **Step 3: Update the README and the design:** how the owner lifts the stop, how to give an agent access, and the known limits from decisions 0008 and 0012.
-- [ ] **Step 4: Run** all scripts in `tools/`. Expected: all exit 0 on both processors.
+- [x] **Step 4: Run** all scripts in `tools/`. Expected: all exit 0 on both processors.
 - [x] **Step 5: Commit** as `feat: prove the limits with a real agent user`.
 
 ## When this plan is done
 
 Plan 5 can be written when all of these are true:
 
-- [ ] All five scripts pass on x86-64 and arm64
+- [x] All five scripts pass on x86-64 and arm64
 - [ ] A second agent, which did not write the code, has written at least twenty hidden tests, most of them attempts to go around the owner, and they pass (B3)
 - [ ] The owner has connected their own agent through MCP, asked it to delete a test image, was asked for a yes in the chat, and got the image back with `restore`
-- [ ] The program size and memory use are recorded in the README, with their limits
-- [ ] The G1 exception was looked at again
+- [x] The program size and memory use are recorded in the README, with their limits
+- [x] The G1 exception was looked at again
 
 ## Not in this plan, on purpose
 
@@ -442,4 +442,3 @@ Plan 5 can be written when all of these are true:
 - **The operator skill and the fresh-agent test:** plan 5, when installing works.
 - **Sending a report:** Tinctura holds no GitHub login (R8). The agent sends it after the owner has seen the text.
 - **Different rights for different agents:** everyone in the socket's group has the same ones.
-- **Approving from a phone:** possible through an SSH tunnel only.
