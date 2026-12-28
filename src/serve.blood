@@ -49,6 +49,24 @@ pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalo
     }
 }
 
+/// Where pushes may arrive: whether at `listen` itself, and otherwise at which second address. Blood
+/// cannot tell who connected, so only an address that is not on the network allows pushing.
+fn push_address(listen: std.sys.SocketAddr) -> (bool, Option<std.sys.SocketAddr>) {
+    match listen {
+        .V4 { ip, port } => {
+            if ip.octets()[0] == 127 { return (true, .None) }
+            // This address already covers 127.0.0.1, so nothing else can listen there.
+            if ip == std.sys.Ipv4Addr.UNSPECIFIED { return (false, .None) }
+            (false, .Some(std.sys.SocketAddr.localhost(port)))
+        }
+        .V6 { ip, port, .. } => {
+            if ip == std.sys.Ipv6Addr.LOCALHOST { return (true, .None) }
+            if ip == std.sys.Ipv6Addr.UNSPECIFIED { return (false, .None) }
+            (false, .Some(std.sys.SocketAddr.localhost(port)))
+        }
+    }
+}
+
 fn serve_until_stopped(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
     let address = options.listen.text()
     try {
@@ -57,22 +75,53 @@ fn serve_until_stopped(options: ServeOptions) -> (u8, str) needs { Site, Downloa
         defer std.sys.Signals.close(move signals) ?? ()
         let listener = std.sys.Net.listen(options.listen, std.sys.ListenOptions { backlog: 128 })?
         defer std.sys.Net.close_quiet(move listener)
-        log_event(Event { event: "start", about: address.clone() })
+        let (may_push, second) = push_address(options.listen)
         let state = ServerState.new()
-        scope {
-            let all = std.tasks.scope_token()
-            let server = fork { serve_on(listener, Limits {}, state) }
-            defer {
-                all.cancel()
-                server.join_ok()
+        if second is .Some(local) {
+            address = local.text()
+            let local_listener = std.sys.Net.listen(local, std.sys.ListenOptions { backlog: 128 })?
+            defer std.sys.Net.close_quiet(move local_listener)
+            log_event(Event { event: "start", about: options.listen.text() })
+            log_event(Event { event: "pushing allowed", about: address.clone() })
+            run_until_signal(signals, state) { => accept_on_both(listener, local_listener, state) }?
+        } else {
+            log_event(Event { event: "start", about: address.clone() })
+            if may_push {
+                log_event(Event { event: "pushing allowed", about: address.clone() })
+            } else {
+                log_event(Event { event: "pushing is off", about: address.clone(), cause: "to allow it, use --listen with one address of this server" })
             }
-            while std.sys.Signals.wait(signals, .None)?.is_none() {}
-            state.drain(STOP_NS)
+            run_until_signal(signals, state) { => accept_on(listener, may_push, Limits {}, state) }?
         }
-        log_event(Event { event: "stop", about: address.clone() })
+        log_event(Event { event: "stop", about: options.listen.text() })
         (0, "{\"ok\":true}")
     } catch {
         std.sys.IoError { .. } => (2, failure("CANNOT_LISTEN", "Cannot listen on $address", Step { action: "choose another address with --listen", needs: "operate" })),
+    }
+}
+
+/// The network can pull at `listener`. Only this computer reaches `local`, where it can also push.
+fn accept_on_both(listener: std.os.Fd, local: std.os.Fd, state: ServerState) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let network = fork { accept_on(listener, false, Limits {}, state) }
+        accept_on(local, true, Limits {}, state)
+        network.join_ok()
+    }
+}
+
+/// Runs `accept` and the work between requests until a stop signal arrives.
+fn run_until_signal(signals: std.sys.SignalWatcher, state: ServerState, accept: || -> ()) needs { Site, Downloads, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
+    scope {
+        let all = std.tasks.scope_token()
+        let connections = fork { accept() }
+        let between = fork { work_between() }
+        defer {
+            all.cancel()
+            connections.join_ok()
+            between.join_ok()
+        }
+        while std.sys.Signals.wait(signals, .None)?.is_none() {}
+        state.drain(STOP_NS)
     }
 }
 

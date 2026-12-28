@@ -10,7 +10,8 @@ layer Site.OneFile(file: str, len: u64): Site {
 }
 
 /// For tests that download nothing.
-layer NoDownloads: Downloads {
+layer NoDownloads: Downloads, Log {
+    fn line(_text: str) {}
     fn join(_name: ImageName, _d: Digest) -> u64 { 0 }
     fn progress(_id: u64) -> Progress { .Waiting }
     fn leave(_id: u64) {}
@@ -39,7 +40,7 @@ fn ask(port: u16, text: str) -> str needs { std.sys.Net } fails { std.sys.IoErro
 fn request(method: str, path: str) -> str { "$method $path HTTP/1.1\r\nHost: tinctura\r\nConnection: close\r\n\r\n" }
 
 /// Runs `body` with the port of a running server and returns what it returns.
-fn with_server<R>(limits: Limits, body: |u16| -> Result<R, std.sys.IoError>) -> R needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+fn with_server<R>(limits: Limits, body: |u16| -> Result<R, std.sys.IoError>) -> R needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
     defer std.sys.Net.close_quiet(move listener)
     let port = std.sys.Net.local_port(listener)?
@@ -192,5 +193,166 @@ test "a file that cannot be read is reported" {
         let answer = with_server(Limits {}, { port => try { ask(port, request("GET", "/v2/file"))? } })?
         assert answer.starts_with("HTTP/1.1 500 ")
         assert answer.contains("\"code\":\"STORE_FAILED\"")
+    }
+}
+
+/// Takes in everything that is pushed to it, and answers with the size and the checksum. A push to
+/// `/v2/unwanted` is answered without looking at its data.
+layer Site.Sink: Site {
+    fn answer(_req: Request) -> Reply { json_reply(200, "pulled") }
+    fn receive(req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply {
+        if req.path == "/v2/unwanted" { return json_reply(200, "not read") }
+        let hash = std.crypto.Sha256.new()
+        let size: u64 = 0
+        loop {
+            match piece() {
+                .Ok(.Some(data)) => {
+                    if data.len() > PIECE { return json_reply(500, "piece too large") }
+                    hash.update(data)
+                    size += data.len()
+                }
+                .Ok(.None) => return json_reply(201, "got $size ${Digest.from_raw(hash.finish()).to_text()}"),
+                .Err(_) => return json_reply(500, "broken"),
+            }
+        }
+    }
+    fn work() {}
+}
+
+/// Data in which every place is different from its neighbours.
+fn sample_data(size: u64) -> str {
+    let text = ""
+    let i: u64 = 0
+    while text.len() < size {
+        text.push("$i,")
+        i += 1
+    }
+    text[0..size].clone()
+}
+
+fn chunked(data: str, size: u64) -> str {
+    let wire = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < data.len() {
+        let end = std.num.min(at + size, data.len())
+        http.encode_chunk(mut wire, std.bytes.of_str(data[at..end]))
+        at = end
+    }
+    http.encode_final_chunk(mut wire)
+    std.text.from_utf8_lossy(wire.view_of())
+}
+
+fn push_head(path: str, headers: str) -> str { "PATCH $path HTTP/1.1\r\nHost: tinctura\r\n$headers\r\n" }
+
+/// Sends while it also reads, because the server can answer and close before it took everything.
+fn ask_at(address: std.sys.SocketAddr, text: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(address, .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, text) ?? ()
+    read_rest(fd)?
+}
+
+test "bodies arrive whole" {
+    let data = sample_data(1000000)
+    let want = "got 1000000 ${Digest.of(data).to_text()}"
+    provide { std.sys.Host, std.tasks.PoolTasks, NoDownloads, Site.Sink } {
+        for (headers, body) in [("Content-Length: 1000000\r\n", data.clone()), ("Transfer-Encoding: chunked\r\n", chunked(data, 70001)), ("Transfer-Encoding: chunked\r\n", chunked(data, 7))] {
+            let answer = with_server(Limits {}, { port => try { ask(port, "${push_head("/v2/x", headers)}$body${request("GET", "/v2/x")}")? } })?
+            assert answer.contains(want) && answer.contains("pulled")
+        }
+        // Without data, there is nothing to wait for.
+        let empty = with_server(Limits {}, { port => try { ask(port, "${push_head("/v2/x", "Content-Length: 0\r\n")}${request("GET", "/v2/x")}")? } })?
+        assert empty.contains("got 0 ") && empty.contains("pulled")
+    }
+}
+
+test "a web page cannot push" {
+    provide { std.sys.Host, std.tasks.PoolTasks, NoDownloads, Site.Sink } {
+        for method in ["POST", "PATCH", "PUT"] {
+            for origin in ["http://127.0.0.1:5000", "null", ""] {
+                let answer = with_server(Limits {}, { port => try { ask(port, "$method /v2/x HTTP/1.1\r\nHost: a\r\nOrigin: $origin\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")? } })?
+                assert answer.starts_with("HTTP/1.1 403 ") && answer.contains("\"code\":\"PUSH_NOT_ALLOWED\"")
+            }
+        }
+    }
+}
+
+test "a refused body is not saved" {
+    let data = sample_data(10000000)
+    provide { std.sys.Host, std.tasks.PoolTasks, NoDownloads, Site.Sink } {
+        let (refused, unwanted, after) = with_server(Limits {}, { port => try {
+            let there = std.sys.SocketAddr.localhost(port)
+            let refused = ask_at(there, "${push_head("/v2/x", "Origin: a\r\nContent-Length: 10000000\r\n")}$data")?
+            let unwanted = ask_at(there, "${push_head("/v2/unwanted", "Content-Length: 10000000\r\n")}$data")?
+            (refused, unwanted, ask(port, request("GET", "/v2/"))?)
+        } })?
+        // `Site.Sink` would have said how much it took.
+        assert refused.starts_with("HTTP/1.1 403 ") && refused.contains("Connection: close") && !refused.contains("got ")
+        assert unwanted.contains("not read") && unwanted.contains("Connection: close")
+        assert unwanted.split("HTTP/1.1 ").len() == 2
+        assert after.starts_with("HTTP/1.1 200 ")
+    }
+}
+
+test "a sender that stops is dropped" {
+    provide { std.sys.Host, std.tasks.PoolTasks, NoDownloads, Site.Sink } {
+        let start = std.sys.Clock.now()
+        let answer = with_server(Limits { request_ms: 200 }, { port => try { ask(port, "${push_head("/v2/x", "Content-Length: 10\r\n")}12345")? } })?
+        let ms = (std.sys.Clock.now() - start) / 1_000_000
+        assert answer == "" && ms >= 200 && ms < 5000
+    }
+}
+
+test "a wrong length ends the connection" {
+    provide { std.sys.Host, std.tasks.PoolTasks, NoDownloads, Site.Sink } {
+        let (short, wrong, after) = with_server(Limits {}, { port => try {
+            let fd = dial(port)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, "${push_head("/v2/x", "Content-Length: 10\r\n")}12345")?
+            std.sys.Net.shutdown_write(fd)?
+            let wrong = ask(port, "${push_head("/v2/x", "Transfer-Encoding: chunked\r\n")}zz\r\nabc\r\n0\r\n\r\n")?
+            (read_rest(fd)?, wrong, ask(port, request("GET", "/v2/"))?)
+        } })?
+        assert short == "" && wrong == ""
+        assert after.starts_with("HTTP/1.1 200 ")
+    }
+}
+
+test "continue is answered" {
+    provide { std.sys.Host, std.tasks.PoolTasks, NoDownloads, Site.Sink } {
+        let head = "Expect: 100-continue\r\nContent-Length: 3\r\nConnection: close\r\n"
+        let (allowed, refused, unwanted) = with_server(Limits {}, { port => try {
+            let fd = dial(port)?
+            defer std.sys.Net.close_quiet(move fd)
+            std.sys.Net.send(fd, push_head("/v2/x", head))?
+            let go = std.bytes.Bytes.new()
+            std.sys.Net.recv_upto(fd, mut go, 25)?
+            std.sys.Net.send(fd, "abc")?
+            let allowed = "${std.text.from_utf8_lossy(go.view_of())}|${read_rest(fd)?}"
+            (allowed, ask(port, push_head("/v2/x", "Origin: a\r\n$head"))?, ask(port, push_head("/v2/unwanted", head))?)
+        } })?
+        assert allowed.starts_with("HTTP/1.1 100 Continue\r\n\r\n|HTTP/1.1 201 ") && allowed.contains("got 3 ")
+        assert refused.starts_with("HTTP/1.1 403 ") && !refused.contains("100 Continue")
+        assert unwanted.starts_with("HTTP/1.1 200 ") && !unwanted.contains("100 Continue")
+    }
+}
+
+test "server faults are logged" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let fake = no_upstream()
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()), Downloads.Live("/does/not/exist"), Site.OneFile("/does/not/exist", 5) } {
+            let _ = with_server(Limits { connections: 1 }, { port => try {
+                let _ = ask(port, request("GET", "/v2/file"))?
+                let _ = ask_until_served(port)?
+                let a = dial_and_hold(port)?
+                defer std.sys.Net.close_quiet(move a)
+                (ask(port, request("GET", "/v2/"))?, ask(port, request("GET", "/v2/"))?)
+            } })?
+        }
+        let log = log_of(fake)
+        assert log.contains("STORE_FAILED")
+        // Turned away more than once, but logged once a minute.
+        assert log.split("TOO_MANY_CONNECTIONS").len() == 2
     }
 }

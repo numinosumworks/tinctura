@@ -14,6 +14,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `UPSTREAM_NOT_ALLOWED` | The image is not from Docker Hub or GitHub's registry | Use `docker.io` or `ghcr.io` |
 | `UPSTREAM_RATE_LIMITED` | The upstream registry allows no more downloads for now. Images in the store still work | Wait, then try again |
 | `UPSTREAM_UNREACHABLE` | The upstream registry cannot be reached, or gave an answer that Tinctura cannot use. Images in the store still work | Check the internet connection, then try again |
+| `PUSH_NOT_ALLOWED` | A push arrived through the network, or from a web page | Push on the server itself, to `127.0.0.1` with the same port |
 | `STORE_FAILED` | The store cannot be read or written, for example because the disk is full | Check the free space, then run `tinctura doctor` |
 
 ## From commands

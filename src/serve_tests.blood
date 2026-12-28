@@ -99,3 +99,57 @@ test "text from outside stays on one log line" {
         assert log.contains("a\\\"b\\nc")
     }
 }
+
+/// Runs `serve` at `listen` and returns what a push gets at each of `asked`, and the log.
+fn push_while_serving(listen: std.sys.SocketAddr, asked: [std.sys.SocketAddr]) -> (Vec<str>, str) needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Signals.TestControl, std.tasks.Tasks } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("tinctura")?
+    defer dir.close() ?? ()
+    let root = dir.path().clone()
+    let fake = no_upstream()
+    defer free_fake(move fake)
+    provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Sink } {
+        let answers = scope {
+            let server = fork { serve(ServeOptions { data: root.clone(), listen }) }
+            let answers: Vec<str> = []
+            for address in asked {
+                let answer = ""
+                for _ in 0..500 {
+                    answer = ask_at(address, "PATCH /v2/x HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n") ?? ""
+                    if answer != "" { break }
+                    pause()
+                }
+                answers.push(if answer.contains("PUSH_NOT_ALLOWED") { "refused" } else if answer.contains("got 0") { "allowed" } else { answer })
+            }
+            std.sys.Signals.Test.inject(.Term)
+            let _ = server.join_ok()
+            answers
+        }
+        (answers, log_of(fake))
+    }
+}
+
+test "pushing needs the local address" {
+    assert push_address(std.sys.SocketAddr.parse("127.0.0.1:5000")?) == (true, .None)
+    assert push_address(std.sys.SocketAddr.parse("127.1.2.3:5000")?) == (true, .None)
+    assert push_address(std.sys.SocketAddr.parse("192.168.1.5:5000")?) == (false, .Some(std.sys.SocketAddr.localhost(5000)))
+    assert push_address(std.sys.SocketAddr.parse("0.0.0.0:5000")?) == (false, .None)
+    assert push_address(std.sys.SocketAddr.parse("[::1]:5000")?) == (true, .None)
+    assert push_address(std.sys.SocketAddr.parse("[::]:5000")?) == (false, .None)
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Signals.Test, std.tasks.PoolTasks } {
+        let port = free_port()?
+        let (local, local_log) = push_while_serving(std.sys.SocketAddr.localhost(port), [std.sys.SocketAddr.localhost(port)])?
+        assert local == ["allowed"] && local_log.contains("pushing allowed")
+        let any = free_port()?
+        let (all, all_log) = push_while_serving(std.sys.SocketAddr.unspecified(any), [std.sys.SocketAddr.localhost(any)])?
+        assert all == ["refused"] && all_log.contains("pushing is off")
+        // A computer without a network has no address to try the last row with.
+        for ip in std.sys.Net.local_addrs()? {
+            if ip.octets()[0] == 127 { continue }
+            let there = free_port()?
+            let network = std.sys.SocketAddr.v4(ip, there)
+            let (both, log) = push_while_serving(network, [network, std.sys.SocketAddr.localhost(there)])?
+            assert both == ["refused", "allowed"] && log.contains("\"event\":\"pushing allowed\",\"about\":\"127.0.0.1:$there\"")
+            break
+        }
+    }
+}
