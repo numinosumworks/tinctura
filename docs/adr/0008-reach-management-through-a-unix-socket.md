@@ -1,6 +1,6 @@
 # 0008. Reach management through a Unix socket
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-28
 
 ## Context

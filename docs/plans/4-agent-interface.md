@@ -8,15 +8,15 @@
 
 **Architecture:** The running server answers commands on a Unix socket. One part of the program checks every change: preview, emergency stop, change limit and log. The commands and the MCP server only pass requests on. The owner approves on a small page on the server itself, with a code that the agent never sees.
 
-**Tech stack:** Blood 0.0.25, its standard library and its packages `http` and `http.tls`. New: Blood's own packages `mcp` and `mcp.stdio`, when the owner approves them.
+**Tech stack:** Blood 0.0.25, its standard library and its packages `http` and `http.tls`. New: Blood's own packages `mcp` and `mcp.stdio`, approved by the owner.
 
 **Spec:** [Tinctura design](../design.md), step 6 of its build order, and the [rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md). This is the fourth of five plans, after [plan 3](3-push-and-cleanup.md).
 
-## For the owner to decide
+## What the owner decided
 
-Building starts when these are answered.
+Decided on 2026-12-28, before building started.
 
-| Question | Recommended |
+| Question | Answer |
 |---|---|
 | Use Blood's packages `mcp` and `mcp.stdio` (G4)? `mcp` brings `jsonrpc` along. They may only use standard input and output | Yes. Writing the protocol ourselves is more work and more risk |
 | Reach management through a Unix socket? | Yes, [decision 0008](../adr/0008-reach-management-through-a-unix-socket.md) |
