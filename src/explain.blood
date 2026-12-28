@@ -101,7 +101,7 @@ fn read_past(root: str, name: str, tag: str, mut found: Map<str, PastEvent>) nee
             let read: Option<Change> = try std.json.decode<Change>(line)
             if read is .Some(c) {
                 // What somebody chose to keep did nothing to the image itself.
-                if !c.action.starts_with("keep ") && is_about(c.target, name, "") && (tag == "" || c.tags.contains(tag)) { add_change(mut found, c) }
+                if !c.action.starts_with("keep ") && is_about(c.target, name, "") && (tag == "" || c.tags.contains(tag) || (is_deletion(c) && is_about(c.target, name, tag))) { add_change(mut found, c) }
             }
         }
     }?
@@ -120,19 +120,35 @@ fn add_past(mut found: Map<str, PastEvent>, move e: PastEvent) {
     found.insert(key, e)
 }
 
+/// Whether this is about deleting an image: the request, or the owner's yes or no.
+fn is_deletion(c: Change) -> bool { c.action == ASK_DELETE || c.action == DELETE || c.action == REFUSE_DELETE }
+
+/// Who asked for a delete or decided about it, before the result.
+fn who_did(c: Change) -> str {
+    let number = c.approval.map { move n => " request $n" } ?? " it"
+    if c.action == ASK_DELETE { "${c.user} asked the owner to delete it" } else if c.action == DELETE { "The owner approved$number" } else { "The owner refused$number" }
+}
+
+fn after_deletion(c: Change) -> Step {
+    if c.result.starts_with("failed") { return Step { action: "doctor", needs: "read" } }
+    if c.action == ASK_DELETE { return Step { action: "ask the owner to answer on the owner page", needs: "owner" } }
+    if c.action == DELETE { Step { action: "push it again if you need it", needs: "operate" } } else { Step { action: "images", needs: "read" } }
+}
+
 /// A line without a result only counts until the line with the result follows.
 fn add_change(mut found: Map<str, PastEvent>, c: Change) {
     let started = "${c.action} not finished"
     let again = Step { action: if is_own(c.target) { "push it again" } else { "pull it again" }, needs: "operate" }
     // After most repairs nothing is left to do, and `doctor` tells whether that worked.
     let is_open = c.action != REPAIR || c.result == PUSH_IT_AGAIN || c.result == PULL_IT_AGAIN
-    let next: Vec<Step> = [if is_open { again } else { Step { action: "doctor", needs: "read" } }]
+    let next: Vec<Step> = [if is_deletion(c) { after_deletion(c) } else if is_open { again } else { Step { action: "doctor", needs: "read" } }]
+    let who = if is_deletion(c) { "${who_did(c)}. " } else { "" }
     if c.result == "" {
-        found.insert("$started ${c.target}", PastEvent { time: c.time.clone(), event: started, about: c.target.clone(), count: 1, cause: "Tinctura stopped in between", next })
+        found.insert("$started ${c.target}", PastEvent { time: c.time.clone(), event: started, about: c.target.clone(), count: 1, cause: "${who}Tinctura stopped in between", next })
         return
     }
     let _ = found.remove("$started ${c.target}")
-    add_past(mut found, PastEvent { time: c.time.clone(), event: "${c.action} done", about: c.target.clone(), count: 1, cause: c.result.clone(), next })
+    add_past(mut found, PastEvent { time: c.time.clone(), event: "${c.action} done", about: c.target.clone(), count: 1, cause: "$who${c.result}", next })
 }
 
 /// What to do about an event with this code.

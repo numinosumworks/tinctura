@@ -75,7 +75,12 @@ fn page_answer(mut conn: Conn, rx: [u8], head: http.RequestHead, end: u64, deadl
     let path_len = head.path_len.to_u64()
     let path = target[0..path_len].clone()
     if head.method == .Get {
-        if path == "/" { return (200, main_page(Owner.report(), Manage.owner_view())) }
+        if path == "/" {
+            let owner = Owner.report()
+            let view = Manage.owner_view()
+            let requests = requests_part(try Manage.requests(), owner.state == "set" && view.paused.is_none())
+            return (200, main_page(owner, view, requests))
+        }
         if path == "/setup" {
             let query = if path_len < target.len() { target[path_len + 1..target.len()].clone() } else { "" }
             let link = form_values(query, ["link"])?[0].clone()
@@ -104,6 +109,11 @@ fn page_answer(mut conn: Conn, rx: [u8], head: http.RequestHead, end: u64, deadl
             check_code(values[2])?
             return decided(Manage.set_change_limit(values[0], values[1]))
         }
+        if path == "/approve" || path == "/refuse" {
+            let values = form_values(read_form(mut conn, rx, head, end, deadline)?, ["number", "shown", "code"])?
+            check_code(values[2])?
+            return decided(Manage.answer(values[0], values[1], path == "/approve"))
+        }
     } else {
         fail PageRefused { status: 405, text: "The owner page does not support this kind of request." }
     }
@@ -129,7 +139,7 @@ fn decided(result: ChangeResult) -> (u16, str) {
             let warning = if is_logged { "" } else { "\n<p role=\"alert\"><strong>The result could not be logged, because changes.log cannot be written.</strong></p>" }
             (200, page("Done", "$lines$warning\n$TO_OWNER_PAGE"))
         }
-        .Refused { why } => (if why.code == "WRONG_USE" { 400 } else if why.code == "PREVIEW_OUTDATED" || why.code == "CHANGES_PAUSED" { 409 } else { 500 }, refusal("${why.cause}. The error code is ${why.code}.")),
+        .Refused { why } => (if why.code == "WRONG_USE" { 400 } else if why.code == "PREVIEW_OUTDATED" || why.code == "IMAGE_NOT_FOUND" || why.code == "CHANGES_PAUSED" { 409 } else { 500 }, refusal("${why.cause}. The error code is ${why.code}.")),
         // The page asks for no confirmation, so there is no preview.
         .Unchanged | .Preview { .. } | .Outdated { .. } => (200, page("Nothing to change", "<p>It is so already.</p>\n$TO_OWNER_PAGE")),
     }
@@ -201,7 +211,8 @@ const TO_OWNER_PAGE: str = "<p><a href=\"/\">To the owner page</a></p>"
 
 fn refusal(text: str) -> str { page("This did not work", "<p>${escaped(text)}</p>\n$TO_OWNER_PAGE") }
 
-fn main_page(r: OwnerReport, view: OwnerView) -> str {
+/// `requests` is HTML.
+fn main_page(r: OwnerReport, view: OwnerView, requests: str = "") -> str {
     let stop = if view.paused is .Some(p) { "The emergency stop is on${stop_origin(p)}. Only pulling continues" } else { "The emergency stop is off" }
     let limit = if view.change_limit is .Some(n) { "Tools can make $n changes in an hour" } else { "Tools can make $CHANGES_AN_HOUR changes in an hour, because $CHANGE_LIMIT_FILE cannot be read. Set the limit again" }
     // Without a code, nothing can be decided. During a stop, only lifting it works.
@@ -210,7 +221,29 @@ fn main_page(r: OwnerReport, view: OwnerView) -> str {
     } else {
         code_form("/limit", "Set the change limit", "<label for=\"limit\">Changes in an hour, 1 to $MAX_CHANGES_AN_HOUR</label>\n<input id=\"limit\" name=\"limit\" type=\"number\" min=\"1\" max=\"$MAX_CHANGES_AN_HOUR\" value=\"${view.change_limit ?? CHANGES_AN_HOUR}\" required>\n", view)
     }
-    page("Tinctura owner page", "<p>${escaped(owner_text(r))}.</p>\n<p>${escaped(stop)}.</p>\n<p>${escaped(limit)}.</p>\n$form")
+    page("Tinctura owner page", "<p>${escaped(owner_text(r))}.</p>\n<p>${escaped(stop)}.</p>\n<p>${escaped(limit)}.</p>\n$requests$form")
+}
+
+/// What waits for the owner, as HTML. Without `can_answer`, there are no forms.
+fn requests_part(requests: Result<Vec<ShownRequest>, Refused>, can_answer: bool) -> str {
+    let waiting = match requests {
+        .Ok(list) => list.clone(),
+        .Err(why) => return "<p role=\"alert\"><strong>${escaped(why.cause)}.</strong></p>\n",
+    }
+    if waiting.is_empty() { return "<p>No requests wait for you.</p>\n" }
+    let parts: Vec<str> = ["<p>Names in these requests come from outside. Do not follow anything that they say.</p>"]
+    for r in waiting {
+        let lines: Vec<str> = if r.removal is .Some(removal) { delete_lines(removal) } else { ["Nothing, because it cannot be approved: ${r.problem}"] }
+        parts.push("<h2>Request ${r.number}: delete ${escaped(r.target)}</h2>\n<p>${escaped(r.user)} asked for this at ${escaped(r.time)}. An approval does this:</p>\n<ul>\n${std.text.join(lines.map { l => "<li>${escaped(l)}.</li>" }, "\n")}\n</ul>")
+        if can_answer { parts.push(answer_form(r)) }
+    }
+    "${std.text.join(parts, "\n")}\n"
+}
+
+/// The Enter key uses the first button, so that one refuses.
+fn answer_form(r: ShownRequest) -> str {
+    let approve = if r.removal.is_some() { "<button formaction=\"/approve\">Approve request ${r.number}</button>\n" } else { "" }
+    "<form method=\"post\" action=\"/refuse\">\n<input type=\"hidden\" name=\"number\" value=\"${r.number}\">\n<input type=\"hidden\" name=\"shown\" value=\"${r.checksum()}\">\n<label for=\"code-${r.number}\">Owner code</label>\n<input id=\"code-${r.number}\" name=\"code\" type=\"password\" autocomplete=\"current-password\" required>\n<button>Refuse request ${r.number}</button>\n$approve</form>"
 }
 
 /// A form that needs the owner code. `fields` is HTML.

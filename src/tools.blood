@@ -39,6 +39,9 @@ struct StatusReport {
     change_limit: u64,
     @std.Json(omit_empty)
     change_limit_damaged: Option<Stopped>,
+    /// Left out when the list of requests cannot be read. Then no change is possible.
+    @std.Json(omit_empty)
+    waiting_requests: Option<u64>,
     owner_code: OwnerReport,
     /// What the last check found and is still there. Left out before the first check.
     @std.Json(omit_empty)
@@ -77,6 +80,7 @@ fn status_answer(root: str, call: ToolCall, started: u64, left: Option<u64>, rep
         paused: read_pause(root).map { move p => PausedReport { about: if p.time == "" { "paused.json cannot be read, so this counts as a stop" } else { "only pulling continues" }, since: p.time, by: p.user, next: [ask_to_lift()] } },
         changes_left: left,
         change_limit: change_limit(root),
+        waiting_requests: (try read_requests(root)).ok().map { move list => list.waiting.len() },
         change_limit_damaged: if read_change_limit(root).is_some() { .None } else { .Some(Stopped { code: "CHANGE_LIMIT_DAMAGED", about: CHANGE_LIMIT_FILE, next: [Step { action: "set the change limit again on the owner page", needs: "owner" }] }) },
         owner_code: owner_report(root),
         faults: repairs.0,
@@ -98,6 +102,7 @@ fn status_text(r: StatusReport) -> str {
     }
     lines.push(if r.changes_left is .Some(left) { "Changes left this hour: $left of ${r.change_limit}" } else { "No changes are possible, because changes.log cannot be read" })
     if r.change_limit_damaged is .Some(d) { lines.push("Change limit: ${d.code} ${quoted(d.about)}, so it is ${r.change_limit}. Next: ${d.next[0].action}") }
+    if r.waiting_requests is .Some(count) { if count > 0 { lines.push("Requests that wait for the owner: $count. Next: request") } } else { lines.push("No changes are possible, because $REQUESTS_FILE cannot be read") }
     lines.push(owner_text(r.owner_code))
     std.text.join(lines, "\n")
 }
@@ -204,7 +209,9 @@ fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.
         "doctor" => ask_doctor(args),
         "report" => collect(args),
         "keep" => keep(args),
+        "request" => ask_owner(args),
         "pause" => stop_changes(args),
+        "delete" => (2, failure("APPROVAL_NEEDED", "Only the owner can delete an image", ask_to_delete())),
         _ => (2, failure("UNKNOWN_COMMAND", "This command does not exist", Step { action: "version", needs: "read" })),
     }
 }
@@ -293,6 +300,26 @@ pub fn stop_changes(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net,
         if !options.rest.is_empty() { fail WrongUse {} }
         run_tool(options, ToolCall { tool: PAUSE }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
     } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura pause [--socket PATH] [--json]", Step { action: "pause", needs: "operate" })) }
+}
+
+/// Runs `tinctura request` in the same way. The owner answers on the page, never here.
+pub fn ask_owner(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let options = tool_options(args)?
+        run_tool(options, request_call(options.rest)?) { answer =>
+            let report: Option<RequestReport> = try std.json.decode<RequestReport>(answer)
+            if report is .Some(r) { return .Some(request_text(r)) }
+            (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) }
+        }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura request [delete NAME:TAG | delete NAME@CHECKSUM] [--confirm VALUE] [--socket PATH] [--json]", Step { action: "request", needs: "read" })) }
+}
+
+fn request_call(rest: [str]) -> ToolCall fails { WrongUse } {
+    if rest.is_empty() { return ToolCall { tool: "request" } }
+    let is_confirmed = rest.len() == 4 && rest[2] == "--confirm" && rest[3] != ""
+    // Two dashes also work, as with the options of the other commands.
+    if !(rest[0] == "delete" || rest[0] == "--delete") || !(rest.len() == 2 || is_confirmed) { fail WrongUse {} }
+    ToolCall { tool: "request", args: std.json.encode(RequestArgs { delete: .Some(rest[1].clone()) }), confirm: if is_confirmed { rest[3].clone() } else { "" } }
 }
 
 /// Runs `tinctura keep` in the same way. A change is only shown, until it is asked for again with the

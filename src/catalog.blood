@@ -30,6 +30,12 @@ pub shareable service Catalog {
     /// Removes the cached image that was not used for the longest time, and returns how many bytes
     /// that freed. `.None` means that nothing may be removed.
     fn remove_oldest() -> Option<u64>;
+    /// What deleting an own image does. With a tag, that must point to `d`. An empty one means the whole
+    /// version. Fails when anything is in doubt.
+    fn removal(name: str, tag: str, d: Digest) -> Removal fails { Refused };
+    /// Deletes exactly this, and returns how many bytes that freed. When the store differs by now,
+    /// nothing goes. Only an approval by the owner may call this.
+    fn remove(shown: Removal) -> u64 fails { Refused };
     /// Removes data that belongs to no image, and returns how many bytes that freed.
     fn remove_leftovers() -> u64;
 }
@@ -41,14 +47,22 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
     defer free_catalog(move state)
 
     fn load() {
-        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => load_images(root, mut s) }
+        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s =>
+            load_images(root, mut s)
+            // During an emergency stop, it waits.
+            if read_pause(root).is_none() && (try finish_removal(root, mut s)).is_err() { log_event(Event { event: "delete not finished", about: DELETING_FILE, code: "STORE_FAILED" }) }
+        }
         correct_times(root)
     }
 
     fn add(name: str, tag: Option<str>, d: Digest) fails { std.sys.IoError, InvalidName, NotStored, BadManifest } {
         std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s =>
-            // A repair can have set a part aside after the push looked at it. From here on, it waits.
-            if is_own(name) { check_parts(root, mut s, name, d)? }
+            if is_own(name) {
+                finish_removal(root, mut s)?
+                // A repair or a delete can have taken a part after the push looked at it. From here on,
+                // they wait.
+                check_parts(root, mut s, name, d)?
+            }
             add_image(root, mut s, name, tag, d)?
         }
     }
@@ -131,6 +145,14 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
                 }
             }
         }
+    }
+
+    fn removal(name: str, tag: str, d: Digest) -> Removal fails { Refused } {
+        std.sync.Shared.with_mutex<CatalogState, Removal>(state) { mut s => plan_removal(root, mut s, name, tag, d)? }
+    }
+
+    fn remove(shown: Removal) -> u64 fails { Refused } {
+        std.sync.Shared.with_mutex<CatalogState, u64>(state) { mut s => remove_image(root, mut s, shown)? }
     }
 
     fn remove_leftovers() -> u64 {

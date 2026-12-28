@@ -71,8 +71,11 @@ pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalo
         // The port can differ from the one asked for, because 0 means any free one.
         let address = options.owner_page.with_port(std.sys.Net.local_port(page)?).text()
         let link = prepare_link(options.data, address)?
-        log_event(Event { event: "owner page", about: address, cause: if link.is_some() { "no owner code is set yet. Run tinctura owner-link" } else { "" } })
-        provide { Owner.Files(options.data, link), Manage.Server(options.data, std.sys.Clock.now()) } { serve_until_stopped(options, socket, page) }
+        log_event(Event { event: "owner page", about: address.clone(), cause: if link.is_some() { "no owner code is set yet. Run tinctura owner-link" } else { "" } })
+        provide { Owner.Files(options.data, link), Manage.Server(options.data, std.sys.Clock.now()) } {
+            Manage.page_is_at(address)
+            serve_until_stopped(options, socket, page)
+        }
     } catch {
         NoSocket { path } => (2, failure("CANNOT_LISTEN", "Cannot listen on $path. Another program uses it, something else is there, or its name is too long", Step { action: "choose another path with --socket", needs: "operate" })),
         NoPage { address } => (2, failure("CANNOT_LISTEN", "Cannot show the owner page on $address", Step { action: "choose another address with --owner-page", needs: "operate" })),

@@ -172,25 +172,17 @@ fn knows_manifest(root: str, mut s: CatalogState, image: CatalogImage, d: Digest
 /// Removes the tags and then the record of an image. Each step survives power loss before the next
 /// one starts, so there is never an image without its data.
 fn forget_image(root: str, mut s: CatalogState, image: CatalogImage) needs { std.sys.Fs } fails { std.sys.IoError } {
-    let folder = tag_folder(root, image.name)
-    let has_removed = false
-    for tag in try { list_tags(root, image.name)? } catch { InvalidName { .. } => [], std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } } {
-        let points_here = try { read_tag(root, image.name, tag)? == image.digest } catch {
-            TagNotFound { .. } | InvalidDigest { .. } | InvalidName { .. } => false,
-            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
-        }
-        if points_here {
-            std.sys.Fs.remove("$folder/$tag")?
-            has_removed = true
-        }
-    }
-    if has_removed { flush_folder(folder)? }
-    let record = record_path(root, image.name, image.digest)
-    if std.sys.Fs.exists(record)? {
-        std.sys.Fs.remove(record)?
-        flush_folder("$root/${record_folder(image.name)}")?
-    }
-    let _ = s.images.shift_remove(image_key(image.name, image.digest))
+    let tags = try { list_tags(root, image.name)? } catch { InvalidName { .. } => [], std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } }
+    remove_tags(root, image.name, tags, image.digest)?
+    forget_record(root, mut s, image.name, image.digest)?
+}
+
+fn forget_record(root: str, mut s: CatalogState, name: str, d: Digest) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let record = record_path(root, name, d)
+    if std.sys.Fs.exists(record)? { std.sys.Fs.remove(record)? }
+    let folder = "$root/${record_folder(name)}"
+    if std.sys.Fs.exists(folder)? { flush_folder(folder)? }
+    let _ = s.images.shift_remove(image_key(name, d))
 }
 
 /// Removes data that no image needs, and returns how many bytes that freed. Data that is new, or

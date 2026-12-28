@@ -63,7 +63,7 @@ const COLLECTED: u64 = 200
 /// Whether Tinctura logs this event. Any other text in the log file can come from somebody else.
 fn is_known_event(text: str) -> bool {
     match text {
-        "cleanup stopped" | "disk size not known" | "disk use not known" | "download failed"
+        "cleanup stopped" | "delete not finished" | "disk size not known" | "disk use not known" | "download failed"
         | "downloaded" | "folder cannot be read" | "image pushed" | "image saved" | "last use not saved"
         | "machine turned away" | "owner code cannot be read" | "owner code not saved"
         | "owner code set" | "owner page" | "push failed" | "push refused" | "pushing allowed"
@@ -77,14 +77,14 @@ fn is_known_event(text: str) -> bool {
 /// Whether docs/errors.md explains this code.
 fn is_known_code(text: str) -> bool {
     match text {
-        "BLOB_MISSING" | "BLOB_UNREADABLE" | "CANNOT_LISTEN" | "CHANGES_NOT_SAFE" | "CHANGES_PAUSED"
+        "APPROVAL_NEEDED" | "BLOB_MISSING" | "BLOB_UNREADABLE" | "CANNOT_LISTEN" | "CHANGES_NOT_SAFE" | "CHANGES_PAUSED"
         | "CHANGE_LIMIT_DAMAGED" | "CHANGE_LIMIT_REACHED" | "CHECKSUM_MISMATCH" | "DATA_UNREADABLE"
         | "DISK_LIMIT_REACHED" | "FOLDER_UNREADABLE" | "IMAGE_INCOMPLETE" | "IMAGE_NOT_FOUND"
         | "INVALID_NAME" | "INVALID_RANGE" | "KEEP_LIST_DAMAGED" | "MANIFEST_NOT_USABLE"
         | "MANIFEST_TOO_LARGE" | "NAME_NOT_OWN" | "NOT_ALLOWED" | "NOT_CHECKED_YET" | "NOT_SUPPORTED"
-        | "OWNER_CODE_DAMAGED" | "OWNER_CODE_SET" | "OWNER_CODE_WRONG" | "PARTS_MISSING"
+        | "OWNER_CODE_DAMAGED" | "OWNER_CODE_NOT_SET" | "OWNER_CODE_SET" | "OWNER_CODE_WRONG" | "PARTS_MISSING"
         | "PREVIEW_OUTDATED" | "PUSH_NOT_ALLOWED" | "REPAIR_STOPPED" | "REPORT_NOT_SAVED" | "SERVER_NOT_RUNNING" | "STORE_FAILED"
-        | "STORE_IN_USE" | "TAG_DAMAGED" | "TOO_MANY_CONNECTIONS" | "TOO_MANY_UPLOADS"
+        | "STORE_IN_USE" | "TAG_DAMAGED" | "TOO_MANY_CONNECTIONS" | "TOO_MANY_REQUESTS" | "TOO_MANY_UPLOADS"
         | "UNKNOWN_COMMAND" | "UPLOAD_LEFTOVER" | "UPLOAD_NOT_FOUND" | "UPLOAD_OUT_OF_ORDER"
         | "UPSTREAM_NOT_ALLOWED" | "UPSTREAM_RATE_LIMITED" | "UPSTREAM_UNREACHABLE" | "WRONG_USE" => true,
         _ => false,
@@ -95,7 +95,7 @@ fn is_known_code(text: str) -> bool {
 /// folder.
 fn is_known_place(text: str) -> bool {
     match text {
-        "." | "blobs" | "connections" | "df" | "images" | "keep.json" | "owner page" | "owner.json" | "tags"
+        "." | "blobs" | "connections" | "deleting.json" | "df" | "images" | "keep.json" | "owner page" | "owner.json" | "tags"
         | "uploads" => true,
         _ => false,
     }

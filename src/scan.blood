@@ -226,6 +226,8 @@ fn scan_own(root: str, mut faults: Vec<Fault>) needs { std.sys.Fs } {
     for fault in faults { if fault is .DamagedBlob { digest } | .UnreadableBlob { digest } { let _ = bad.insert(digest.to_text()) } }
     for image in own_images(root, mut faults) {
         let .Some(part) = broken_part(root, bad, image.digest) else { continue }
+        // The owner deleted it since the folder was listed. The record goes before the data.
+        if !(std.sys.Fs.exists(record_path(root, image.name, image.digest)) ?? true) { continue }
         let tags: Vec<str> = []
         for tag in list_tags(root, image.name) ?? [] {
             let found: Option<Digest> = try read_tag(root, image.name, tag)

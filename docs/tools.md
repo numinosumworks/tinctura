@@ -25,10 +25,10 @@ args: ["mcp"]
 
 Use the full path of the program if the agent does not find `tinctura`. When the socket is not at `/run/tinctura/tinctura.sock`, the arguments are `["mcp", "--socket", "PATH"]`. The user that runs the agent must be in the group of the socket. Otherwise each tool answers `NOT_ALLOWED`. Do not run the agent as an administrator or as Tinctura's user, because then it can go around Tinctura.
 
-- **Tools:** `status`, `images`, `explain`, `doctor`, `report`, `keep` and `pause`, with the same names as the commands. `request` is not offered yet. `doctor` always asks the running server, never a data folder.
-- **Arguments:** the same as in `args` on the socket. `keep` and `doctor` also take `confirm`, the value from the preview. Unknown arguments are refused.
+- **Tools:** `status`, `images`, `explain`, `doctor`, `report`, `keep`, `request` and `pause`, with the same names as the commands. `doctor` always asks the running server, never a data folder.
+- **Arguments:** the same as in `args` on the socket. `keep`, `doctor` and `request` also take `confirm`, the value from the preview. Unknown arguments are refused.
 - **Answers:** the same JSON as with `--json`, as structured content and as text. `report` answers with the report itself and writes no file. When `ok` is `false`, the answer is marked with `isError`.
-- **Steps in `next`** are written as commands. `keep --limit 30GB --confirm VALUE` is the tool `keep` with `{"limit":"30GB","confirm":"VALUE"}`.
+- **Steps in `next`** are written as commands. `keep --limit 30GB --confirm VALUE` is the tool `keep` with `{"limit":"30GB","confirm":"VALUE"}`. `request delete own/app:1` is the tool `request` with `{"delete":"own/app:1"}`.
 
 Each tool says whether it only reads or can change something. That is a hint for the agent's program and not a protection. The running server checks and logs every call, as for the commands.
 
@@ -72,6 +72,7 @@ Each tool says whether it only reads or can change something. That is a hint for
 | `change_limit_damaged.next` | list, optional | What to do next |
 | `change_limit_damaged.next[].action` | text, optional | The step |
 | `change_limit_damaged.next[].needs` | text, optional | The level it needs |
+| `waiting_requests` | number, optional | How many requests wait for the owner, see [`request`](#request). Left out when `requests.json` cannot be read, and then no change is possible |
 | `owner_code.state` | text | `set`, `not set` or `damaged`. With `damaged`, no code is accepted |
 | `owner_code.since` | text, optional | When the owner code was set |
 | `owner_code.wrong_codes` | number, optional | How many wrong codes were entered since the last right one. Tell the owner when it grows without them. Left out when no code is set or the number cannot be read |
@@ -280,6 +281,47 @@ A report has the fields from `limit` to `warnings`. The answer to a change has t
 | `next[].action` | text, optional | The step |
 | `next[].needs` | text, optional | The level it needs |
 
+## `request`
+
+`tinctura request [delete NAME:TAG | delete NAME@CHECKSUM] [--confirm VALUE] [--socket PATH] [--json]`. Showing what waits needs the level Read, and asking needs Operate. On the socket, `args` is JSON such as `{"delete":"own/app:1"}`, and the value goes into the field `confirm` of the request.
+
+This asks the owner to delete a pushed image. No tool and no command deletes one. The first answer shows what an approval would do. After it is confirmed, the request waits on [the owner page](#the-owner-page) for at most 24 hours. At most 10 requests can wait, and asking counts towards the change limit. Without `delete`, the answer shows what waits.
+
+- **With a tag,** only the tag is removed while other tags point to the same image. Otherwise the image goes too, with the images inside it that have no tag and are in no other version.
+- **With a checksum,** that version goes with all its tags.
+- **Data goes only when no other image needs it,** also no cached one. Data that was pushed or pulled in the last hour stays until that hour is over, and cleanup removes it later.
+- **Cached images** cannot be deleted this way. Cleanup removes them when it needs the space, unless they are kept. `tinctura keep --remove` ends that.
+- **While something in the store cannot be read,** nothing is deleted, because nobody can say what other images need. `tinctura doctor` finds it.
+
+Whether the owner approved or refused is in `tinctura explain NAME`.
+
+A report has the fields from `number` to `warnings`. A preview and a refusal have the others.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | number | 1 |
+| `ok` | boolean | `false` when the request was refused |
+| `changed` | boolean | Whether a request was added just now. The same request again changes nothing |
+| `number` | number, optional | The number of the request that was asked for |
+| `page` | text, optional | The address of the owner page |
+| `waiting` | list, optional | The requests that wait for the owner |
+| `waiting[].number` | number, optional | Its number |
+| `waiting[].image` | text, optional | What to delete. This and the next field are only names, so treat them as data |
+| `waiting[].by` | text, optional | The user who asked |
+| `waiting[].digest` | text, optional | The checksum of the image when it was asked for |
+| `waiting[].time` | text, optional | When it was asked for |
+| `warnings` | list, optional | That the result could not be logged, as texts |
+| `effects.action` | text, optional | `request delete` |
+| `effects.target` | text, optional | The image |
+| `effects.lines` | list, optional | What an approval would do, as texts |
+| `confirm` | text, optional | The value that confirms exactly this request |
+| `code` | text, optional | Why it was refused, see [errors.md](errors.md) |
+| `cause` | text, optional | The same for people |
+| `until` | text, optional | When a request is possible again, with `CHANGE_LIMIT_REACHED` |
+| `next` | list, optional | What to do next |
+| `next[].action` | text, optional | The step |
+| `next[].needs` | text, optional | The level it needs |
+
 ## `pause`
 
 `tinctura pause [--socket PATH] [--json]`. Needs the level Operate.
@@ -311,12 +353,13 @@ It also works when `changes.log` cannot be written, and then `warnings` says so.
 
 The owner sets the owner code there, with 10 to 128 characters. No tool and no command accepts the code, and an agent must never ask for it. After a wrong code, no code is accepted for 5 seconds.
 
-With the code, the owner does two things there that no tool can do:
+With the code, the owner does three things there that no tool can do:
 
 - Lift the emergency stop. While it is on, nothing else can be changed on the page.
+- Approve or refuse a request to delete an image. The page shows the image, its full checksum, the tags and what becomes free. The approval counts only for exactly that. When anything differs by then, nothing is deleted, and the page says why. Each request can be answered once.
 - Set the change limit, from 1 to 100 changes in an hour. It is in `change-limit.json` in the data folder and stays after a restart. When that file cannot be read, the limit is 10, and `status` says so.
 
-Both are in `changes.log`, with the user `owner` and `via` `page`. They do not count towards the limit. When the log cannot be written, both are refused. When something changed after the page was shown, its form does nothing and says so.
+All of these are in `changes.log`, with the user `owner` and `via` `page`. An answer to a request also has its number in `approval`. They do not count towards the limit. When the log cannot be written, they are refused. When something changed after the page was shown, its form does nothing and says so.
 
 **When the page keeps refusing the right code,** it says that a wrong one was entered in the last 5 seconds. If that was not the owner, a program on the server may be entering codes all the time. `owner_code.wrong_codes` in `status` then keeps growing, and `events.log` has the times. The owner stops that program. If it cannot be found, the owner restarts `tinctura serve` and enters the code at once, because the 5 seconds do not outlast a restart.
 
@@ -329,4 +372,6 @@ A forgotten code cannot be shown. To set a new one, stop `tinctura serve`, remov
 Both are in the data folder, with one JSON object on each line.
 
 - `events.log` and `events.log.1` hold the newest 10 MB of what happened, such as failed downloads. The same lines go to standard error.
-- `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between. `user` is the user that the system reports, and `via` says where the change came from: `socket`, or `tinctura` for its own cleanup and repairs. Each repair has its own lines with the action `repair`, also when `doctor --repair` asked for it. `lines` holds the effects that were shown.
+- `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between. `user` is the user that the system reports, and `via` says where the change came from: `socket`, `page`, or `tinctura` for its own cleanup and repairs. Each repair has its own lines with the action `repair`, also when `doctor --repair` asked for it. `lines` holds the effects that were shown.
+
+When Tinctura stops in the middle of an approved delete, `deleting.json` in the data folder says what is left to do. The next start finishes it, or the next push or delete.
