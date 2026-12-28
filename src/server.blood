@@ -10,6 +10,24 @@ pub struct Limits {
     idle_ms: u64 = 60_000,
 }
 
+/// What the server is doing, shared with whoever stops it.
+pub struct ServerState {
+    stopping: std.sync.WaitFlag,
+    /// Connections that are being served.
+    active: std.sync.Atomic<u64>,
+}
+
+pub fn ServerState.new() -> ServerState {
+    ServerState { stopping: std.sync.WaitFlag.new(), active: std.sync.Atomic.new<u64>(0) }
+}
+
+/// Takes no new connections, and waits at most `limit_ns` until the running requests are answered.
+pub fn ServerState.drain(state: ServerState, limit_ns: u64) needs { std.sys.Clock } {
+    state.stopping.notify_all()
+    let deadline = std.sys.Clock.now() + limit_ns
+    while state.active.load(.Acquire) > 0 && std.sys.Clock.now() < deadline { pause() }
+}
+
 const MAX_HEAD: u64 = 16384
 
 /// An open connection and what is needed to wait for it.
@@ -23,29 +41,32 @@ linear struct Conn {
 }
 
 /// Answers requests on `listener`, and does the work between requests, until the surrounding scope is cancelled.
-pub fn serve_on(listener: std.os.Fd, limits: Limits) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
-    let active = std.sync.Atomic.new<u64>(0)
+pub fn serve_on(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     // One worker more than there are places, so that there is always one to turn machines away.
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..=limits.connections { workers.push_linear(fork { work(listener, limits, active) }) }
+        for _ in 0..=limits.connections { workers.push_linear(fork { work(listener, limits, state) }) }
         workers.push_linear(fork { Site.work() })
         for _ in 0..MAX_DOWNLOADS { workers.push_linear(fork { Downloads.work() }) }
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move w => w.join_ok() }
     }
 }
 
-fn work(listener: std.os.Fd, limits: Limits, active: std.sync.Atomic<u64>) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+fn work(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     while !std.tasks.scope_cancelled() {
         let accepted = try std.sys.Net.accept(listener)
         match move accepted {
             .Ok(fd) => {
-                let has_place = active.fetch_add(1, .AcqRel) < limits.connections
+                if state.stopping.is_set() {
+                    std.sys.Net.close_quiet(move fd)
+                    return
+                }
+                let has_place = state.active.fetch_add(1, .AcqRel) < limits.connections
                 // A machine that is turned away must not take a place while it is being told.
-                if !has_place { let _ = active.fetch_sub(1, .AcqRel) }
+                if !has_place { let _ = state.active.fetch_sub(1, .AcqRel) }
                 // A broken connection only ends itself.
-                serve_connection(move fd, limits, has_place) ?? ()
-                if has_place { let _ = active.fetch_sub(1, .AcqRel) }
+                serve_connection(move fd, limits, state, has_place) ?? ()
+                if has_place { let _ = state.active.fetch_sub(1, .AcqRel) }
             }
             // Too many open files, for example. Wait a moment instead of trying again at once.
             .Err(_) => std.sys.Clock.sleep(std.time.millis(50)),
@@ -53,7 +74,7 @@ fn work(listener: std.os.Fd, limits: Limits, active: std.sync.Atomic<u64>) needs
     }
 }
 
-fn serve_connection(move fd: std.os.Fd, limits: Limits, has_place: bool) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+fn serve_connection(move fd: std.os.Fd, limits: Limits, state: ServerState, has_place: bool) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let conn = open_conn(move fd, limits.idle_ms * 1_000_000)?
     defer close_conn(move conn)
     if !has_place {
@@ -65,7 +86,7 @@ fn serve_connection(move fd: std.os.Fd, limits: Limits, has_place: bool) needs {
     loop {
         let deadline = std.sys.Clock.now() + limits.request_ms * 1_000_000
         let .Some((head, end)) = read_head(mut conn, mut rx, deadline)? else { return }
-        conn.keep_alive = head.keep_alive && head.content_length == 0 && !head.chunked
+        conn.keep_alive = head.keep_alive && head.content_length == 0 && !head.chunked && !state.stopping.is_set()
         let reply = answer(rx.view_of(), head)
         let sent = try send_reply(mut conn, reply, head.method == .Head)
         if reply.body is .Growing { download, .. } { Downloads.leave(download) }

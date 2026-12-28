@@ -10,7 +10,7 @@
 
 A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: early development.** There is nothing to install yet. [The first test](docs/proof.md) passed, and the image store works. Next is pulling images.
+> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet. Next is storing images that you push.
 
 ## What it will do
 
@@ -23,6 +23,19 @@ Tinctura keeps copies of the images you pull and stores the ones you build, so y
 - Find and repair its own faults with `tinctura doctor`
 
 An agent does the work. Tinctura itself enforces what that agent may do, and deleting an image, adding a login or upgrading needs the owner's approval.
+
+## Try it
+
+Build it with [Blood 0.0.25](https://github.com/anomalyco/blood/releases/tag/v0.0.25), then start it:
+
+```sh
+blood build tinctura.main -o target/tinctura
+target/tinctura serve --data ./data
+docker pull 127.0.0.1:5000/library/alpine
+docker pull 127.0.0.1:5000/ghcr.io/astral-sh/uv
+```
+
+Only this computer can connect, unless you add `--listen ADDRESS:PORT`. There are no logins yet: everyone who can reach that address can pull. The store only grows for now, so use it only for testing. [Errors](docs/errors.md) explains every error code.
 
 ## Who it is for
 
@@ -40,9 +53,11 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 
 | | x86-64 | arm64 | Limit |
 |---|---|---|---|
-| Program on Linux | 0.33 MB | 0.27 MB | 20 MB |
+| Program on Linux | 2.1 MB | 1.8 MB | 20 MB |
+| Memory when idle | 6.2 MB | 5.7 MB | 50 MB |
+| Highest memory use while Docker and k3s pull | 11.4 MB | 10.2 MB | 67 MB |
 
-Measured on 2026-12-27, after build plan 1. Every check on GitHub prints the current size.
+Measured on GitHub's machines on 2026-12-27, at the end of build plan 2. Every check on GitHub prints the current size, and [the pull test](tools/pull-test.sh) prints the memory use.
 
 ## Documents
 
@@ -51,6 +66,7 @@ Measured on 2026-12-27, after build plan 1. Every check on GitHub prints the cur
 | [Design](docs/design.md) | The goal, the choices made and what was left out |
 | [Build plan 1](docs/plans/1-proof-and-image-store.md) | The first of five plans, done: the test and the image store |
 | [Build plan 2](docs/plans/2-pull-and-cache.md) | The second: pull images through Tinctura, also offline |
+| [Errors](docs/errors.md) | Every error code, its cause and its repair |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |
 | [Rules](RULES.md) | The rules this project follows, and its exceptions |
 | [AGENTS.md](AGENTS.md) | Instructions for agents working on the code |

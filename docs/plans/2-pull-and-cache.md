@@ -325,16 +325,16 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
 
 ## Task 8: `tinctura serve`, with real Docker and k3s
 
-**Creates:** `tools/pull-test.sh`, `.github/workflows/pull.yml`. **Changes:** `src/main.blood`, `src/main_tests.blood`, `README.md`, `docs/errors.md` (new)
+**Creates:** `src/serve.blood`, `src/serve_tests.blood`, `tools/pull-test.sh`, `tools/check-errors.sh`, `.github/workflows/pull.yml`. **Changes:** `src/main.blood`, `src/main_tests.blood`, `README.md`, `docs/errors.md` (new)
 
-- [ ] **Step 1: Write the command** `tinctura serve --data DIR [--listen ADDRESS:PORT]` and its tests:
+- [x] **Step 1: Write the command** `tinctura serve --data DIR [--listen ADDRESS:PORT]` and its tests:
    - It creates the data folder if needed, takes the lock, and stops with `STORE_IN_USE` if it cannot.
    - At start it removes unfinished saves. It holds the lock, so none of them can be in use.
    - It logs one JSON line per event to standard error: start, stop, download, saved image served because upstream failed, and errors. Text from outside is escaped.
    - On an interrupt or stop signal it takes no new connections and gives running ones 5 seconds.
 - [ ] **Step 2: Delete `blood-lint.json`.** Everything in the store except `list_tags` is used now. If `list_tags` still fails the lint, ask the owner whether to remove it until plan 3 needs it.
-- [ ] **Step 3: Write `docs/errors.md`** with every code, its cause and its repair. A test checks that no code is missing.
-- [ ] **Step 4: Write `tools/pull-test.sh`** and run it on GitHub’s Ubuntu machines, x86-64 and arm64. Pin the versions and checksums of everything it downloads. Tinctura runs as its own user, so its internet can be cut with a firewall rule for that user alone.
+- [x] **Step 3: Write `docs/errors.md`** with every code, its cause and its repair. A test checks that no code is missing.
+- [x] **Step 4: Write `tools/pull-test.sh`** and run it on GitHub’s Ubuntu machines, x86-64 and arm64. Pin the versions and checksums of everything it downloads. Tinctura runs as its own user, so its internet can be cut with a firewall rule for that user alone.
 
 | Check | Passes when |
 |---|---|
@@ -345,8 +345,8 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
 | k3s offline | After removing the images from k3s and cutting Tinctura’s internet, both pods start again |
 | Memory | The peak stays under 64 MB during all of this. Idle memory is recorded, with the limit of 50 MB beside it |
 
-- [ ] **Step 5: Run** `tools/check.sh` and `tools/pull-test.sh`. Expected: both exit 0 on both processors.
-- [ ] **Step 6: Commit** as `feat: add the serve command`.
+- [x] **Step 5: Run** `tools/check.sh` and `tools/pull-test.sh`. Expected: both exit 0 on both processors.
+- [x] **Step 6: Commit** as `feat: add the serve command`.
 
 `pull.yml` runs when started by hand and on changes to `src/` or itself, not on every pull request, because it uses up Docker Hub pulls.
 
@@ -354,11 +354,11 @@ Four tasks of the server do the downloads, one at a time each, and write to the 
 
 Plan 3 can be written when all of these are true:
 
-- [ ] `tools/check.sh` and `tools/pull-test.sh` pass on x86-64 and arm64
-- [ ] A second agent, which did not write the code, has written at least ten hidden tests for pulling and caching, and they pass (B3)
-- [ ] The program size and idle memory are recorded in the README, with their limits
-- [ ] The owner has pulled an image through Tinctura with the internet unplugged
-- [ ] The G1 exception was looked at again
+- [x] `tools/check.sh` and `tools/pull-test.sh` pass on x86-64 and arm64
+- [x] A second agent, which did not write the code, has written at least ten hidden tests for pulling and caching, and they pass (B3)
+- [x] The program size and idle memory are recorded in the README, with their limits
+- [x] The owner has pulled an image through Tinctura with the internet unplugged
+- [x] The G1 exception was looked at again
 
 ## Not in this plan, on purpose
 
