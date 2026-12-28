@@ -54,7 +54,7 @@ pub fn error_reply(status: u16, standard: str, code: str, message: str, move nex
 }
 
 fn not_supported() -> Reply {
-    error_reply(405, "UNSUPPORTED", "NOT_SUPPORTED", "Tinctura can only be pulled from, for now", Step { action: "pull only", needs: "read" })
+    error_reply(405, "UNSUPPORTED", "NOT_SUPPORTED", "Tinctura does not support this kind of request", Step { action: "pull or push only", needs: "read" })
 }
 
 fn push_not_allowed() -> Reply {
@@ -108,6 +108,7 @@ fn reason(status: u16) -> str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Content Too Large",
         416 => "Range Not Satisfiable",
         429 => "Too Many Requests",
         500 => "Internal Server Error",

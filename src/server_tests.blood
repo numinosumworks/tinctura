@@ -39,6 +39,17 @@ fn ask(port: u16, text: str) -> str needs { std.sys.Net } fails { std.sys.IoErro
 
 fn request(method: str, path: str) -> str { "$method $path HTTP/1.1\r\nHost: tinctura\r\nConnection: close\r\n\r\n" }
 
+/// Answers requests on `listener`, also pushes, and does the work between requests, until the
+/// surrounding scope is cancelled.
+fn serve_on(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let connections = fork { accept_on(listener, true, limits, state) }
+        let between = fork { work_between() }
+        connections.join_ok()
+        between.join_ok()
+    }
+}
+
 /// Runs `body` with the port of a running server and returns what it returns.
 fn with_server<R>(limits: Limits, body: |u16| -> Result<R, std.sys.IoError>) -> R needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
     let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?

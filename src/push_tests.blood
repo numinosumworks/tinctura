@@ -288,3 +288,184 @@ test "a full disk ends the push" {
         }
     }
 }
+
+/// Pushes `data` as a manifest in two pieces, to a tag or a checksum.
+fn push_manifest(target: str, data: str, content_type: str) -> Reply needs { Catalog, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let req = push_request(.Put, "/v2/$target", .None)
+    req.content_type = content_type.clone()
+    let bytes = std.bytes.of_str(data)
+    let half = bytes.len() / 2
+    let at: u64 = 0
+    manifest_push_reply("/data", req) { =>
+        at += 1
+        if at == 1 { return .Ok(.Some(bytes.slice(0, half))) }
+        if at == 2 { return .Ok(.Some(bytes.slice(half, bytes.len()))) }
+        .Ok(.None)
+    }
+}
+
+fn has_code(reply: Reply, code: str) -> bool {
+    let .Bytes { data } = reply.body else { return false }
+    std.text.from_utf8_lossy(data).contains("\"code\":\"$code\"")
+}
+
+fn tag_now(tag: str) -> str needs { std.sys.Fs } {
+    let d = (try read_tag("/data", "own/app", tag)).ok()
+    if d is .Some(found) { found.to_text() } else { "" }
+}
+
+const OCI_IMAGE: str = "application/vnd.oci.image.manifest.v1+json"
+const OCI_INDEX: str = "application/vnd.oci.image.index.v1+json"
+
+test "push then pull" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        provide { Registry.False(no_upstream()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+            let index = index_of("v1")
+            let wanted: Vec<(str, str, str)> = []
+            for cpu in "amd64 arm64 riscv64".split(" ") {
+                let manifest = image_files("v1", cpu)[3].clone()
+                wanted.push((Digest.of(manifest).to_text(), OCI_IMAGE.clone(), manifest))
+            }
+            wanted.push(("1", OCI_IMAGE.clone(), image_files("v1", "amd64")[3].clone()))
+            wanted.push(("all", OCI_INDEX.clone(), index))
+            let answers = with_server(Limits {}, { port => try {
+                for cpu in "amd64 arm64 riscv64".split(" ") {
+                    for file in image_files("v1", cpu).slice(0, 3) {
+                        let address = header_of(ask(port, "POST /v2/own/app/blobs/uploads/ HTTP/1.1\r\nHost: a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")?, "Location")
+                        ask(port, "PUT $address?digest=${Digest.of(file).to_text()} HTTP/1.1\r\nHost: a\r\nContent-Length: ${file.len()}\r\nConnection: close\r\n\r\n$file")?
+                    }
+                }
+                let answers: Vec<(str, str)> = []
+                for (reference, kind, data) in wanted {
+                    let pushed = ask(port, "PUT /v2/own/app/manifests/$reference HTTP/1.1\r\nHost: a\r\nContent-Type: $kind\r\nContent-Length: ${data.len()}\r\nConnection: close\r\n\r\n$data")?
+                    answers.push((pushed, ask(port, request("GET", "/v2/own/app/manifests/$reference"))?))
+                }
+                answers
+            } })?
+            for i in 0..wanted.len() {
+                let d = Digest.of(wanted[i].2).to_text()
+                assert status_of(answers[i].0) == "201" && header_of(answers[i].0, "Docker-Content-Digest") == d
+                assert header_of(answers[i].0, "Location") == "/v2/own/app/manifests/$d"
+                assert status_of(answers[i].1) == "200" && body_of(answers[i].1) == wanted[i].2
+                assert header_of(answers[i].1, "Content-Type") == wanted[i].1
+            }
+        }
+    }
+}
+
+test "an incomplete image is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Catalog.Files("/data") } {
+        let old = save_version("/data", "old")?
+        Catalog.add("own/app", .Some("1"), old)?
+        let new = image_files("new", "amd64")
+        for missing in 0..3 {
+            for i in 0..3 { if i != missing { let _ = save_bytes("/data", "u$i", new[i])? } }
+            let part = blob_path("/data", Digest.of(new[missing]))
+            std.sys.Fs.remove(part) ?? ()
+            let refused = push_manifest("own/app/manifests/1", new[3], OCI_IMAGE)
+            assert refused.status == 400 && has_code(refused, "PARTS_MISSING")
+            assert tag_now("1") == old.to_text() && !has_blob("/data", Digest.of(new[3]))?
+        }
+        // Of three processors, one is missing, or one has a manifest without its layers.
+        let cpus = "amd64 arm64 riscv64".split(" ")
+        for cpu in cpus.slice(0, 2) { for file in image_files("new", cpu) { let _ = save_bytes("/data", "u", file)? } }
+        assert has_code(push_manifest("own/app/manifests/1", index_of("new"), OCI_INDEX), "PARTS_MISSING")
+        let _ = save_bytes("/data", "u", image_files("new", "riscv64")[3])?
+        assert has_code(push_manifest("own/app/manifests/1", index_of("new"), OCI_INDEX), "PARTS_MISSING")
+        assert tag_now("1") == old.to_text()
+        for file in image_files("new", "riscv64") { let _ = save_bytes("/data", "u", file)? }
+        assert push_manifest("own/app/manifests/1", index_of("new"), OCI_INDEX).status == 201
+    }
+}
+
+test "a bad manifest is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Catalog.Files("/data") } {
+        let files = image_files("v1", "amd64")
+        for file in files.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
+        let good = files[3].clone()
+        let before = count_files("/data")?
+        let bad: Vec<(str, str)> = [
+            ("not json", OCI_IMAGE.clone()),
+            ("", OCI_IMAGE.clone()),
+            ("{\"mediaType\":\"unknown/kind\",${good[1..good.len()]}", ""),
+            (good.clone(), OCI_INDEX.clone()),
+            (good.clone(), "text/plain"),
+            (good.replace("\"size\":${files[1].len()}", "\"size\":999"), OCI_IMAGE.clone()),
+        ]
+        for (data, kind) in bad {
+            let refused = push_manifest("own/app/manifests/1", data, kind)
+            assert refused.status == 400 && has_code(refused, "MANIFEST_NOT_USABLE")
+        }
+        let other = push_manifest("own/app/manifests/${Digest.of("other").to_text()}", good, OCI_IMAGE)
+        assert other.status == 400 && has_code(other, "CHECKSUM_MISMATCH")
+        assert has_code(push_manifest("library/app/manifests/1", good, OCI_IMAGE), "NAME_NOT_OWN")
+        for target in ["own/app/manifests/..", "own/../app/manifests/1", "own/app/manifests/sha256:x"] {
+            assert push_manifest(target, good, OCI_IMAGE).status == 400
+        }
+        assert count_files("/data")? == before && tag_now("1") == ""
+        assert push_manifest("own/app/manifests/1", good, "").status == 201
+    }
+}
+
+test "a large manifest is refused" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Catalog.Files("/data") } {
+        let files = image_files("v1", "amd64")
+        for file in files.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
+        let largest = "${files[3]}${std.text.repeat(" ", 4194304 - files[3].len())}"
+        let refused = push_manifest("own/app/manifests/1", "$largest ", OCI_IMAGE)
+        assert refused.status == 413 && has_code(refused, "MANIFEST_TOO_LARGE") && tag_now("1") == ""
+        assert push_manifest("own/app/manifests/1", largest, OCI_IMAGE).status == 201
+    }
+}
+
+test "pushing a tag again" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere, Catalog.Files("/data") } {
+        for version in ["v1", "v2"] {
+            let files = image_files(version, "amd64")
+            for file in files.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
+            assert push_manifest("own/app/manifests/1", files[3], OCI_IMAGE).status == 201
+            assert tag_now("1") == Digest.of(files[3]).to_text()
+        }
+        let old = image_files("v1", "amd64")[3].clone()
+        let reply = own_reply("/data", .Manifest { name: "own/app", digest: Digest.of(old) }, .None)?
+        assert reply.status == 200 && reply.body is .Bytes { data } && std.text.from_utf8_lossy(data) == old
+    }
+}
+
+test "power loss while an image becomes visible" {
+    let old = image_files("old", "amd64")
+    let new = image_files("new", "amd64")
+    let kept_old: u64 = 0
+    let has_new: u64 = 0
+    // The two images take the first writes. The later ones belong to the push.
+    for eio_at in 100..=500 {
+        for seed in 0..4 {
+            provide { std.sim.SimDisk, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
+                provide { std.sys.SimFs, Catalog.Files("/data") } {
+                    for file in old.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
+                    for file in new.slice(0, 3) { let _ = save_bytes("/data", "u", file)? }
+                    assert push_manifest("own/app/manifests/1", old[3], OCI_IMAGE).status == 201
+                }
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at, space: 0 })
+                let is_pushed = provide { std.sys.SimFs, Catalog.Files("/data") } { push_manifest("own/app/manifests/1", new[3], OCI_IMAGE).status == 201 }
+                std.sim.Disk.crash(seed)
+                std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 0, space: 0 })
+                provide { std.sys.SimFs } {
+                    let now = tag_now("1")
+                    let is_new = now == Digest.of(new[3]).to_text()
+                    assert is_new || (now == Digest.of(old[3]).to_text() && !is_pushed)
+                    for i in 0..4 {
+                        let file = if is_new { new[i] } else { old[i] }
+                        assert stored_text(file) == file
+                    }
+                    if is_new { has_new += 1 } else { kept_old += 1 }
+                }
+            }
+        }
+    }
+    // Shows that the faults hit the push both before and after the tag moved.
+    assert kept_old > 0 && has_new > 0
+}

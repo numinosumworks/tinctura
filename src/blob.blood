@@ -77,6 +77,17 @@ pub fn Save.commit(move s: Save, want: Digest) -> u64 needs { std.sys.Fs } fails
     size
 }
 
+/// Saves `data` in one step. When this returns, it survives power loss.
+fn save_whole(root: str, data: [u8], d: Digest) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, DigestMismatch } {
+    let save = begin_save(root, std.enc.hex_str(std.sys.Random.bytes(16)?))?
+    let written = try save.append(data)
+    if written is .Err(e) {
+        save.abort() ?? ()
+        fail e
+    }
+    let _ = save.commit(d)?
+}
+
 /// Ends the save and removes the unfinished file.
 pub fn Save.abort(move s: Save) needs { std.sys.Fs } fails { std.sys.IoError } {
     let Save { upload, fd, .. } = move s

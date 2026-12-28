@@ -1,0 +1,131 @@
+namespace tinctura
+
+/// A list that a machine can ask for.
+enum List { Tags { name: str }, Referrers { name: str, subject: str } }
+
+/// One entry in the list of referrers.
+@derive(std.Json)
+struct Referrer {
+    mediaType: str,
+    digest: str,
+    size: u64,
+    @std.Json(omit_empty)
+    artifactType: str,
+    @std.Json(omit_empty)
+    annotations: Option<Map<str, str>>,
+}
+
+@derive(std.Json)
+struct Annotated { annotations: Option<Map<str, str>> }
+
+@derive(std.Json)
+struct TagList { name: str, tags: Vec<str> }
+
+/// An answer with referrers continues on a next page above this size.
+const PAGE_BYTES: u64 = 1_000_000
+
+/// Reads `/v2/<name>/tags/list` or `/v2/<name>/referrers/<checksum>`. Nothing is checked yet.
+fn read_list(path: str) -> Option<List> {
+    let parts = path.split("/")
+    let n = parts.len()
+    if n < 5 || parts[0] != "" || parts[1] != "v2" { return .None }
+    let name = std.text.join(parts.slice(2, n - 2), "/")
+    if parts[n - 2] == "tags" && parts[n - 1] == "list" { return .Some(.Tags { name }) }
+    if parts[n - 2] == "referrers" { return .Some(.Referrers { name, subject: parts[n - 1].clone() }) }
+    .None
+}
+
+fn list_reply(root: str, req: Request, list: List) -> Reply needs { Catalog, Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InvalidName, UpstreamNotAllowed } {
+    match list {
+        .Tags { name } => tags_reply(root, req, name)?,
+        .Referrers { name, subject } => {
+            let d = try { Digest.parse(subject)? } catch { InvalidDigest { text } => fail InvalidName { text } }
+            // Without this list, clients look for a tag that is named after the checksum.
+            if !(read_name(name, req.ns)? is .Own { .. }) { return not_found("NAME_UNKNOWN", "The list for $name") }
+            referrers_reply(root, req, name, d)
+        }
+    }
+}
+
+/// Answers with the stored tags, sorted without looking at capitals, as the standard wants.
+fn tags_reply(root: str, req: Request, name: str) -> Reply needs { std.sys.Fs } fails { std.sys.IoError, InvalidName, UpstreamNotAllowed } {
+    let stored = match read_name(name, req.ns)? {
+        .Own { name: own } => own.clone(),
+        .Cached { image } => image.stored(),
+    }
+    let all = list_tags(root, stored)?
+    if all.is_empty() && !std.sys.Fs.exists("$root/${record_folder(stored)}")? { return not_found("NAME_UNKNOWN", name) }
+    all.sort_by() { a, b => compare_tags(a, b) }
+    if query_value(req, "last") is .Some(last) { all = all.filter { tag => compare_tags(tag, last) == .Greater } }
+    let next = ""
+    if query_value(req, "n") is .Some(text) {
+        let n = try { std.num.parse_u64(text)? } catch { std.Malformed { .. } | std.Overflow { .. } => fail InvalidName { text } }
+        if n < all.len() {
+            all = all.slice(0, n)
+            // Tags have no characters that an address has to encode.
+            if n > 0 { next = "Link: </v2/$name/tags/list?n=$n&last=${all[n - 1]}>; rel=\"next\"\r\n" }
+        }
+    }
+    let reply = json_reply(200, std.json.encode(TagList { name: name.clone(), tags: all }))
+    reply.headers.push(next)
+    reply
+}
+
+/// Tags that differ only in capitals still need a fixed order, or a page could skip one.
+fn compare_tags(a: str, b: str) -> Ordering {
+    let order = std.bytes.cmp(std.bytes.of_str(std.text.ascii_lower_str(a)), std.bytes.of_str(std.text.ascii_lower_str(b)))
+    if order != .Equal { return order }
+    std.bytes.cmp(std.bytes.of_str(a), std.bytes.of_str(b))
+}
+
+/// Answers with the images of `name` that say they belong to `subject`, such as signatures.
+fn referrers_reply(root: str, req: Request, name: str, subject: Digest) -> Reply needs { Catalog, Log, std.sys.Fs, std.sys.Clock } {
+    let kind = query_value(req, "artifactType") ?? ""
+    let last = query_value(req, "last") ?? ""
+    let texts = Catalog.referrers(name, subject).map { d => d.to_text() }
+    texts.sort()
+    let rows: Vec<str> = []
+    let size: u64 = 0
+    let page_end = ""
+    let next = ""
+    for text in texts {
+        if std.bytes.cmp(std.bytes.of_str(text), std.bytes.of_str(last)) != .Greater { continue }
+        let found = try { read_referrer(root, Digest.parse(text)?)? } catch {
+            // The other images are still worth listing.
+            _ => {
+                log_damaged("$name@$text")
+                continue
+            }
+        }
+        if kind != "" && found.artifactType != kind { continue }
+        let row = std.json.encode(found)
+        if !rows.is_empty() && size + row.len() > PAGE_BYTES {
+            next = "Link: </v2/$name/referrers/${subject.to_text()}?last=$page_end"
+            if kind != "" {
+                next.push("&artifactType=")
+                std.enc.push_percent(mut next, kind, .Component)
+            }
+            next.push(">; rel=\"next\"\r\n")
+            break
+        }
+        size += row.len()
+        rows.push(row)
+        page_end = text.clone()
+    }
+    let headers = "Content-Type: application/vnd.oci.image.index.v1+json\r\n$next"
+    if kind != "" { headers.push("OCI-Filters-Applied: artifactType\r\n") }
+    let index = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.index.v1+json\",\"manifests\":[${std.text.join(rows, ",")}]}"
+    Reply { status: 200, headers, body: .Bytes { data: std.bytes.of_str(index) } }
+}
+
+fn read_referrer(root: str, d: Digest) -> Referrer needs { std.sys.Fs } fails { std.sys.IoError, BadManifest, NotStored, std.json.Bad } {
+    let kind = stored_references(root, d)?.artifact_type
+    let data = std.sys.Fs.read(blob_path(root, d))?
+    Referrer {
+        mediaType: media_type(data)?,
+        digest: d.to_text(),
+        size: data.len(),
+        artifactType: kind,
+        annotations: std.json.decode_bytes<Annotated>(data)?.annotations,
+    }
+}

@@ -10,7 +10,10 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `INVALID_NAME` | The request is not a valid registry request | Check the name |
 | `INVALID_RANGE` | A machine asked for a part of a layer that does not exist | Pull again |
 | `NAME_NOT_OWN` | A pushed image has a name that does not start with `own/` | Use a name such as `127.0.0.1:5000/own/app` |
-| `NOT_SUPPORTED` | A machine tried to push or delete. Tinctura can only be pulled from, for now | Pull only |
+| `MANIFEST_NOT_USABLE` | A pushed manifest is not a manifest, is of an unknown kind, or says something that is not true | Build the image again |
+| `MANIFEST_TOO_LARGE` | A pushed manifest has more than 4 MiB | Use fewer layers or labels |
+| `NOT_SUPPORTED` | A machine tried something else than pulling and pushing, such as deleting | Pull or push only |
+| `PARTS_MISSING` | A pushed manifest names a layer, configuration or processor that is not stored | Push the whole image |
 | `TOO_MANY_UPLOADS` | 64 uploads are unfinished. Each is removed after an hour without data | Try again later |
 | `UPLOAD_NOT_FOUND` | The upload does not exist, was removed after an hour without data, or was lost because Tinctura restarted | Push again |
 | `UPLOAD_OUT_OF_ORDER` | A piece does not continue where the last one ended, or another request is still sending to this upload | Ask where to continue, or push again |
@@ -48,4 +51,4 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 
 A machine that pulls or pushes receives two codes. `code` is one from the [registry standard](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#error-codes), such as `NAME_UNKNOWN`, so that Docker and k3s understand it. `detail.code` is one from the tables above.
 
-`BLOB_UNKNOWN`, `BLOB_UPLOAD_INVALID`, `BLOB_UPLOAD_UNKNOWN`, `DIGEST_INVALID`, `MANIFEST_UNKNOWN`, `NAME_INVALID` and `NAME_UNKNOWN` belong to the standard.
+`BLOB_UNKNOWN`, `BLOB_UPLOAD_INVALID`, `BLOB_UPLOAD_UNKNOWN`, `DIGEST_INVALID`, `MANIFEST_BLOB_UNKNOWN`, `MANIFEST_INVALID`, `MANIFEST_UNKNOWN`, `NAME_INVALID` and `NAME_UNKNOWN` belong to the standard.
