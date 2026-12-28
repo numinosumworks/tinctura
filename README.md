@@ -10,7 +10,7 @@
 
 A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet. Next is storing images that you push.
+> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. Next is staying under a disk limit.
 
 ## What it will do
 
@@ -35,7 +35,18 @@ docker pull 127.0.0.1:5000/library/alpine
 docker pull 127.0.0.1:5000/ghcr.io/astral-sh/uv
 ```
 
-Only this computer can connect, unless you add `--listen ADDRESS:PORT`. There are no logins yet: everyone who can reach that address can pull. The store only grows for now, so use it only for testing. [Errors](docs/errors.md) explains every error code.
+Push your own images under a name that starts with `own/`, on the server itself:
+
+```sh
+docker tag my-app 127.0.0.1:5000/own/my-app:1
+docker push 127.0.0.1:5000/own/my-app:1
+```
+
+Podman needs `podman push --tls-verify=false`, because there is no encryption.
+
+Only this computer can connect, unless you add `--listen ADDRESS:PORT` with an address of the server, such as `192.168.1.5:5000`. There are no logins yet. **Everyone who can reach that address can pull,** also the images you pushed. **Everything that runs on the server can push,** also a tunnel or proxy there. With `--listen 0.0.0.0:5000`, nobody can push.
+
+The store only grows for now, so use it only for testing. [Errors](docs/errors.md) explains every error code.
 
 ## Who it is for
 

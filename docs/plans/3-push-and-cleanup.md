@@ -224,7 +224,7 @@ The server reads a body only when the answer needs it, piece by piece, as [decis
 | Request | Answer |
 |---|---|
 | `POST /v2/<name>/blobs/uploads/` | 202 and the address of a new upload |
-| The same with `?digest=` | 202 as well. The standard allows it, and clients then send the data with `PUT` |
+| The same with `?digest=` | 201 if the layer is stored, otherwise 202. The standard allows it, and clients then send the data with `PUT` |
 | The same with `?mount=<checksum>&from=<name>` | 201 if the layer is stored, otherwise 202 |
 | `PATCH <upload>` | 202 and `Range`. A `Content-Range` that does not continue where the last piece ended gives 416 |
 | `GET <upload>` | 204 and `Range` |
@@ -283,9 +283,9 @@ An upload’s number is made from 128 random bits and looked up in memory. It is
 
 **Creates:** `tools/conformance.sh`, `tools/push-test.sh`, `.github/workflows/conformance.yml`, `.github/workflows/push.yml`. **Changes:** `README.md`, `docs/errors.md`
 
-- [ ] **Step 1: Write `tools/conformance.sh`.** It gets the official tests at commit `a139cc423184af6078077b9b7ee336eddbd03f8f` (version 1.1.1), builds them with the machine’s Go, starts Tinctura and runs the pull, push and content discovery categories with the names `own/test/one` and `own/test/two`. Go checks the tests’ own packages with their `go.sum`. None of this becomes part of Tinctura.
-- [ ] **Step 2: Do not trust a green result alone.** The script reads `junit.xml` and fails when a test failed, when fewer tests ran than expected, or when one was skipped that is not on a short list in the script. Only the delete category and the optional automatic mounting may be on that list.
-- [ ] **Step 3: Write `tools/push-test.sh`** for GitHub’s Ubuntu machines, as in plan 2.
+- [x] **Step 1: Write `tools/conformance.sh`.** It gets the official tests at commit `a139cc423184af6078077b9b7ee336eddbd03f8f` (version 1.1.1), builds them with the machine’s Go, starts Tinctura and runs the pull, push and content discovery categories with the names `own/test/one` and `own/test/two`. Go checks the tests’ own packages with their `go.sum`. None of this becomes part of Tinctura.
+- [x] **Step 2: Do not trust a green result alone.** The script reads `junit.xml` and fails when a test failed, when fewer tests ran than expected, or when one was skipped that is not on a short list in the script. Only the delete category, the optional automatic mounting and three tests that can never run together with their counterpart may be on that list.
+- [x] **Step 3: Write `tools/push-test.sh`** for GitHub’s Ubuntu machines, as in plan 2.
 
 | Check | Passes when |
 |---|---|
@@ -297,9 +297,9 @@ An upload’s number is made from 128 random bits and looked up in memory. It is
 | Kill during a push | Tinctura is killed halfway through a push. After a restart nothing half is visible, and pushing again works |
 | Memory | The peak stays under 64 MB while a 1 GB layer is pushed |
 
-- [ ] **Step 4: Run** both on x86-64 and arm64. The official tests run on every pull request, because they need no Docker Hub pulls. Expected: exit 0.
-- [ ] **Step 5: Commit** as `test: run the official registry tests`.
-- [ ] **Step 6: Stop and show the owner the results.**
+- [x] **Step 4: Run** both on x86-64 and arm64. The official tests run on every pull request, because they need no Docker Hub pulls. Expected: exit 0.
+- [x] **Step 5: Commit** as `test: run the official registry tests`.
+- [x] **Step 6: Stop and show the owner the results.**
 
 ## Task 6: The disk limit and cleanup
 

@@ -177,3 +177,11 @@ test "a layer is not served as a manifest" {
         }
     }
 }
+
+test "a tag that cannot exist is not found" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Registry.False(no_upstream()), Downloads.Live("/does/not/exist"), Catalog.Files("/does/not/exist"), Site.Cache("/does/not/exist") } {
+        let answers = ask_store("", [("GET", "/v2/own/app/manifests/.INVALID", ""), ("HEAD", "/v2/app/manifests/.INVALID", ""), ("GET", "/v2/own/app/manifests/", ""), ("GET", "/v2/own/App/manifests/.INVALID", ""), ("GET", "/v2/own/app/manifests/sha256:x", "")])?
+        assert answers.map { a => status_of(a) } == ["404", "404", "400", "400", "400"]
+        assert answers[0].contains("\"code\":\"MANIFEST_UNKNOWN\"")
+    }
+}

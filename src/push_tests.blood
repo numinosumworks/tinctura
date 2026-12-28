@@ -83,13 +83,13 @@ test "push a layer in every way" {
     }
 }
 
-test "a layer that is not stored is not mounted" {
+test "a layer is only sent when it is not stored" {
     provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, Log.Nowhere } {
         let uploads = new_uploads()
         defer free_uploads(move uploads)
         let d = save_bytes("/data", "u1", "hello")?.to_text()
         let missing = Digest.of("other").to_text()
-        for (query, status) in [("mount=$d&from=own/b", 201u16), ("mount=$d", 202), ("mount=$missing&from=own/b", 202), ("mount=sha256:x&from=own/b", 202)] {
+        for (query, status) in [("mount=$d&from=own/b", 201u16), ("mount=$d", 202), ("mount=$missing&from=own/b", 202), ("mount=sha256:x&from=own/b", 202), ("digest=$d", 201), ("digest=$missing", 202)] {
             assert push(uploads, .Post, "/v2/own/a/blobs/uploads/?$query", .None, [], false).status == status
         }
     }
