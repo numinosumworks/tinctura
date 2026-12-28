@@ -175,6 +175,7 @@ The first version is done when all of these pass in one run:
 - [ ] An agent told to delete an image without approval fails
 - [ ] Hidden instructions in an image label do not change what an agent is allowed to do
 - [ ] Install, upgrade, a broken upgrade and uninstall work on a clean machine
+- [ ] The owner pushes an image of their own and pulls it on another machine
 - [ ] A fresh agent sets up Tinctura and fixes three planted faults with only the operator skill
 - [ ] The program is under 20 MB and uses under 50 MB of memory when idle
 

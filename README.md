@@ -73,9 +73,9 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 | | x86-64 | arm64 | Limit |
 |---|---|---|---|
 | Program on Linux | 2.4 MB | 2.1 MB | 20 MB |
-| Memory when idle | 6.8 MB | 6.5 MB | 50 MB |
-| Highest memory use while Docker and k3s pull | 12.0 MB | 10.8 MB | 67 MB |
-| Highest memory use while pushing and cleaning up | 17.2 MB | 17.4 MB | 67 MB |
+| Memory when idle | 6.9 MB | 6.2 MB | 50 MB |
+| Highest memory use while Docker and k3s pull | 11.6 MB | 10.9 MB | 67 MB |
+| Highest memory use while pushing and cleaning up | 17.5 MB | 17.2 MB | 67 MB |
 
 Measured on GitHub's machines on 2026-12-28, at the end of build plan 3. Every check on GitHub prints the current size, and [the pull test](tools/pull-test.sh) and [the push test](tools/push-test.sh) print the memory use.
 
@@ -86,7 +86,7 @@ Measured on GitHub's machines on 2026-12-28, at the end of build plan 3. Every c
 | [Design](docs/design.md) | The goal, the choices made and what was left out |
 | [Build plan 1](docs/plans/1-proof-and-image-store.md) | The first of five plans, done: the test and the image store |
 | [Build plan 2](docs/plans/2-pull-and-cache.md) | The second, done: pull images through Tinctura, also offline |
-| [Build plan 3](docs/plans/3-push-and-cleanup.md) | The third: store images you push, and stay under a disk limit |
+| [Build plan 3](docs/plans/3-push-and-cleanup.md) | The third, done: store images you push, and stay under a disk limit |
 | [Errors](docs/errors.md) | Every error code, its cause and its repair |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |
 | [Rules](RULES.md) | The rules this project follows, and its exceptions |
