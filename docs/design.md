@@ -94,7 +94,7 @@ The agent gets eight tools built around tasks, and each one is also a command wi
 | `explain` | Why a pull failed or an image was removed | Read |
 | `doctor` | Find faults. With `--repair`, fix the safe ones | Read, repair is Operate |
 | `keep` | Set the goal: which images stay offline and how much disk to use | Operate |
-| `connect` | Point Docker or k3s on a machine to Tinctura (build plan 5) | Operate |
+| `connect` | Point Docker or k3s to Tinctura, on the machine itself (build plan 5). A command for an administrator, not a tool for agents | Owner |
 | `report` | Collect everything about a fault in one local file, without secrets | Read, sending it needs the owner |
 | `request` | Ask the owner for a delete, a login or an upgrade | Owner |
 

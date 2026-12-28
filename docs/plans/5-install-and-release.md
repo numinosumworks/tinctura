@@ -2,7 +2,7 @@
 
 2026-12-28 · Miguel Martens
 
-**Status: draft.** [Plan 4](4-agent-interface.md) says that this plan can be written when plan 4 is done. This draft only collects the decisions early. Nothing here is built before plan 4 is done, the owner has answered the questions below, and the plan was checked against the finished code.
+**Start when [plan 4](4-agent-interface.md) is done.** The plan was checked against the code of plan 4 up to Task 9.
 
 **For agentic workers:** required sub-skill is superpowers:subagent-driven-development or superpowers:executing-plans. Work through the tasks in order and tick each step.
 
@@ -14,21 +14,21 @@
 
 **Spec:** [Tinctura design](../design.md), steps 7 and 8 of its build order, and the [rules for Blood projects](https://github.com/numinosumworks/.github/blob/main/blood/rules.md), above all U1 to U7, S9, L2, A6, A9 and B6. This is the last of five plans.
 
-## What the owner must decide
+## What the owner decided
 
-Nothing is built before these are answered.
+Decided on 2026-12-28, before building started.
 
-| Question | Proposal | Why |
+| Question | Answer | Why |
 |---|---|---|
-| How are releases signed (S9)? | With an SSH key of type Ed25519 that only the owner has. The owner signs the list of checksums on their own computer with `ssh-keygen -Y sign` | `ssh-keygen` is on almost every Linux server, and Tinctura can check the same signature itself when upgrading. GitHub's own attestations need the program `gh` on every server. An agent can never publish a release that installs (G3) |
+| How are releases signed (S9)? | With an SSH key of type Ed25519 that only the owner has. The owner signs the list of checksums on their own computer with `ssh-keygen -Y sign` | `ssh-keygen` is on almost every Linux server, and Tinctura can check the same signature itself when upgrading. GitHub's own attestations need the program `gh` on every server. An agent can never publish a release that installs (G3). See [decision 0010](../adr/0010-the-owner-signs-releases.md) |
 | Who starts an upgrade? | The owner, with `sudo tinctura upgrade`. The agent sees in `status` that there is a new version, and asks | The service cannot replace its own program, which is safer (R12). Approving an upgrade on the page would need a second service with full rights. It can come later |
-| Does Tinctura look for new versions by itself? | No, only when the owner turns it on. `tinctura upgrade --check` looks once | Looking tells GitHub that this server exists (L5). U4 wants new versions announced, so this needs the owner's word |
+| Does Tinctura look for new versions by itself? | No, only when the owner turns it on. `tinctura upgrade --check` looks once | Looking tells GitHub that this server exists (L5). U4 wants new versions announced, so the owner had to decide this |
 | May `connect` change other machines? | No. It runs on each machine that pulls, with `sudo tinctura connect k3s --server ADDRESS` or `docker`. There it needs the program, but no service | Tinctura then holds no passwords for other machines |
 | What does `connect` do with a `registries.yaml` that somebody else wrote? | It changes nothing, and prints the exact lines to add | Changing any YAML file safely needs Blood's package `yaml`, a new dependency (G4). A file that Tinctura wrote itself can be changed and removed |
 | Who tests connected machines? | `tinctura connect --check` on each machine pulls a small test image through Tinctura | The design says that `doctor` does it, but `doctor` runs on the server and cannot give orders to other machines |
 | Which systems are supported at first? | Debian 12 and 13, Ubuntu 24.04 and 26.04, with systemd, on x86-64 and arm64 | GitHub's machines can test Ubuntu directly, and Debian with containers that run systemd |
-| Where is the first release tested? | On a clean GitHub machine for each processor, and by the owner on a real server or a virtual machine | The design still has this question open |
-| May the name “Tinctura” be used? | The owner decides after the check in Task 9 | The shared rules want it checked before a release |
+| Where is the first release tested? | On a clean GitHub machine for each processor, and by the owner on a real server or a virtual machine | The design had this question open |
+| May the name “Tinctura” be used? | Open. The owner decides after the check in Task 9 | The shared rules want it checked before a release |
 
 ## Global constraints
 
@@ -39,6 +39,7 @@ Nothing is built before these are answered.
 - **Undo is complete** (U6): `uninstall` leaves every file of other programs as it was before, unless somebody changed that file afterwards. Then it says so and leaves it.
 - **The owner's images are never removed** without `--delete-data`, which also asks for the name of the folder.
 - **Sizes:** program under 20 MB, idle memory under 50 MB, ready to answer within 2 seconds with 1,000 images. A release above that is not built.
+- **These commands do not go through `change`.** That check protects the store from tools. These change the system, need an administrator, and must also work where no server runs. So each one keeps its own rules: preview, `--confirm`, and a line in `/opt/tinctura/installed.json` before it changes anything. None of them changes the store of a running server.
 - No command waits for input. Everything can be given as an option (A1).
 
 ## Facts this plan builds on
@@ -53,6 +54,9 @@ Checked on 2026-12-28 in the linked sources, or tried on the owner's Mac.
 | [Docker](https://docs.docker.com/docker-hub/image-library/mirror/) can only mirror Docker Hub | For GitHub's images, `connect docker` prints the name to use |
 | `ssh-keygen -Y verify` accepted a signed file and refused a changed one | The script needs no other program than `curl`, `tar`, `sha256sum` and `ssh-keygen` |
 | Blood checks Ed25519 signatures in its standard library, which is not audited | The upgrade checks the signature in the program. The script uses `ssh-keygen` for the first install |
+| `serve` puts its socket into the data folder unless `--socket` says otherwise, and commands look for it at `/run/tinctura/tinctura.sock` | The service starts with `--socket /run/tinctura/tinctura.sock` |
+| `serve` prints no setup link. `owner-link --data DIR` does, for whoever may read the data folder | `install` runs it as the user `tinctura` at the end |
+| While `paused.json` exists, `serve` refuses pushes, so the test push of an upgrade would fail | An upgrade during the emergency stop is refused before anything changes |
 | Blood builds for processors with AVX2 by default, and for all others with `BLOOD_CPU=generic` | Each release has a second program for older processors (BL5) |
 
 ## Where things are
@@ -67,7 +71,7 @@ Checked on 2026-12-28 in the linked sources, or tried on the owner's Mac.
 | `/var/lib/tinctura` | All data (L1) | The user `tinctura` |
 | `/run/tinctura/tinctura.sock` | The socket | The user `tinctura`, open for its group |
 
-A backup is a copy of `/var/lib/tinctura` (U5). `owner.json` is in it, so whoever has the backup should be trusted.
+A backup is a copy of `/var/lib/tinctura` (U5), without the lock, the socket, `uploads` and the setup link. `backup` stops the service while it copies, because cleanup and pushes would change the files meanwhile. k3s and Docker use the original registry during that time. `owner.json` is in the backup, so whoever has it should be trusted.
 
 ## Commands
 
@@ -172,7 +176,7 @@ An upgrade checks the release, copies everything except the image data to `/opt/
 | An older version | Refused without `--version`, so that nobody can be tricked into an old fault |
 | Rollback | Goes back once, and says that there is nothing before that |
 | Paused | An upgrade during the emergency stop is refused |
-| Backup | Restored on another machine, every image can be pulled (U5) |
+| Backup | Restored on another machine, every image can be pulled (U5). The service runs again afterwards, also when the backup failed |
 | Damaged backup | Refused before anything changes |
 
 - [ ] **Step 2: Write the code and commit** as `feat: upgrade and undo with one command`.

@@ -122,6 +122,7 @@ Measured on GitHub's machines on 2026-12-28, at the end of build plan 3. Every c
 | [Build plan 2](docs/plans/2-pull-and-cache.md) | The second, done: pull images through Tinctura, also offline |
 | [Build plan 3](docs/plans/3-push-and-cleanup.md) | The third, done: store images you push, and stay under a disk limit |
 | [Build plan 4](docs/plans/4-agent-interface.md) | The fourth: tools for agents, and approvals by the owner |
+| [Build plan 5](docs/plans/5-install-and-release.md) | The fifth: install, connect, upgrade and the first release |
 | [Errors](docs/errors.md) | Every error code, its cause and its repair |
 | [Decisions](docs/adr/README.md) | Important choices and why they were made |
 | [Rules](RULES.md) | The rules this project follows, and its exceptions |
