@@ -7,6 +7,10 @@ pub struct Request {
     /// The registry a mirror stands in for, from `?ns=`. Only containerd sends it.
     ns: Option<str>,
     range: Option<str>,
+    /// Everything after the `?`, decoded.
+    query: Vec<(str, str)> = [],
+    content_type: str = "",
+    content_range: Option<str> = .None,
 }
 
 /// What follows the headers of an answer.
@@ -25,6 +29,9 @@ pub struct Reply { status: u16, headers: str = "", body: Body }
 /// Answers the requests that the server itself does not know.
 pub shareable service Site {
     fn answer(req: Request) -> Reply;
+    /// Answers a request that can send data. `piece` returns the next piece, at most 256 KiB, and
+    /// `.None` when all of it has arrived. It is only called when the data is wanted.
+    fn receive(_req: Request, _piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply { not_supported() }
     /// Work between requests, until the surrounding scope is cancelled.
     fn work();
 }
@@ -44,6 +51,14 @@ pub fn error_reply(status: u16, standard: str, code: str, message: str, move nex
     let detail = RegistryDetail { code: code.clone(), next: [next] }
     let error = RegistryError { code: standard.clone(), message: message.clone(), detail }
     json_reply(status, std.json.encode(RegistryErrors { errors: [error] }))
+}
+
+fn not_supported() -> Reply {
+    error_reply(405, "UNSUPPORTED", "NOT_SUPPORTED", "Tinctura can only be pulled from, for now", Step { action: "pull only", needs: "read" })
+}
+
+fn push_not_allowed() -> Reply {
+    error_reply(403, "DENIED", "PUSH_NOT_ALLOWED", "Pushing is only allowed from the server itself", Step { action: "push to 127.0.0.1 on the server", needs: "operate" })
 }
 
 fn bad_request() -> Reply {
@@ -85,6 +100,7 @@ fn reason(status: u16) -> str {
         200 => "OK",
         206 => "Partial Content",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         416 => "Range Not Satisfiable",

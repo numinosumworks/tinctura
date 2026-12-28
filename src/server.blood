@@ -4,7 +4,7 @@ namespace tinctura
 @derive(Copy)
 pub struct Limits {
     connections: u64 = 64,
-    /// Time to send a whole request.
+    /// Time to send a whole request without its data, and the longest silence while sending data.
     request_ms: u64 = 30_000,
     /// Time in which a machine must take some data.
     idle_ms: u64 = 60_000,
@@ -15,10 +15,12 @@ pub struct ServerState {
     stopping: std.sync.WaitFlag,
     /// Connections that are being served.
     active: std.sync.Atomic<u64>,
+    /// When the log last said that all places were taken, or 0.
+    full_logged: std.sync.Atomic<u64>,
 }
 
 pub fn ServerState.new() -> ServerState {
-    ServerState { stopping: std.sync.WaitFlag.new(), active: std.sync.Atomic.new<u64>(0) }
+    ServerState { stopping: std.sync.WaitFlag.new(), active: std.sync.Atomic.new<u64>(0), full_logged: std.sync.Atomic.new<u64>(0) }
 }
 
 /// Takes no new connections, and waits at most `limit_ns` until the running requests are answered.
@@ -40,19 +42,38 @@ linear struct Conn {
     keep_alive: bool,
 }
 
-/// Answers requests on `listener`, and does the work between requests, until the surrounding scope is cancelled.
-pub fn serve_on(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+/// Answers requests on `listener`, also pushes, and does the work between requests, until the
+/// surrounding scope is cancelled.
+pub fn serve_on(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let connections = fork { accept_on(listener, true, limits, state) }
+        let between = fork { work_between() }
+        connections.join_ok()
+        between.join_ok()
+    }
+}
+
+/// Answers requests on `listener`. Several of these can share `state` and with it the places.
+fn accept_on(listener: std.os.Fd, may_push: bool, limits: Limits, state: ServerState) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } {
     // One worker more than there are places, so that there is always one to turn machines away.
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..=limits.connections { workers.push_linear(fork { work(listener, limits, state) }) }
+        for _ in 0..=limits.connections { workers.push_linear(fork { work(listener, may_push, limits, state) }) }
+        Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move w => w.join_ok() }
+    }
+}
+
+/// Does the work between requests.
+fn work_between() needs { Site, Downloads, std.tasks.Tasks } {
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         workers.push_linear(fork { Site.work() })
         for _ in 0..MAX_DOWNLOADS { workers.push_linear(fork { Downloads.work() }) }
         Vec.drain_with<std.tasks.Task<(), std.tasks.NoError>>(move workers) { move w => w.join_ok() }
     }
 }
 
-fn work(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+fn work(listener: std.os.Fd, may_push: bool, limits: Limits, state: ServerState) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     while !std.tasks.scope_cancelled() {
         let accepted = try std.sys.Net.accept(listener)
         match move accepted {
@@ -65,7 +86,7 @@ fn work(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, D
                 // A machine that is turned away must not take a place while it is being told.
                 if !has_place { let _ = state.active.fetch_sub(1, .AcqRel) }
                 // A broken connection only ends itself.
-                serve_connection(move fd, limits, state, has_place) ?? ()
+                serve_connection(move fd, may_push, limits, state, has_place) ?? ()
                 if has_place { let _ = state.active.fetch_sub(1, .AcqRel) }
             }
             // Too many open files, for example. Wait a moment instead of trying again at once.
@@ -74,10 +95,11 @@ fn work(listener: std.os.Fd, limits: Limits, state: ServerState) needs { Site, D
     }
 }
 
-fn serve_connection(move fd: std.os.Fd, limits: Limits, state: ServerState, has_place: bool) needs { Site, Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+priv fn serve_connection(move fd: std.os.Fd, may_push: bool, limits: Limits, state: ServerState, has_place: bool) needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let conn = open_conn(move fd, limits.idle_ms * 1_000_000)?
     defer close_conn(move conn)
     if !has_place {
+        log_full(state)
         let busy = error_reply(503, "UNKNOWN", "TOO_MANY_CONNECTIONS", "Too many machines are connected", Step { action: "try again", needs: "read" })
         send_reply(mut conn, busy, false)?
         return
@@ -86,24 +108,99 @@ fn serve_connection(move fd: std.os.Fd, limits: Limits, state: ServerState, has_
     loop {
         let deadline = std.sys.Clock.now() + limits.request_ms * 1_000_000
         let .Some((head, end)) = read_head(mut conn, mut rx, deadline)? else { return }
-        conn.keep_alive = head.keep_alive && head.content_length == 0 && !head.chunked && !state.stopping.is_set()
-        let reply = answer(rx.view_of(), head)
+        let incoming = Incoming.new(rx.view_of(), head, end)
+        let reply = answer(mut conn, mut incoming, rx.view_of(), head, may_push, limits)
+        if incoming.is_broken { return }
+        conn.keep_alive = head.keep_alive && incoming.is_done() && !state.stopping.is_set()
         let sent = try send_reply(mut conn, reply, head.method == .Head)
         if reply.body is .Growing { download, .. } { Downloads.leave(download) }
         sent?
         if !conn.keep_alive { return }
-        let rest = std.bytes.Bytes.new()
-        rest.push_bytes(rx.view_of()[end..rx.len()])
-        rx = rest
+        rx = incoming.wire.clone()
     }
+}
+
+/// Says that all places are taken, at most once a minute, so that nobody can fill the log.
+fn log_full(state: ServerState) needs { Log, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let last = state.full_logged.load(.Acquire)
+    if last > 0 && now - last < MINUTE { return }
+    state.full_logged.store(now, .Release)
+    log_event(Event { event: "machine turned away", about: "connections", code: "TOO_MANY_CONNECTIONS" })
+}
+
+/// The data that follows a request.
+struct Incoming {
+    /// What has arrived and was not used yet. After the data, this is the next request.
+    wire: std.bytes.Bytes,
+    /// Bytes that are still to come, when their number is known.
+    left: u64,
+    is_chunked: bool,
+    chunks: http.ChunkedDecoder,
+    /// The sender waits for our go-ahead.
+    wants_go: bool,
+    /// The sender stopped too early, so no answer can reach it.
+    is_broken: bool,
+}
+
+fn Incoming.new(rx: [u8], head: http.RequestHead, end: u64) -> Incoming {
+    let wire = std.bytes.Bytes.new()
+    wire.push_bytes(rx[end..rx.len()])
+    Incoming { wire, left: head.content_length, is_chunked: head.chunked, chunks: http.ChunkedDecoder.new(), wants_go: head.expect_continue, is_broken: false }
+}
+
+fn Incoming.is_done(i: Incoming) -> bool {
+    if i.is_chunked { i.chunks.is_done() } else { i.left == 0 }
+}
+
+/// The next piece of data, or `.None` when all of it has arrived.
+fn next_piece(mut conn: Conn, mut i: Incoming, silence_ns: u64) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    errdefer i.is_broken = true
+    if i.wants_go && !i.is_done() {
+        let go = std.bytes.Bytes.new()
+        go.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+        send_all(mut conn, go)?
+    }
+    i.wants_go = false
+    loop {
+        if i.is_done() { return .None }
+        if i.wire.len() > 0 {
+            let piece = take_piece(mut i)?
+            if piece.len() > 0 { return .Some(piece) }
+            if i.is_done() { return .None }
+        }
+        if !wait(mut conn, .Readable, std.sys.Clock.now() + silence_ns)? { fail std.sys.IoError { kind: .TimedOut, path: "" } }
+        let n = try { std.sys.Net.recv_upto(conn.fd, mut i.wire, PIECE)? } catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => continue,
+            _ => ?,
+        }
+        if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: "" } }
+    }
+}
+
+/// Takes data out of what has arrived. It can be empty when only a part of a chunk's size is there.
+fn take_piece(mut i: Incoming) -> Vec<u8> fails { std.sys.IoError } {
+    let piece = std.bytes.Bytes.new()
+    let taken: u64 = 0
+    if i.is_chunked {
+        taken = try { i.chunks.feed(i.wire.view_of(), mut piece)? } catch { http.BadReply { .. } => fail std.sys.IoError { kind: .Invalid, path: "" } }
+    } else {
+        taken = std.num.min(i.left, i.wire.len())
+        piece.push_bytes(i.wire.view_of()[0..taken])
+        i.left -= taken
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(i.wire.view_of()[taken..i.wire.len()])
+    i.wire = rest
+    std.bytes.Bytes.into_vec(move piece)
 }
 
 /// Reads until a whole request has arrived, or `.None` when the machine left, sent something else
 /// or took too long.
-fn read_head(mut conn: Conn, mut rx: std.bytes.Bytes, deadline: u64) -> Option<(http.RequestHead, u64)> needs { Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+fn read_head(mut conn: Conn, mut rx: std.bytes.Bytes, deadline: u64) -> Option<(http.RequestHead, u64)> needs { Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let scanned: u64 = 0
     loop {
-        match http.next_head(rx.view_of(), mut scanned, http.ConnLimits { max_head: MAX_HEAD, max_headers: 64, max_body: 0 }) {
+        match http.next_head(rx.view_of(), mut scanned, http.ConnLimits { max_head: MAX_HEAD, max_headers: 64, max_body: std.u64.MAX }) {
             .Whole { head, end } => return .Some((head, end)),
             .Refused { .. } => {
                 conn.keep_alive = false
@@ -121,13 +218,15 @@ fn read_head(mut conn: Conn, mut rx: std.bytes.Bytes, deadline: u64) -> Option<(
     }
 }
 
-fn answer(rx: [u8], head: http.RequestHead) -> Reply needs { Site } {
-    if head.method != .Get && head.method != .Head {
-        return error_reply(405, "UNSUPPORTED", "NOT_SUPPORTED", "Tinctura can only be pulled from, for now", Step { action: "pull only", needs: "read" })
-    }
+fn answer(mut conn: Conn, mut incoming: Incoming, rx: [u8], head: http.RequestHead, may_push: bool, limits: Limits) -> Reply needs { Site, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let is_push = head.method == .Post || head.method == .Put || head.method == .Patch
+    if !is_push && head.method != .Get && head.method != .Head { return not_supported() }
+    // Browsers send `Origin`. Without this, a web page open on the server could push.
+    if is_push && (!may_push || header_text(rx, head, "origin").is_some()) { return push_not_allowed() }
     let req = try { read_request(rx, head)? } catch { std.Malformed { .. } | InvalidName { .. } => return bad_request() }
     if req.path == "/v2/" || req.path == "/v2" { return json_reply(200, "{}") }
-    Site.answer(req)
+    if !is_push { return Site.answer(req) }
+    Site.receive(req) { => try next_piece(mut conn, mut incoming, limits.request_ms * 1_000_000) }
 }
 
 /// Takes the parts that matter out of a request.
@@ -138,11 +237,20 @@ fn read_request(rx: [u8], head: http.RequestHead) -> Request fails { std.Malform
     let path = target[0..path_len].clone().replace("%3A", ":").replace("%3a", ":")
     if path.contains("%") { fail InvalidName { text: path } }
     let ns: Option<str> = .None
+    let query: Vec<(str, str)> = []
     if path_len < target.len() {
-        let pairs = try { http.parse_query_pairs(target[path_len + 1..target.len()].clone())? } catch { _ => fail InvalidName { text: target } }
-        for (key, value) in pairs { if key == "ns" { ns = .Some(value.clone()) } }
+        query = try { http.parse_query_pairs(target[path_len + 1..target.len()].clone())? } catch { _ => fail InvalidName { text: target } }
+        for (key, value) in query { if key == "ns" { ns = .Some(value.clone()) } }
     }
-    Request { method: head.method, path, ns, range: header_text(rx, head, "range") }
+    Request {
+        method: head.method,
+        path,
+        ns,
+        range: header_text(rx, head, "range"),
+        query,
+        content_type: header_text(rx, head, "content-type") ?? "",
+        content_range: header_text(rx, head, "content-range"),
+    }
 }
 
 fn header_text(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
@@ -153,7 +261,7 @@ fn header_text(rx: [u8], head: http.RequestHead, name: str) -> Option<str> {
     }
 }
 
-fn send_reply(mut conn: Conn, reply: Reply, head_only: bool) needs { Downloads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+fn send_reply(mut conn: Conn, reply: Reply, head_only: bool) needs { Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let tx = std.bytes.Bytes.new()
     tx.push_str(head_text(reply, conn.keep_alive))
     if head_only {
@@ -166,7 +274,10 @@ fn send_reply(mut conn: Conn, reply: Reply, head_only: bool) needs { Downloads, 
             }
             .File { path, from, len } => {
                 let file = try { std.sys.Fs.open(path, .Read)? } catch {
-                    std.sys.IoError { .. } => return send_reply(mut conn, store_failed(), false)?,
+                    std.sys.IoError { .. } => {
+                        log_event(Event { event: "stored file cannot be read", about: path.clone(), code: "STORE_FAILED" })
+                        return send_reply(mut conn, store_failed(), false)?
+                    }
                 }
                 defer std.sys.Fs.close_quiet(move file)
                 send_all(mut conn, tx)?

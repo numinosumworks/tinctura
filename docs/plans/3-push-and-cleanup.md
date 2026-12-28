@@ -188,16 +188,18 @@ An image’s record is the empty file `<data>/images/<name>/_images/<checksum>`.
 **Later tasks use:**
 
 ```
-pub struct Request { .., query: Vec<(str, str)>, content_type: str, content_range: Option<str>, may_push: bool }
-pub shareable service Incoming {
-    /// The next piece, at most 256 KiB. `.None` when the body is complete.
-    fn piece() -> Option<Vec<u8>> fails { std.sys.IoError };
+pub struct Request { .., query: Vec<(str, str)>, content_type: str, content_range: Option<str> }
+pub shareable service Site {
+    ..
+    /// Answers `POST`, `PUT` and `PATCH`. `piece` gives the next piece, at most 256 KiB, and `.None`
+    /// when the data is complete.
+    fn receive(req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply;
 }
 ```
 
 The server reads a body only when the answer needs it, piece by piece, as [decision 0004](../adr/0004-handle-uploads-below-the-web-server.md) says. Both listeners share the 64 places for connections and one set of downloads.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -210,14 +212,14 @@ The server reads a body only when the answer needs it, piece by piece, as [decis
 | `continue is answered` | A request with `Expect: 100-continue` gets the go-ahead only when the push is allowed |
 | `server faults are logged` | `STORE_FAILED` and `TOO_MANY_CONNECTIONS` appear in the log. Plan 2 left this open |
 
-- [ ] **Step 2: Write the code.** `POST`, `PATCH` and `PUT` are answered with 405 until Task 3.
-- [ ] **Step 3: Run the tests and commit** as `feat: read request bodies on the local address`.
+- [x] **Step 2: Write the code.** `POST`, `PATCH` and `PUT` are answered with 405 until Task 3.
+- [x] **Step 3: Run the tests and commit** as `feat: read request bodies on the local address`.
 
 ## Task 3: Push layers
 
 **Creates:** `src/upload.blood`, `src/push.blood` and their tests. **Changes:** `src/blob.blood`
 
-**Uses:** `begin_save`, `Save.append`, `Save.commit`, `Incoming`
+**Uses:** `begin_save`, `Save.append`, `Save.commit`, `Site.receive`
 
 | Request | Answer |
 |---|---|
