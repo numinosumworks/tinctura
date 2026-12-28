@@ -224,18 +224,19 @@ pub fn read_manifest(bytes: [u8]) -> Manifest fails { BadManifest }
 pub fn media_type(bytes: [u8]) -> str fails { BadManifest }
 ```
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
 | `upstream follows the table` | Every row of “Which upstream an image comes from” |
 | `all four manifest kinds are read` | Image and index, each in the OCI and the Docker form. Use small real examples |
+| `other registries are refused` | `quay.io` in the name, an empty `ns`, or `docker.io@example.com` |
 | `media type without a field` | An OCI manifest without `mediaType` is recognised by its fields |
 | `bad manifests are refused` | Not JSON, above 4 MiB, a checksum that is not `sha256`, more than 1000 parts, or an old schema 1 manifest |
 | `text in a manifest is only data` | Labels and annotations with control characters or instructions change nothing and appear in no log (S5) |
 
-- [ ] **Step 2: Write the functions,** without any network or file access.
-- [ ] **Step 3: Run the tests and commit** as `feat: read image names and manifests`.
+- [x] **Step 2: Write the functions,** without any network or file access.
+- [x] **Step 3: Run the tests and commit** as `feat: read image names and manifests`.
 
 ## Task 5: Talk to Docker Hub and GitHub
 

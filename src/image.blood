@@ -42,3 +42,75 @@ fn kind_of(m: ManifestText) -> str fails { BadManifest } {
     if stated != kinds[0] && stated != kinds[1] { fail BadManifest { cause: "unknown kind" } }
     stated.clone()
 }
+
+/// The registries that Tinctura fetches from. No request can add another.
+@derive(std.Eq, std.Hash, Copy)
+pub enum Upstream { DockerHub, GitHub }
+
+/// An image of an upstream. `path` follows the registry's naming rules.
+@derive(std.Eq, std.Hash)
+pub struct ImageName { upstream: Upstream, path: str }
+
+/// Images do not come from `host`.
+@derive(std.Eq)
+pub struct UpstreamNotAllowed { host: str }
+
+/// Works out which image a request means. `ns` is the registry that containerd wants.
+pub fn image_name(path: str, ns: Option<str>) -> ImageName fails { InvalidName, UpstreamNotAllowed } {
+    check_image_name(path)?
+    let parts = path.split("/")
+    let first = parts[0].clone()
+    // As in Docker, a first part with a dot is a registry. Part names never hold a colon.
+    let has_host = parts.len() > 1 && first.contains(".")
+    let host = ns ?? (if has_host { first.clone() } else { "docker.io" })
+    let rest = if has_host && first == host { std.text.join(parts.slice(1, parts.len()), "/") } else { path.clone() }
+    match host {
+        "docker.io" => ImageName { upstream: .DockerHub, path: if rest.contains("/") { rest } else { "library/$rest" } },
+        "ghcr.io" => ImageName { upstream: .GitHub, path: rest },
+        _ => fail UpstreamNotAllowed { host: host.clone() },
+    }
+}
+
+/// The name in the image store. It always starts with the registry.
+pub fn ImageName.stored(n: ImageName) -> str {
+    let host = match n.upstream {
+        .DockerHub => "docker.io",
+        .GitHub => "ghcr.io",
+    }
+    "$host/${n.path}"
+}
+
+/// Something a manifest refers to: a configuration, a layer or the manifest for one processor.
+@derive(std.Eq)
+pub struct Part { digest: Digest, size: u64 }
+
+pub enum Manifest {
+    /// The configuration and the layers.
+    Image { parts: Vec<Part> },
+    /// One manifest for each processor.
+    Index { images: Vec<Part> },
+}
+
+const MAX_PARTS: u64 = 1000
+
+/// Reads what a manifest refers to. The manifest is untrusted.
+pub fn read_manifest(bytes: [u8]) -> Manifest fails { BadManifest } {
+    let m = read_text(bytes)?
+    kind_of(m)?
+    if m.manifests is .Some(images) { return .Index { images: read_parts(images)? } }
+    let parts = read_parts(m.layers ?? [])?
+    if m.config is .Some(config) { parts.push(read_part(config)?) }
+    .Image { parts }
+}
+
+fn read_parts(texts: [PartText]) -> Vec<Part> fails { BadManifest } {
+    if texts.len() > MAX_PARTS { fail BadManifest { cause: "too many parts" } }
+    let parts: Vec<Part> = []
+    for text in texts { parts.push(read_part(text)?) }
+    parts
+}
+
+fn read_part(text: PartText) -> Part fails { BadManifest } {
+    let digest = try { Digest.parse(text.digest)? } catch { InvalidDigest { .. } => fail BadManifest { cause: "a checksum is not sha256" } }
+    Part { digest, size: text.size }
+}
