@@ -31,6 +31,7 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
 
     fn load() {
         std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => load_images(root, mut s) }
+        correct_times(root)
     }
 
     fn add(name: str, tag: Option<str>, d: Digest) fails { std.sys.IoError, InvalidName, NotStored, BadManifest } {
@@ -288,6 +289,24 @@ fn load_images(root: str, mut s: CatalogState) needs { Log, std.sys.Fs, std.sys.
             if !is_known {
                 s.unread = .Some("$name:${file.name}")
                 log_damaged("$name:${file.name}")
+            }
+        }
+    }
+}
+
+/// Gives data from a time far ahead the time of now. The clock was wrong when it was saved, so
+/// nobody knows how old it is, and it can belong to a push that is not finished.
+fn correct_times(root: str) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    let faults: Vec<Fault> = []
+    for folder in list_folder(root, "blobs/sha256", mut faults) {
+        if folder.kind != .Dir { continue }
+        for file in list_folder(root, "blobs/sha256/${folder.name}", mut faults) {
+            let path = "$root/blobs/sha256/${folder.name}/${file.name}"
+            let saved: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+            if saved is .Some(stat) {
+                // When this fails, cleanup may remove the data too early, and it is pushed again.
+                if stat.modified.ns >= now.ns + HOUR.to_i64() { std.sys.Fs.set_times(path, .Omit, .At { value: now }) ?? () }
             }
         }
     }

@@ -555,3 +555,21 @@ test "a layer that is finished late stays" {
         }
     }
 }
+
+test "a push across a wrong clock and a restart" {
+    provide { std.sys.MemFs, std.sys.Clock.TestControl = std.sys.Clock.Test, std.sys.Clock = Clock.Shifted, Log.Nowhere } {
+        let _ = save_bytes("/data", "u", "old")?
+        set_clock_ahead(1000)?
+        let _ = save_bytes("/data", "u", "new")?
+        stamp_files(["new"])?
+        set_clock_ahead(0)?
+        wait_minutes(120)
+        provide { Catalog.Files("/data") } {
+            Catalog.load()
+            assert Catalog.remove_leftovers() == 3
+            assert stored_text("new") == "new"
+            wait_minutes(61)
+            assert Catalog.remove_leftovers() == 3 && stored_text("new") == ""
+        }
+    }
+}
