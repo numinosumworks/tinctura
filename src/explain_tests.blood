@@ -5,7 +5,7 @@ fn call_tool(tool: str, args: str) -> str needs { Manage } { Manage.call(Caller 
 fn explained(name: str) -> Explanation needs { Manage } fails { std.json.Bad } { std.json.decode<Explanation>(call_tool("explain", "{\"name\":\"$name\"}"))? }
 
 test "images says what it left out" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Space.Endless, Catalog.Files("/data"), Manage.Server("/data", 0) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Space.Endless, Catalog.Files("/data"), Disk.False(500 * GB), Manage.Server("/data", 0) } {
         for i in 0u64..60 {
             add_app("/data", "own/app$i", "v$i", "a")?
             wait_minutes(2)
@@ -40,7 +40,7 @@ test "explain a failed pull" {
         let fake = no_upstream()
         defer free_fake(move fake)
         break_upstream(fake, .Some(.RateLimited))
-        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Manage.Server(root, 0) } {
+        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root), Disk.False(500 * GB), Manage.Server(root, 0) } {
             let before = std.sys.Clock.wall().ns
             for _ in 0..3 { assert get("manifests/1").0 == 429 }
             assert get("manifests/2").0 == 429
@@ -110,7 +110,7 @@ test "explain an unknown image" {
 }
 
 test "refused pushes are explained" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, Space.Endless, Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null, Space.Endless, Log.Files("/data"), Catalog.Files("/data"), Disk.False(500 * GB), Manage.Server("/data", 0) } {
         std.sys.Fs.make_dir_all("/data")?
         assert has_code(push_manifest("nginx/manifests/1", "{}", ""), "NAME_NOT_OWN")
         assert has_code(push_manifest("own/bad/manifests/1", "{}", ""), "MANIFEST_NOT_USABLE")
@@ -139,7 +139,7 @@ test "a push through the network is explained" {
         let root = dir.path().clone()
         let fake = no_upstream()
         defer free_fake(move fake)
-        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Sink, Manage.Server(root, 0) } {
+        provide { Registry = Registry.False(fake.share()), Log = Log.Files(root), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Sink, Disk.False(500 * GB), Manage.Server(root, 0) } {
             let answer = with_server(Limits {}, { port => try { ask(port, "POST /v2/own/app/blobs/uploads/ HTTP/1.1\r\nHost: a\r\nOrigin: http://a\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")? } })?
             assert answer.contains("PUSH_NOT_ALLOWED")
             assert explained("own/app")?.events[0].cause == "it came from a web page"

@@ -30,10 +30,10 @@ fn remove_oldest(root: str, mut s: CatalogState) -> Option<u64> needs { Log, std
         read_tags(root, image.name, mut pointing)
         let tags = pointing.lookup(target) ?? []
         // Cleanup continues without the log, because a full disk needs it. `status` tells.
-        let _ = log_change(Change { user: SELF, action: "cleanup", target: target.clone(), tags: tags.clone() })
+        let _ = log_change(Change { user: SELF, via: SELF, action: "cleanup", target: target.clone(), tags: tags.clone() })
         forget_image(root, mut s, image)?
         let freed = remove_data(root, mut s, only_here)?
-        let _ = log_change(Change { user: SELF, action: "cleanup", target, tags, result: "removed to make room, because it was not used for the longest time" })
+        let _ = log_change(Change { user: SELF, via: SELF, action: "cleanup", target, tags, result: "removed to make room, because it was not used for the longest time" })
         return .Some(freed)
     }
     .None

@@ -14,7 +14,7 @@ fn with_tools<R>(root: str, call_ms: u64, body: |str| -> Result<R, std.sys.IoErr
         std.sys.Fs.remove(path) ?? ()
         std.sys.Net.close_quiet(move listener)
     }
-    provide { Space.Endless, Catalog.Files(root), Manage.Server(root, std.sys.Clock.now()) } {
+    provide { Space.Endless, Disk.False(500 * GB), Catalog.Files(root), Manage.Server(root, std.sys.Clock.now()) } {
         Catalog.load()
         scope {
             let stop = std.tasks.scope_token()

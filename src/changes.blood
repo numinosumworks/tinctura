@@ -6,8 +6,17 @@ namespace tinctura
 pub struct Change {
     time: str = "",
     user: str,
+    /// Where it came from: `socket`, `page` or `tinctura`. Older lines do not have it.
+    @std.Json(omit_empty)
+    via: str = "",
     action: str,
     target: str,
+    /// The number of the approval, when the owner approved it.
+    @std.Json(omit_empty)
+    approval: Option<u64> = .None,
+    /// What the preview showed.
+    @std.Json(omit_empty)
+    lines: Vec<str> = [],
     /// The tags that pointed to the target.
     @std.Json(omit_empty)
     tags: Vec<str> = [],

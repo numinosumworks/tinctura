@@ -147,7 +147,13 @@ stop_tinctura() {
     retry 10 stopped || fail "Tinctura does not stop"
 }
 doctor() { sudo -u tinctura /usr/local/bin/tinctura doctor --data "$DATA"; }
-keep() { sudo -u tinctura /usr/local/bin/tinctura keep --data "$DATA" --json "$@"; }
+keep() { sudo -u tinctura /usr/local/bin/tinctura keep --socket "$DATA/tinctura.sock" --json "$@"; }
+# A change is first shown and then confirmed.
+change_keep() {
+    local confirm
+    confirm=$(keep "$@" | jq -er .confirm) || fail "keep $* shows no preview"
+    keep "$@" --confirm "$confirm" | jq -e .changed > /dev/null || fail "keep $* changes nothing"
+}
 stop_tinctura
 doctor
 SMALL=/mnt/small
@@ -188,7 +194,8 @@ layer_is_whole() {
     [ "sha256:$(curl -fs "http://$LOCAL/v2/own/$1/blobs/$layer" | sha256sum | cut -d' ' -f1)" = "$layer" ]
 }
 
-LIMIT=$(keep --add "$(uv_name 0.5.0)" | jq .limit)
+change_keep --add "$(uv_name 0.5.0)"
+LIMIT=$(keep | jq .limit)
 echo "limit: $LIMIT bytes"
 [ "$LIMIT" -gt 580000000 ] && [ "$LIMIT" -lt 660000000 ] || fail "the limit is not 20% of the disk"
 # Folders count in \`du\` but not in the limit: at most 260 of 4096 bytes.

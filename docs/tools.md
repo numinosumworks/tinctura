@@ -37,6 +37,13 @@ A program can also use the socket itself. It sends one line of JSON, such as `{"
 | `log_stopped.next` | list, optional | What to do next |
 | `log_stopped.next[].action` | text, optional | The step |
 | `log_stopped.next[].needs` | text, optional | The level it needs |
+| `paused.since` | text, optional | When the emergency stop was switched on. Left out when `paused.json` cannot be read, which counts as a stop |
+| `paused.by` | text, optional | The user who did it. Left out in the same case |
+| `paused.about` | text, optional | What still works, or that the file cannot be read |
+| `paused.next` | list, optional | What to do next |
+| `paused.next[].action` | text, optional | The step |
+| `paused.next[].needs` | text, optional | The level it needs |
+| `changes_left` | number, optional | How many changes tools can still make this hour. Left out when `changes.log` cannot be read, and then no change is possible |
 
 ## `images`
 
@@ -93,9 +100,77 @@ It says what Tinctura knows about an image, and what went wrong with it: failed 
 | `more` | number | How many older events were left out |
 | `events_complete` | boolean | `false` when the logs cannot be read, so events are missing |
 
+## How a change happens
+
+1. Ask for the change. Nothing changes yet. The answer has `effects.lines`, which say exactly what will differ, and a value `confirm`.
+2. Ask for the same again with that value. Tinctura works out the effects again. When they are still the same, it makes the change and answers `"changed":true`. Otherwise it changes nothing and answers `PREVIEW_OUTDATED` with the new effects and a new value.
+
+A change that would change nothing answers `"changed":false` without a value `confirm`. It needs no confirmation and does not count.
+
+Tools can make 10 changes in an hour, all users together. Then the answer is `CHANGE_LIMIT_REACHED`, and `until` says when the next one is possible. A restart or another time of day does not reset this. When a change cannot be logged, it is refused with `CHANGES_NOT_SAFE`. Only `pause` works without the log.
+
+## `keep`
+
+`tinctura keep [--add NAME:TAG | --remove NAME:TAG | --limit 30GB | --limit default] [--confirm VALUE] [--socket PATH] [--json]`. A report needs the level Read, and a change needs Operate. On the socket, `args` is JSON with at most one of `add`, `remove` and `limit`, such as `{"limit":"30GB"}`, and the value goes into the field `confirm` of the request.
+
+Without a change, it reports the limit and the images that always stay. Images under `own/` stay anyway. Cleanup reads the kept images again before each image it removes. A new limit works within a minute.
+
+A report has the fields from `limit` to `warnings`. The answer to a change has the others, and sometimes `warnings`.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | number | 1 |
+| `ok` | boolean | `false` when the change was refused |
+| `limit` | number, optional | The limit that was chosen, or the default, in bytes |
+| `used` | number, optional | What is stored now, in bytes |
+| `own_and_kept` | number, optional | The part of `used` that is never removed. Left out when the store cannot be read |
+| `images` | list, optional | The kept images |
+| `images[].name` | text, optional | The full name and tag |
+| `images[].stored` | boolean, optional | Whether a machine can pull it without internet |
+| `images[].next` | list, optional | What to do when it is not stored |
+| `images[].next[].action` | text, optional | The step |
+| `images[].next[].needs` | text, optional | The level it needs |
+| `warnings` | list, optional | What does not work as wanted, as texts. After a change, that its result could not be logged |
+| `changed` | boolean, optional | Whether something was changed just now |
+| `effects.action` | text, optional | `keep add`, `keep remove` or `keep limit` |
+| `effects.target` | text, optional | The image, or `limit` |
+| `effects.lines` | list, optional | What differs after the change and what follows from it, as texts |
+| `confirm` | text, optional | The value that confirms exactly these effects |
+| `code` | text, optional | Why the change was refused, see [errors.md](errors.md) |
+| `cause` | text, optional | The same for people |
+| `until` | text, optional | When a change is possible again, with `CHANGE_LIMIT_REACHED` |
+| `next` | list, optional | What to do next. After a preview, this is the command that confirms it |
+| `next[].action` | text, optional | The step |
+| `next[].needs` | text, optional | The level it needs |
+
+## `pause`
+
+`tinctura pause [--socket PATH] [--json]`. Needs the level Operate.
+
+This is the emergency stop. It works at once, needs no confirmation and does not count towards the limit. Only the owner can lift it. Until the owner page exists, the owner does that by removing `paused.json` from the data folder.
+
+Pulling continues, and new images are still cached while there is room. `status`, `images`, `explain`, and `keep` without a change also work. Pushes and changes are refused with `CHANGES_PAUSED`, and cleanup removes nothing. All of this stays so after a restart. A second `pause` answers `"changed":false`.
+
+It also works when `changes.log` cannot be written, and then `warnings` says so. On a full disk, `paused.json` can be empty. That is a stop too, but `status` cannot tell who made it. When the stop cannot be saved at all, the answer is an error that says that it is not on.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | number | 1 |
+| `ok` | boolean | `false` when the stop could not be saved |
+| `changed` | boolean | `false` when the stop was on already, or could not be saved |
+| `effects.action` | text, optional | `pause` |
+| `effects.target` | text, optional | `changes` |
+| `effects.lines` | list, optional | What stops and what continues, as texts |
+| `warnings` | list, optional | That the stop is on, but could not be logged, as texts |
+| `code` | text, optional | Why the stop could not be saved, see [errors.md](errors.md) |
+| `cause` | text, optional | The same for people |
+| `next` | list, optional | What to do next |
+| `next[].action` | text, optional | The step |
+| `next[].needs` | text, optional | The level it needs |
+
 ## The logs
 
 Both are in the data folder, with one JSON object on each line.
 
 - `events.log` and `events.log.1` hold the newest 10 MB of what happened, such as failed downloads. The same lines go to standard error.
-- `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between.
+- `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between. `user` is the user that the system reports, and `via` says where the change came from: `socket`, or `tinctura` for its own cleanup. `lines` holds the effects that were shown.

@@ -78,7 +78,7 @@ pub layer Space.Limited(root: str): Space needs { Catalog, Disk, Log, std.sys.Fs
     fn reserve(bytes: u64) fails { DiskFull, std.sys.IoError } {
         std.sync.Shared.with_mutex<SpaceUse, ()>(use) { mut u =>
             look_at_disk(root, mut u)?
-            make_room(mut u, bytes)
+            make_room(root, mut u, bytes)
             if !u.fits(bytes) { fail DiskFull { limit: u.limit() } }
             u.reserved += bytes
         }
@@ -101,8 +101,8 @@ pub layer Space.Limited(root: str): Space needs { Catalog, Disk, Log, std.sys.Fs
                     return
                 }
             }
-            clean_leftovers(mut u, LEFTOVERS_NS)
-            make_room(mut u, 0)
+            clean_leftovers(root, mut u, LEFTOVERS_NS)
+            make_room(root, mut u, 0)
         }
     }
 
@@ -160,18 +160,20 @@ fn look_at_disk(root: str, mut u: SpaceUse) needs { Disk, Log, std.sys.Fs, std.s
 }
 
 /// Removes unused data and then the oldest images, until `bytes` more fit or nothing may be removed.
-fn make_room(mut u: SpaceUse, bytes: u64) needs { Catalog, std.sys.Clock } {
+/// During an emergency stop, nothing may be.
+fn make_room(root: str, mut u: SpaceUse, bytes: u64) needs { Catalog, std.sys.Fs, std.sys.Clock } {
     // Something that can never fit must not empty the store.
     if u.fits(bytes) || bytes > u.limit() { return }
-    clean_leftovers(mut u, MINUTE)
+    clean_leftovers(root, mut u, MINUTE)
     while !u.fits(bytes) {
+        if read_pause(root).is_some() { return }
         let .Some(freed) = Catalog.remove_oldest() else { return }
         u.stored -= std.num.min(freed, u.stored)
     }
 }
 
-fn clean_leftovers(mut u: SpaceUse, every: u64) needs { Catalog, std.sys.Clock } {
-    if !is_due(u.cleaned_at, every) { return }
+fn clean_leftovers(root: str, mut u: SpaceUse, every: u64) needs { Catalog, std.sys.Fs, std.sys.Clock } {
+    if !is_due(u.cleaned_at, every) || read_pause(root).is_some() { return }
     u.cleaned_at = .Some(std.sys.Clock.now())
     u.stored -= std.num.min(Catalog.remove_leftovers(), u.stored)
 }
