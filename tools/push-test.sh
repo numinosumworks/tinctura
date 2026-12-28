@@ -181,7 +181,10 @@ push_random() {
     docker push -q "$LOCAL/own/$1:1"
 }
 layer_is_whole() {
-    local layer; layer=$(curl -fs "http://$LOCAL/v2/own/$1/manifests/1" | jq -r '.layers[0].digest')
+    # Docker's newer image store pushes an index, also for one processor.
+    local image layer
+    image=$(curl -fs "http://$LOCAL/v2/own/$1/manifests/1" | jq -r '[.manifests[]? | select(.platform.architecture != "unknown")][0].digest // "1"')
+    layer=$(curl -fs "http://$LOCAL/v2/own/$1/manifests/$image" | jq -r '.layers[0].digest')
     [ "sha256:$(curl -fs "http://$LOCAL/v2/own/$1/blobs/$layer" | sha256sum | cut -d' ' -f1)" = "$layer" ]
 }
 
