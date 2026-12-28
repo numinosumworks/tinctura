@@ -1,6 +1,7 @@
 #!/bin/bash
 # Pushes real images to Tinctura with Docker, Podman and buildx, starts one in k3s, and kills
-# Tinctura during a push. It changes users, Docker and k3s, so it only runs on GitHub's throwaway machines.
+# Tinctura during a push. Then fills a small disk, to test the disk limit and the cleanup.
+# It changes users, disks, the firewall, Docker and k3s, so it only runs on GitHub's throwaway machines.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "This only runs on GitHub's machines" >&2; exit 2; }
@@ -110,7 +111,7 @@ passed "pushing again after a kill"
 
 echo "== k3s"
 sudo mkdir -p /etc/rancher/k3s
-printf 'mirrors:\n  "%s":\n    endpoint: ["http://%s"]\n' "$NETWORK" "$NETWORK" | sudo tee /etc/rancher/k3s/registries.yaml > /dev/null
+printf 'mirrors:\n  "%s":\n    endpoint: ["http://%s"]\n  ghcr.io:\n    endpoint: ["http://%s"]\n' "$NETWORK" "$NETWORK" "$NETWORK" | sudo tee /etc/rancher/k3s/registries.yaml > /dev/null
 sudo k3s server --disable=coredns,servicelb,traefik,local-storage,metrics-server > "$WORK/k3s.log" 2>&1 &
 kube() { sudo k3s kubectl "$@"; }
 retry 120 kube get serviceaccount default || fail "k3s does not start"
@@ -139,12 +140,145 @@ docker pull -q --platform "linux/$OTHER" "$LOCAL/own/both:1"
 runs docker run --rm --pull always -q "$LOCAL/own/both:1" || fail "the image for two processors does not run"
 passed "two processors"
 
+echo "== A small disk"
+stop_tinctura() {
+    note_peak
+    sudo kill -TERM "$(tinctura_pid)"
+    retry 10 stopped || fail "Tinctura does not stop"
+}
+doctor() { sudo -u tinctura /usr/local/bin/tinctura doctor --data "$DATA"; }
+keep() { sudo -u tinctura /usr/local/bin/tinctura keep --data "$DATA" --json "$@"; }
+stop_tinctura
+doctor
+SMALL=/mnt/small
+fallocate -l 3GiB "$WORK/disk"
+mkfs.ext4 -q -m 0 "$WORK/disk"
+sudo mkdir "$SMALL"
+sudo mount -o loop "$WORK/disk" "$SMALL"
+DATA=$SMALL/data
+sudo install -d -o tinctura "$DATA"
+start_tinctura
+
+UV=ghcr.io/astral-sh/uv
+uv_name() { echo "$UV:$1-debian-slim"; }
+pull_uv() {
+    docker pull -q "$LOCAL/$(uv_name "$1")" > /dev/null
+    docker image rm -f "$LOCAL/$(uv_name "$1")" > /dev/null
+    retry 60 grep -qF "\"event\":\"image saved\",\"about\":\"$(uv_name "$1")@" "$LOG" || fail "uv $1 is not saved"
+}
+has_uv() { sudo test -e "$DATA/tags/$UV/_tags/$1-debian-slim"; }
+# Tinctura leaves everything from the last hour alone, so the files get older and it starts again.
+two_hours_later() {
+    stop_tinctura
+    sudo find "$DATA/blobs" "$DATA/images" -type f -exec sh -c 'for f; do touch -d "@$(($(stat -c %Y "$f") - 7200))" "$f"; done' sh {} +
+    start_tinctura
+}
+used() { sudo du -sb --exclude=.store.lock --exclude=.keep.lock "$DATA/blobs" "$DATA/uploads" "$DATA/quarantine" 2> /dev/null | awk '{ sum += $1 } END { print sum }'; }
+push_random() {
+    head -c "$2" /dev/urandom > "$WORK/big/data"
+    docker build -q -t "$LOCAL/own/$1:1" "$WORK/big" > /dev/null
+    docker push -q "$LOCAL/own/$1:1"
+}
+layer_is_whole() {
+    local layer; layer=$(curl -fs "http://$LOCAL/v2/own/$1/manifests/1" | jq -r '.layers[0].digest')
+    [ "sha256:$(curl -fs "http://$LOCAL/v2/own/$1/blobs/$layer" | sha256sum | cut -d' ' -f1)" = "$layer" ]
+}
+
+LIMIT=$(keep --add "$(uv_name 0.5.0)" | jq .limit)
+echo "limit: $LIMIT bytes"
+[ "$LIMIT" -gt 580000000 ] && [ "$LIMIT" -lt 660000000 ] || fail "the limit is not 20% of the disk"
+# Folders count in \`du\` but not in the limit: at most 260 of 4096 bytes.
+( while sleep 0.1; do used; done ) > "$WORK/used" 2> /dev/null &
+SAMPLER=$!
+push_random large 350000000 > /dev/null
+for version in 0.5.0 0.5.20 0.6.0 0.6.10 0.7.0; do pull_uv "$version"; done
+two_hours_later
+for version in 0.7.10 0.8.0 0.8.20; do pull_uv "$version"; done
+kill "$SAMPLER"
+MOST=$(sort -n "$WORK/used" | tail -n 1)
+echo "most used: $MOST bytes in $(wc -l < "$WORK/used") looks"
+[ "$MOST" -le $((LIMIT + 260 * 4096)) ] || fail "more than the limit was used"
+[ "$MOST" -gt 500000000 ] || fail "the limit was never near, so this test shows nothing"
+if has_uv 0.5.20; then fail "the oldest image is still there"; fi
+for version in 0.5.0 0.7.10 0.8.0 0.8.20; do has_uv "$version" || fail "uv $version was removed"; done
+doctor
+
+stop_tinctura
+for tables in iptables ip6tables; do sudo "$tables" -I OUTPUT ! -o lo -m owner --uid-owner tinctura -j REJECT; done
+if sudo -u tinctura curl -s -o /dev/null --max-time 10 https://ghcr.io/v2/; then fail "Tinctura's internet is not cut"; fi
+start_tinctura
+for version in 0.5.0 0.7.10 0.8.0 0.8.20; do
+    docker pull -q "$LOCAL/$(uv_name "$version")" > /dev/null || fail "uv $version does not work offline"
+    docker run --rm "$LOCAL/$(uv_name "$version")" uv --version | grep -F "uv $version" > /dev/null || fail "uv $version does not run"
+done
+layer_is_whole large || fail "the pushed image is not whole"
+for tables in iptables ip6tables; do sudo "$tables" -D OUTPUT ! -o lo -m owner --uid-owner tinctura -j REJECT; done
+passed "the limit holds, and the newest, kept and pushed images work offline"
+
+echo "== A disk filled by others"
+two_hours_later
+sudo fallocate -l "$(($(df --output=avail -B1 "$SMALL" | tail -n 1) - 1000000))" "$SMALL/other"
+two_hours_later
+only_staying() { ! has_uv 0.7.10 && ! has_uv 0.8.0 && ! has_uv 0.8.20; }
+retry 90 only_staying || fail "the cached images are not removed when the disk is full"
+has_uv 0.5.0 || fail "the kept image was removed"
+layer_is_whole large || fail "the pushed image is not whole on a full disk"
+[ "$(status -X POST "http://$LOCAL/v2/own/app/blobs/uploads/")" = 202 ] || fail "Tinctura does not answer on a full disk"
+sudo unlink "$SMALL/other"
+two_hours_later
+passed "Tinctura keeps answering on a disk filled by others"
+
+echo "== Only kept and pushed images"
+push_random fill "$((LIMIT - $(keep | jq .own_and_kept) - 5000000))" > /dev/null
+echo "stored: $(keep | jq -c '[.used, .own_and_kept, .limit]')"
+if push_random refused 30000000 > "$WORK/push" 2>&1; then fail "a push above the limit is not refused"; fi
+grep -qF '"event":"push failed","about":"own/refused","code":"DISK_LIMIT_REACHED"' "$LOG" || fail "the push failed for another reason"
+kube run uv --image="$(uv_name 0.9.5)" --image-pull-policy=Always --restart=Never --command -- uv --version
+uv_done() { [ "$(kube get pod uv -o 'jsonpath={.status.phase}')" = Succeeded ]; }
+retry 180 uv_done || { kube describe pod uv >&2; fail "k3s does not start a new image when Tinctura is full"; }
+grep -F '"event":"download failed"' "$LOG" | grep -F DISK_LIMIT_REACHED > /dev/null || fail "k3s did not ask Tinctura first"
+if has_uv 0.9.5; then fail "the new image is in the full store"; fi
+for name in large fill; do layer_is_whole "$name" || fail "own/$name is not whole"; done
+has_uv 0.5.0 || fail "the kept image was removed"
+doctor
+passed "a full store refuses new images, and k3s fetches them itself"
+
+echo "== Kill during cleanup"
+stop_tinctura
+many() { sudo -u tinctura python3 - "$@" < tools/many-images.py; }
+LEFT=0
+INTERRUPTED=0
+for round in $(seq 20); do
+    if [ "$LEFT" -lt 100 ]; then
+        DATA=$SMALL/many-$round
+        sudo install -d -o tinctura "$DATA"
+        many make "$DATA" 400
+        LEFT=400
+    fi
+    BEFORE=$LEFT
+    sudo -u tinctura /usr/local/bin/tinctura serve --data "$DATA" --listen "$NETWORK" >> "$LOG" 2>&1 &
+    until tinctura_pid > /dev/null; do sleep 0.01; done
+    sleep "0.$(printf '%03d' $((RANDOM % 700 + 50)))"
+    sudo kill -KILL "$(tinctura_pid)"
+    retry 10 stopped || fail "Tinctura still runs"
+    doctor > "$WORK/doctor" || { cat "$WORK/doctor" >&2; fail "round $round: doctor finds faults"; }
+    LEFT=$(many check "$DATA") || fail "round $round: an image is not whole"
+    echo "round $round: $BEFORE cached images before, $LEFT after"
+    if [ "$LEFT" -lt "$BEFORE" ] && [ "$LEFT" -gt 20 ]; then INTERRUPTED=$((INTERRUPTED + 1)); fi
+done
+[ "$INTERRUPTED" -ge 10 ] || fail "only $INTERRUPTED of 20 kills came during the cleanup"
+start_tinctura
+below_limit() { [ "$(keep | jq .used)" -le 100000 ]; }
+retry 60 below_limit || fail "the cleanup does not finish"
+many check "$DATA" > /dev/null || fail "an image is not whole"
+[ "$(many unused "$DATA")" = 0 ] || fail "data without an image is left"
+passed "20 kills, $INTERRUPTED of them during the cleanup"
+
 echo "== Memory"
 note_peak
 echo "peak: $PEAK_KB KB (limit $PEAK_LIMIT_KB)"
 [ "$PEAK_KB" -lt "$PEAK_LIMIT_KB" ] || fail "too much memory"
 passed "memory"
 
-sudo kill -TERM "$(tinctura_pid)"
-retry 10 stopped || fail "Tinctura does not stop"
-sudo -u tinctura /usr/local/bin/tinctura doctor --data "$DATA"
+stop_tinctura
+doctor
