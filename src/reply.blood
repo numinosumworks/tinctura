@@ -41,6 +41,22 @@ pub fn error_reply(status: u16, standard: str, code: str, message: str, move nex
     json_reply(status, std.json.encode(RegistryErrors { errors: [error] }))
 }
 
+fn bad_request() -> Reply {
+    error_reply(400, "NAME_INVALID", "INVALID_NAME", "This is not a valid registry request", Step { action: "check the name", needs: "read" })
+}
+
+fn not_found(standard: str, what: str) -> Reply {
+    error_reply(404, standard, "IMAGE_NOT_FOUND", "$what does not exist", Step { action: "check the name", needs: "read" })
+}
+
+fn damaged(what: str) -> Reply {
+    error_reply(502, "UNKNOWN", "CHECKSUM_MISMATCH", "The stored data of $what is damaged", Step { action: "doctor --repair", needs: "operate" })
+}
+
+fn store_failed() -> Reply {
+    error_reply(500, "UNKNOWN", "STORE_FAILED", "The image store cannot be read or written", Step { action: "doctor", needs: "read" })
+}
+
 pub fn json_reply(status: u16, text: str) -> Reply {
     Reply { status, headers: "Content-Type: application/json\r\n", body: .Bytes { data: std.bytes.of_str(text) } }
 }

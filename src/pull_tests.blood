@@ -1,0 +1,173 @@
+namespace tinctura
+
+/// Answers from the store in `root`.
+layer Site.Stored(root: str): Site needs { std.sys.Fs } {
+    fn answer(req: Request) -> Reply { answer_stored(root, req) }
+}
+
+const LAYER: str = "0123456789"
+
+/// Saves an image with one layer as `docker.io/library/app:1` and returns its manifest.
+fn save_image(root: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch, InvalidName, NotStored } {
+    let config = save_bytes(root, "a", "{}")?
+    let layer = save_bytes(root, "b", LAYER)?
+    let manifest = "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.oci.image.manifest.v1+json\",\"config\":{\"digest\":\"${config.to_text()}\",\"size\":2},\"layers\":[{\"digest\":\"${layer.to_text()}\",\"size\":10}]}"
+    set_tag(root, "docker.io/library/app", "1", save_bytes(root, "c", manifest)?)?
+    manifest
+}
+
+/// The answers to requests for a store with one image: each of `asks` is a method, a path and
+/// an extra header line.
+fn ask_store(root: str, asks: [(str, str, str)]) -> Vec<str> needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks, Site } fails { std.sys.IoError } {
+    with_server(Limits {}, { port => try {
+        let answers: Vec<str> = []
+        for (method, path, header) in asks {
+            answers.push(ask(port, "$method $path HTTP/1.1\r\nHost: a\r\n${header}Connection: close\r\n\r\n")?)
+        }
+        answers
+    } })?
+}
+
+fn status_of(answer: str) -> str { answer[9..12].clone() }
+
+fn body_of(answer: str) -> str { answer[(answer.find("\r\n\r\n") ?? 0) + 4..answer.len()].clone() }
+
+test "manifest by tag and by checksum" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let manifest = save_image(root)?
+        let d = Digest.of(manifest).to_text()
+        provide { Site.Stored(root) } {
+            for answer in ask_store(root, [("GET", "/v2/docker.io/library/app/manifests/1", ""), ("GET", "/v2/docker.io/library/app/manifests/$d", "")])? {
+                assert status_of(answer) == "200"
+                assert body_of(answer) == manifest
+                assert answer.contains("Docker-Content-Digest: $d\r\n")
+                assert answer.contains("Content-Type: application/vnd.oci.image.manifest.v1+json\r\n")
+                assert answer.contains("Content-Length: ${manifest.len()}\r\n")
+            }
+        }
+    }
+}
+
+test "head has no body" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        save_image(root)?
+        let blob = "/v2/docker.io/library/app/blobs/${Digest.of(LAYER).to_text()}"
+        let manifest = "/v2/docker.io/library/app/manifests/1"
+        provide { Site.Stored(root) } {
+            let answers = ask_store(root, [("GET", blob.clone(), ""), ("HEAD", blob, ""), ("GET", manifest.clone(), ""), ("HEAD", manifest, "")])?
+            for i in [0u64, 2] {
+                assert body_of(answers[i]).len() > 0
+                assert answers[i + 1] == answers[i][0..answers[i].len() - body_of(answers[i]).len()]
+            }
+        }
+    }
+}
+
+test "part of a layer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        save_image(root)?
+        let path = "/v2/docker.io/library/app/blobs/${Digest.of(LAYER).to_text()}"
+        provide { Site.Stored(root) } {
+            for (range, status, body, header) in [
+                ("bytes=5-", "206", "56789", "Content-Range: bytes 5-9/10\r\n"),
+                ("bytes=2-4", "206", "234", "Content-Range: bytes 2-4/10\r\n"),
+                ("bytes=8-99", "206", "89", "Content-Range: bytes 8-9/10\r\n"),
+                ("bytes=-3", "200", LAYER, ""),
+                ("bytes=4-2", "200", LAYER, ""),
+                ("bytes=1-2,4-5", "200", LAYER, ""),
+                ("bytes=99999999999999999999999-", "200", LAYER, ""),
+                ("lines=1-2", "200", LAYER, ""),
+            ] {
+                let answers = ask_store(root, [("GET", path.clone(), "Range: $range\r\n")])?
+                assert status_of(answers[0]) == status
+                assert body_of(answers[0]) == body
+                assert answers[0].contains(header)
+            }
+            let past = ask_store(root, [("GET", path.clone(), "Range: bytes=10-\r\n")])?
+            assert status_of(past[0]) == "416"
+            assert past[0].contains("Content-Range: bytes */10\r\n")
+        }
+    }
+}
+
+test "missing data is reported in a pull" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        save_image(root)?
+        let unknown = Digest.of("unknown").to_text()
+        provide { Site.Stored(root) } {
+            let answers = ask_store(root, [
+                ("GET", "/v2/docker.io/library/app/manifests/2", ""),
+                ("GET", "/v2/docker.io/library/app/manifests/$unknown", ""),
+                ("GET", "/v2/docker.io/library/app/blobs/$unknown", ""),
+            ])?
+            for (i, code) in [(0u64, "MANIFEST_UNKNOWN"), (1, "MANIFEST_UNKNOWN"), (2, "BLOB_UNKNOWN")] {
+                assert status_of(answers[i]) == "404"
+                assert answers[i].contains("{\"errors\":[{\"code\":\"$code\"")
+                assert answers[i].contains("\"code\":\"IMAGE_NOT_FOUND\"")
+            }
+        }
+    }
+}
+
+// `read_target` declares no access to files, so the compiler proves that a refused name opens none.
+test "bad names touch no files in a pull" {
+    let d = Digest.of("x").to_text()
+    for path in [
+        "/v2/../../etc/passwd/manifests/x",
+        "/v2/a/../b/manifests/x",
+        "/v2//manifests/x",
+        "/v2/a/manifests/../x",
+        "/v2/a/manifests/",
+        "/v2/a/manifests/sha256:zz",
+        "/v2/a/blobs/x",
+        "/v2/A/blobs/$d",
+        "/v2/a/tags/list",
+        "/etc/passwd",
+        "",
+    ] {
+        assert (try read_target(path)).is_err()
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks, Site.Stored("/does/not/exist") } {
+        for path in "/v2/../../etc/passwd/manifests/x /v2/%2e%2e/%2e%2e/etc/passwd/manifests/x /v2/..%2f..%2fetc/passwd/manifests/x".split(" ") {
+            assert status_of(ask_store("", [("GET", path.clone(), "")])?[0]) == "400"
+        }
+    }
+}
+
+test "damaged manifest is not served" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        let manifest = save_image(root)?
+        std.sys.write_text(blob_path(root, Digest.of(manifest)), manifest.replace("\"size\":10", "\"size\":11"))?
+        provide { Site.Stored(root) } {
+            let answers = ask_store(root, [("GET", "/v2/docker.io/library/app/manifests/1", "")])?
+            assert status_of(answers[0]) == "502"
+            assert answers[0].contains("\"code\":\"CHECKSUM_MISMATCH\"")
+        }
+    }
+}
+
+test "a layer is not served as a manifest" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let root = dir.path().clone()
+        save_image(root)?
+        let path = "/v2/docker.io/library/app/manifests/${Digest.of(LAYER).to_text()}"
+        assert answer_stored(root, Request { method: .Get, path, ns: .None, range: .None }).status == 404
+    }
+}
