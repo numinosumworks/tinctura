@@ -171,7 +171,7 @@ Each has a file with tests beside it.
 
 `images` and `explain` show the records, so these must be right first.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -180,9 +180,10 @@ Each has a file with tests beside it.
 | `an unknown name offline` | Without internet, a name that was never pulled gives `UPSTREAM_UNREACHABLE` and no record |
 | `an image that shares everything stays` | A cached image whose data all belongs to a pushed or kept image is not removed, because that frees nothing |
 | `two cached images with the same data` | Cleanup can remove both, one after the other |
+| `a record without data goes` | Cleanup still removes the record of an image whose data is gone |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `fix: record only images that were pulled`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `fix: record only images that were pulled`.
 
 ## Task 2: The socket and `status`
 

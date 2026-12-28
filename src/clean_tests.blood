@@ -599,3 +599,40 @@ test "an image that frees nothing is not removed" {
         }
     }
 }
+
+test "an image that shares everything stays" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        // The same data, once pushed and once cached. Another image shares it with a kept one.
+        for (name, version) in [("own/app", "v1"), (CACHED, "v1"), ("docker.io/library/kept", "v2"), ("docker.io/library/same", "v2")] { add_app("/data", name, version, version)? }
+        set_limit("/data", GB, ["docker.io/library/kept:v2"])?
+        wait_minutes(120)
+        assert Catalog.remove_oldest().is_none()
+        assert records("/data")?.len() == 4 && tag_of("/data", CACHED, "v1").is_some()
+        // One layer of its own is enough to be worth removing.
+        add_app("/data", CACHED, "v3", "v1")?
+        wait_minutes(120)
+        assert Catalog.remove_oldest() is .Some(freed) && freed > 0
+        assert tag_of("/data", CACHED, "v3").is_none() && Catalog.remove_oldest().is_none()
+        assert files_left("/data", "v1", "v1") == 4 && files_left("/data", "v2", "v2") == 4
+    }
+}
+
+test "two cached images with the same data" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        for name in [CACHED, "docker.io/library/same"] { add_app("/data", name, "v1", "v1")? }
+        wait_minutes(120)
+        assert Catalog.remove_oldest() == .Some(0) && files_left("/data", "v1", "v1") == 4
+        assert Catalog.remove_oldest() is .Some(freed) && freed == size_of("v1", "v1")
+        assert files_left("/data", "v1", "v1") == 0 && records("/data")?.is_empty()
+    }
+}
+
+test "a record without data goes" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        add_app("/data", CACHED, "v1", "v1")?
+        for file in image_files("v1", "v1") { std.sys.Fs.remove(blob_path("/data", Digest.of(file)))? }
+        wait_minutes(120)
+        assert Catalog.remove_oldest() == .Some(0) && records("/data")?.is_empty()
+        assert Catalog.remove_oldest().is_none()
+    }
+}
