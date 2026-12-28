@@ -150,7 +150,7 @@ test "five machines, one download" {
         let fake = new_fake([layer.clone()])
         defer free_fake(move fake)
         tell(fake, true, "")
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let answers = with_server(Limits {}, { port =>
                 let started = std.sync.Latch.new(5)
                 scope {
@@ -190,7 +190,7 @@ test "data arrives before the download ends" {
         let fake = new_fake([layer.clone()])
         defer free_fake(move fake)
         tell(fake, true, "")
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let (start, rest, held) = with_server(Limits {}, { port => try {
                 let (fd, start) = start_layer(port, layer)?
                 defer std.sys.Net.close_quiet(move fd)
@@ -215,7 +215,7 @@ test "damaged download is never complete" {
         let fake = new_fake([layer.clone()])
         defer free_fake(move fake)
         tell(fake, false, "damaged")
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let (bad, stored, good) = with_server(Limits {}, { port => try {
                 let bad = ask(port, layer_request(layer))?
                 let stored = has_blob(root, Digest.of(layer))?
@@ -242,7 +242,7 @@ test "first machine leaves" {
         let fake = new_fake([layer.clone()])
         defer free_fake(move fake)
         tell(fake, true, "")
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let answer = with_server(Limits {}, { port => try {
                 let (first, _) = start_layer(port, layer)?
                 let (second, start) = {
@@ -269,7 +269,7 @@ test "everyone leaves" {
         let fake = new_fake([layer.clone()])
         defer free_fake(move fake)
         tell(fake, true, "")
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let stored = with_server(Limits {}, { port => try {
                 let (fd, _) = start_layer(port, layer)?
                 std.sys.Net.close_quiet(move fd)
@@ -291,7 +291,7 @@ test "upstream stops halfway" {
         let fake = new_fake([layer.clone()])
         defer free_fake(move fake)
         tell(fake, false, "halved")
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let (bad, left, good) = with_server(Limits {}, { port => try {
                 let bad = ask(port, layer_request(layer))?
                 let left = count_files("$root/uploads")?
@@ -315,7 +315,7 @@ test "missing layer" {
         let none: Vec<str> = []
         let fake = new_fake(none)
         defer free_fake(move fake)
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let answer = with_server(Limits {}, { port => try { ask(port, layer_request(layer))? } })?
             assert status_of(answer) == "404"
             assert answer.contains("\"code\":\"BLOB_UNKNOWN\"") && answer.contains("\"code\":\"IMAGE_NOT_FOUND\"")
@@ -331,7 +331,7 @@ test "empty layer" {
         let layer = sample_layer()
         let fake = new_fake(["", layer])
         defer free_fake(move fake)
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let (answer, stored) = with_server(Limits {}, { port => try { (ask(port, layer_request(""))?, has_blob(root, Digest.of(""))?) } })?
             assert status_of(answer) == "200" && answer.contains("Content-Length: 0\r\n")
             assert stored
@@ -348,7 +348,7 @@ test "at most four downloads" {
         for i in 0u64..10 { layers.push("layer number $i") }
         let fake = new_fake(layers.clone())
         defer free_fake(move fake)
-        provide { Registry.False(fake.share()), Downloads.Live(root), Site.Layers(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Site.Layers(root) } {
             let answers = with_server(Limits {}, { port =>
                 scope {
                     let tasks = Vec.new_linear<std.tasks.Task<str, std.sys.IoError>>()
@@ -385,7 +385,7 @@ test "disk full" {
             let fake = new_fake([layer.clone()])
             defer free_fake(move fake)
             let saved = save_bytes("/data", "a", LAYER)?
-            provide { Registry.False(fake.share()), Downloads.Live("/data"), Site.Layers("/data") } {
+            provide { Registry.False(fake.share()), Space.Endless, Downloads.Live("/data"), Site.Layers("/data") } {
                 let (bad, left, good, again) = with_server(Limits {}, { port => try {
                     let bad = ask(port, layer_request(layer))?
                     let left = count_files("/data/uploads")?

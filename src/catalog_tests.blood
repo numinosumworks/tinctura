@@ -25,7 +25,8 @@ fn listing(s: CatalogState) -> Vec<str> {
 fn records(root: str) -> Vec<(str, i64)> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     let found: Vec<(str, i64)> = []
     provide { Log.Nowhere } {
-        for name in names_below(root, "images", "_images") {
+        let unread: Option<str> = .None
+        for name in names_below(root, "images", "_images", mut unread) {
             for file in std.sys.Fs.list("$root/${record_folder(name)}")? {
                 found.push(("$name@sha256:${file.name}", std.sys.Fs.stat("$root/${record_folder(name)}/${file.name}")?.modified.ns))
             }
@@ -77,7 +78,7 @@ test "own images are never asked for upstream" {
         let fake = no_upstream()
         defer free_fake(move fake)
         publish(fake, "1", "v1")
-        provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             let d = Digest.of(index_of("v1")).to_text()
             for what in ["manifests/1", "manifests/$d", "blobs/$d"] {
                 let reply = Site.answer(Request { method: .Get, path: "/v2/own/app/$what", ns: .None, range: .None })
@@ -98,7 +99,7 @@ test "own and cached images do not clash" {
         defer free_fake(move fake)
         publish(fake, "1", "public")
         let own = save_version(root, "mine")?
-        provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
             Catalog.add("own/app", .Some("1"), own)?
             let answers: Vec<str> = []
             for (path, host) in [("own/app", ""), ("library/app", ""), ("own/app", "docker.io")] {
@@ -152,7 +153,7 @@ test "a request by checksum inside an index" {
         defer free_fake(move fake)
         publish(fake, "1", "v1")
         provide { std.sys.Clock.Test } {
-            provide { Registry.False(fake.share()), Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
+            provide { Registry.False(fake.share()), Space.Endless, Downloads.Live(root), Catalog.Files(root), Site.Cache(root) } {
                 let results = with_cache() { => (pull("1", "v1", "amd64"), wait_for_tag(root, "1", "v1"), pull("1", "v1", "arm64")) }
                 assert results == ("", true, "")
             }

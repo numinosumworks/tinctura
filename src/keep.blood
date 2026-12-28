@@ -1,0 +1,39 @@
+namespace tinctura
+
+/// What the owner chose, from `<data>/keep.json`.
+@derive(std.Json)
+struct KeepList {
+    /// The disk limit in bytes, or `.None` for the default.
+    limit: Option<u64>,
+    /// Images that are never removed, by stored name and tag, such as `docker.io/library/nginx:1.29`.
+    images: Vec<str>,
+}
+
+/// The list is there but cannot be used.
+@derive(std.Eq, Copy)
+struct KeepDamaged {}
+
+/// Reads the list. Without a file, nothing is kept and the limit is the default.
+fn read_keep(root: str) -> KeepList needs { std.sys.Fs } fails { KeepDamaged } {
+    try {
+        if !std.sys.Fs.exists("$root/keep.json")? { return KeepList { limit: .None, images: [] } }
+        let list = std.json.decode<KeepList>(std.sys.Fs.read_text("$root/keep.json")?)?
+        if list.limit == .Some(0) { fail KeepDamaged {} }
+        for image in list.images {
+            let (name, tag) = split_tag(image)
+            check_stored_name(name)?
+            check_tag(tag)?
+        }
+        list
+    } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } | std.json.Bad { .. } | InvalidName { .. } | KeepDamaged { .. } => fail KeepDamaged {},
+    }
+}
+
+/// Splits `docker.io/library/nginx:1.29` at its last colon. Without one, the tag is empty.
+fn split_tag(image: str) -> (str, str) {
+    let parts = image.split(":")
+    let last = parts.len() - 1
+    if last == 0 { return (image.clone(), "") }
+    (std.text.join(parts.slice(0, last), ":"), parts[last].clone())
+}

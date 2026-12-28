@@ -1,0 +1,160 @@
+namespace tinctura
+
+/// Something cannot be read, so nobody can say what is still needed. Then nothing is removed.
+struct InDoubt { about: str, code: str }
+
+/// Removes the image that was not used for the longest time, and returns how many bytes that freed.
+/// `.None` means that no image may be removed. Call this only while the list is locked.
+fn remove_oldest(root: str, mut s: CatalogState) -> Option<u64> needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InDoubt } {
+    let kept = kept_images(root)?
+    let users = count_users(root, mut s)?
+    let now = std.sys.Clock.wall().ns
+    let oldest: Option<CatalogImage> = .None
+    s.images.for_each() { key, image =>
+        // A time far ahead means that the clock was wrong, not that the image is in use.
+        let is_recent = image.used.ns > now - HOUR.to_i64() && image.used.ns < now + HOUR.to_i64()
+        if !is_own(image.name) && !kept.contains(key) && !is_recent {
+            let is_older = if oldest is .Some(o) { image.used.ns < o.used.ns } else { true }
+            if is_older { oldest = .Some(image.clone()) }
+        }
+    }
+    let .Some(image) = oldest else { return .None }
+    let only_here = needs_of(root, mut s, image)?.filter { d => users.lookup(d.to_text()) == .Some(1) }
+    forget_image(root, mut s, image)?
+    let freed = remove_data(root, mut s, only_here)?
+    log_event(Event { event: "image removed", about: image_key(image.name, image.digest), cause: "not used for the longest time" })
+    .Some(freed)
+}
+
+/// Removes data that belongs to no image, such as after a broken push, and returns how many bytes
+/// that freed. Call this only while the list is locked.
+fn remove_leftovers(root: str, mut s: CatalogState) -> u64 needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InDoubt } {
+    let _ = kept_images(root)?
+    let users = count_users(root, mut s)?
+    let now = std.sys.Clock.now()
+    s.asked.retain { _, at => now - at < HOUR }
+    let faults: Vec<Fault> = []
+    let unused: Vec<Digest> = []
+    for folder in list_folder(root, "blobs/sha256", mut faults) {
+        if folder.kind != .Dir { continue }
+        for file in list_folder(root, "blobs/sha256/${folder.name}", mut faults) {
+            let d = try { Digest.parse("sha256:${file.name}")? } catch { InvalidDigest { .. } => continue }
+            if !users.contains(d.to_text()) { unused.push(d) }
+        }
+    }
+    let freed = remove_data(root, mut s, unused)?
+    if freed > 0 { log_event(Event { event: "unused data removed", about: "$freed bytes", cause: "it belonged to no image" }) }
+    freed
+}
+
+fn is_own(name: str) -> bool { name.starts_with("own/") }
+
+/// The images that the owner keeps, as they are in the list. A kept tag protects what it points to now.
+fn kept_images(root: str) -> Set<str> needs { std.sys.Fs } fails { InDoubt } {
+    let kept: Set<str> = Set.new()
+    let list = try { read_keep(root)? } catch { KeepDamaged { .. } => fail InDoubt { about: "keep.json", code: "KEEP_LIST_DAMAGED" } }
+    for image in list.images {
+        let (name, tag) = split_tag(image)
+        try {
+            let _ = kept.insert(image_key(name, read_tag(root, name, tag)?))
+        } catch {
+            // It was not pulled yet.
+            TagNotFound { .. } => continue,
+            InvalidDigest { .. } | InvalidName { .. } | std.sys.IoError { .. } => fail InDoubt { about: image.clone(), code: "TAG_DAMAGED" },
+        }
+    }
+    kept
+}
+
+/// For all data that images need: by how many images.
+fn count_users(root: str, mut s: CatalogState) -> Map<str, u64> needs { std.sys.Fs } fails { InDoubt } {
+    if s.unread is .Some(about) { fail InDoubt { about: about.clone(), code: "STORE_FAILED" } }
+    let images: Vec<CatalogImage> = []
+    s.images.for_each() { _, image => images.push(image.clone()) }
+    let users: Map<str, u64> = Map.new()
+    for image in images {
+        for d in needs_of(root, mut s, image)? {
+            let key = d.to_text()
+            let before = users.lookup(key) ?? 0
+            users.insert(key, before + 1)
+        }
+    }
+    users
+}
+
+/// All data that an image needs, each once: its manifests, configurations and layers.
+fn needs_of(root: str, mut s: CatalogState, image: CatalogImage) -> Vec<Digest> needs { std.sys.Fs } fails { InDoubt } {
+    let found: Vec<Digest> = []
+    let seen: Set<str> = Set.new()
+    let manifests: Vec<Digest> = [image.digest.clone()]
+    let at: u64 = 0
+    while at < manifests.len() {
+        let next = manifests[at].clone()
+        at += 1
+        if !seen.insert(next.to_text()) { continue }
+        found.push(next.clone())
+        if !knows_manifest(root, mut s, image, next)? { continue }
+        let .Some(m) = s.manifests.get_view(next.to_text()) else { continue }
+        for part in m.parts {
+            if m.is_index { manifests.push(part.digest.clone()) } else if seen.insert(part.digest.to_text()) { found.push(part.digest.clone()) }
+        }
+    }
+    found
+}
+
+/// Whether the list says what the manifest `d` of `image` refers to. It is read again if needed.
+fn knows_manifest(root: str, mut s: CatalogState, image: CatalogImage, d: Digest) -> bool needs { std.sys.Fs } fails { InDoubt } {
+    if s.manifests.contains(d.to_text()) { return true }
+    let about = image_key(image.name, image.digest)
+    let read = try { stored_references(root, d)? } catch {
+        // Of a cached image, only the processors that a machine asked for are stored. A pushed image
+        // was complete, so its manifest was lost and nobody knows which layers belong to it.
+        NotStored { .. } => if is_own(image.name) { fail InDoubt { about, code: "BLOB_MISSING" } } else { return false },
+        BadManifest { .. } | std.sys.IoError { .. } => fail InDoubt { about, code: "CHECKSUM_MISMATCH" },
+    }
+    s.manifests.insert(d.to_text(), read)
+    true
+}
+
+/// Removes the tags and then the record of an image. Each step survives power loss before the next
+/// one starts, so there is never an image without its data.
+fn forget_image(root: str, mut s: CatalogState, image: CatalogImage) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = tag_folder(root, image.name)
+    let has_removed = false
+    for tag in try { list_tags(root, image.name)? } catch { InvalidName { .. } => [], std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path } } {
+        let points_here = try { read_tag(root, image.name, tag)? == image.digest } catch {
+            TagNotFound { .. } | InvalidDigest { .. } | InvalidName { .. } => false,
+            std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+        }
+        if points_here {
+            std.sys.Fs.remove("$folder/$tag")?
+            has_removed = true
+        }
+    }
+    if has_removed { flush_folder(folder)? }
+    let record = record_path(root, image.name, image.digest)
+    if std.sys.Fs.exists(record)? {
+        std.sys.Fs.remove(record)?
+        flush_folder("$root/${record_folder(image.name)}")?
+    }
+    let _ = s.images.shift_remove(image_key(image.name, image.digest))
+}
+
+/// Removes data that no image needs, and returns how many bytes that freed. Data that is new, or
+/// that a machine asked for in the last hour, stays: the manifest that needs it may still follow.
+fn remove_data(root: str, mut s: CatalogState, unused: [Digest]) -> u64 needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let freed: u64 = 0
+    let now = std.sys.Clock.now()
+    let newest = std.sys.Clock.wall().ns - HOUR.to_i64()
+    for d in unused {
+        if s.asked.lookup(d.to_text()) is .Some(at) { if now - at < HOUR { continue } }
+        if !has_blob(root, d)? { continue }
+        let stat = std.sys.Fs.stat(blob_path(root, d))?
+        if stat.modified.ns > newest { continue }
+        std.sys.Fs.remove(blob_path(root, d))?
+        flush_folder(blob_folder(root, d))?
+        let _ = s.manifests.remove(d.to_text())
+        freed += stat.len
+    }
+    freed
+}

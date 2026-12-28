@@ -352,7 +352,7 @@ test "server faults are logged" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let fake = no_upstream()
         defer free_fake(move fake)
-        provide { Registry.False(fake.share()), Downloads.Live("/does/not/exist"), Site.OneFile("/does/not/exist", 5) } {
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live("/does/not/exist"), Site.OneFile("/does/not/exist", 5) } {
             let _ = with_server(Limits { connections: 1 }, { port => try {
                 let _ = ask(port, request("GET", "/v2/file"))?
                 let _ = ask_until_served(port)?

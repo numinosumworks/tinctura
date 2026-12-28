@@ -73,6 +73,10 @@ fn damaged(what: str) -> Reply {
     error_reply(502, "UNKNOWN", "CHECKSUM_MISMATCH", "The stored data of $what is damaged", Step { action: "doctor --repair", needs: "operate" })
 }
 
+fn disk_full() -> Reply {
+    error_reply(507, "UNKNOWN", "DISK_LIMIT_REACHED", "The image store is full, and nothing more may be removed", Step { action: "raise the limit or keep fewer images", needs: "operate" })
+}
+
 fn store_failed() -> Reply {
     error_reply(500, "UNKNOWN", "STORE_FAILED", "The image store cannot be read or written", Step { action: "doctor", needs: "read" })
 }
@@ -114,6 +118,7 @@ fn reason(status: u16) -> str {
         500 => "Internal Server Error",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
+        507 => "Insufficient Storage",
         _ => "Error",
     }
 }

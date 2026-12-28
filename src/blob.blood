@@ -53,6 +53,9 @@ pub fn Save.append(mut s: Save, piece: [u8]) needs { std.sys.Fs } fails { std.sy
     s.size += piece.len()
 }
 
+/// How many bytes are saved so far.
+fn Save.size(s: Save) -> u64 { s.size }
+
 /// Makes the data visible under `want` and returns its size in bytes. When this returns, the data
 /// survives power loss. When it fails, the unfinished file is removed.
 pub fn Save.commit(move s: Save, want: Digest) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, DigestMismatch } {
@@ -75,17 +78,6 @@ pub fn Save.commit(move s: Save, want: Digest) -> u64 needs { std.sys.Fs } fails
     std.sys.Fs.rename(upload, blob_path(root, want))?
     flush_folder(folder)?
     size
-}
-
-/// Saves `data` in one step. When this returns, it survives power loss.
-fn save_whole(root: str, data: [u8], d: Digest) needs { std.sys.Fs, std.sys.Random } fails { std.sys.IoError, std.os.Errno, DigestMismatch } {
-    let save = begin_save(root, std.enc.hex_str(std.sys.Random.bytes(16)?))?
-    let written = try save.append(data)
-    if written is .Err(e) {
-        save.abort() ?? ()
-        fail e
-    }
-    let _ = save.commit(d)?
 }
 
 /// Ends the save and removes the unfinished file.

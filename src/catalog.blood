@@ -11,6 +11,14 @@ pub shareable service Catalog {
     fn used(name: str, d: Digest);
     /// The images of `name` that say they belong to `subject`.
     fn referrers(name: str, subject: Digest) -> Vec<Digest>;
+    /// Notes that a machine asked for the data `d`, so it stays for an hour. Call this before
+    /// looking whether it is stored.
+    fn asked(d: Digest);
+    /// Removes the cached image that was not used for the longest time, and returns how many bytes
+    /// that freed. `.None` means that nothing may be removed.
+    fn remove_oldest() -> Option<u64>;
+    /// Removes data that belongs to no image, and returns how many bytes that freed.
+    fn remove_leftovers() -> u64;
 }
 
 /// Each image is the empty file `<root>/images/<name>/_images/<checksum>`. Its modification time is
@@ -50,6 +58,49 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
             found
         }
     }
+
+    fn asked(d: Digest) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => s.asked.insert(d.to_text(), now) }
+    }
+
+    fn remove_oldest() -> Option<u64> {
+        std.sync.Shared.with_mutex<CatalogState, Option<u64>>(state) { mut s =>
+            try { remove_oldest(root, mut s)? } catch {
+                InDoubt { about, code } => {
+                    log_doubt(mut s, about, code)
+                    .None
+                }
+                std.sys.IoError { path, .. } => {
+                    log_doubt(mut s, path, "STORE_FAILED")
+                    .None
+                }
+            }
+        }
+    }
+
+    fn remove_leftovers() -> u64 {
+        std.sync.Shared.with_mutex<CatalogState, u64>(state) { mut s =>
+            try { remove_leftovers(root, mut s)? } catch {
+                InDoubt { about, code } => {
+                    log_doubt(mut s, about, code)
+                    0
+                }
+                std.sys.IoError { path, .. } => {
+                    log_doubt(mut s, path, "STORE_FAILED")
+                    0
+                }
+            }
+        }
+    }
+}
+
+/// Says why cleanup stopped, at most once an hour for each cause.
+fn log_doubt(mut s: CatalogState, about: str, code: str) needs { Log, std.sys.Clock } {
+    let key = "$code $about"
+    if !is_due(s.told.lookup(key), HOUR) { return }
+    s.told.insert(key, std.sys.Clock.now())
+    log_event(Event { event: "cleanup stopped", about: about.clone(), code: code.clone(), cause: "nothing is removed while this cannot be read" })
 }
 
 struct CatalogState {
@@ -57,6 +108,12 @@ struct CatalogState {
     images: Map<str, CatalogImage>,
     /// What each manifest that was read refers to, by checksum.
     manifests: Map<str, References>,
+    /// When a machine last asked for some data, by checksum. Older than an hour means nothing.
+    asked: Map<str, u64> = Map.new(),
+    /// A part of the list that could not be read at the start, so the list may miss images.
+    unread: Option<str> = .None,
+    /// When the log last told why cleanup stopped.
+    told: Map<str, u64> = Map.new(),
 }
 
 @derive(std.Eq)
@@ -165,41 +222,53 @@ fn stored_references(root: str, d: Digest) -> References needs { std.sys.Fs } fa
 
 /// Reads all records, and makes them for tags that have none, such as those from build plan 2.
 fn load_images(root: str, mut s: CatalogState) needs { Log, std.sys.Fs, std.sys.Clock } {
-    for name in names_below(root, "images", "_images") {
-        for file in list_logged(root, record_folder(name)) {
+    for name in names_below(root, "images", "_images", mut s.unread) {
+        for file in list_logged(root, record_folder(name), mut s.unread) {
             try {
                 let d = Digest.parse("sha256:${file.name}")?
                 let used = std.sys.Fs.stat(record_path(root, name, d))?.modified
                 s.images.insert(image_key(name, d), CatalogImage { name: name.clone(), digest: d.clone(), used })
+                // Cleanup reads a manifest again when it is not known.
                 learn(root, mut s, d)?
             } catch {
                 // Tinctura did not make this file.
                 InvalidDigest { .. } => continue,
-                NotStored { .. } | BadManifest { .. } | std.sys.IoError { .. } => log_damaged("$name@sha256:${file.name}"),
+                NotStored { .. } | BadManifest { .. } => log_damaged("$name@sha256:${file.name}"),
+                std.sys.IoError { .. } => {
+                    s.unread = .Some("$name@sha256:${file.name}")
+                    log_damaged("$name@sha256:${file.name}")
+                }
             }
         }
     }
-    for name in names_below(root, "tags", "_tags") {
-        for file in list_logged(root, "tags/$name/_tags") {
-            try {
+    for name in names_below(root, "tags", "_tags", mut s.unread) {
+        for file in list_logged(root, "tags/$name/_tags", mut s.unread) {
+            let is_known = try {
                 let d = read_tag(root, name, file.name)?
-                add_image(root, mut s, name, .None, d)?
+                // An image that is in the list was read above.
+                if !s.images.contains(image_key(name, d)) { add_image(root, mut s, name, .None, d)? }
+                true
             } catch {
                 // A tag without data is known to `doctor`, and the image is fetched again when needed.
-                NotStored { .. } | TagNotFound { .. } => continue,
-                _ => log_damaged("$name:${file.name}"),
+                NotStored { .. } | TagNotFound { .. } => true,
+                InvalidName { .. } | InvalidDigest { .. } | BadManifest { .. } | std.sys.IoError { .. } => false,
+            }
+            if !is_known {
+                s.unread = .Some("$name:${file.name}")
+                log_damaged("$name:${file.name}")
             }
         }
     }
 }
 
-/// Every image name that has a folder `leaf` below `<root>/<top>`.
-fn names_below(root: str, top: str, leaf: str) -> Vec<str> needs { Log, std.sys.Fs, std.sys.Clock } {
+/// Every image name that has a folder `leaf` below `<root>/<top>`. `unread` gets a folder that
+/// could not be read.
+fn names_below(root: str, top: str, leaf: str, mut unread: Option<str>) -> Vec<str> needs { Log, std.sys.Fs, std.sys.Clock } {
     let names: Vec<str> = []
     let waiting: Vec<str> = [top.clone()]
     while !waiting.is_empty() {
         let path = waiting.pop() ?? ""
-        for entry in list_logged(root, path) {
+        for entry in list_logged(root, path, mut unread) {
             if entry.kind != .Dir { continue }
             if entry.name != leaf { waiting.push("$path/${entry.name}") }
             if entry.name == leaf && path != top { names.push(path[top.len() + 1..path.len()].clone()) }
@@ -209,10 +278,13 @@ fn names_below(root: str, top: str, leaf: str) -> Vec<str> needs { Log, std.sys.
     names
 }
 
-/// What a folder holds. One that cannot be read is logged and taken as empty.
-fn list_logged(root: str, path: str) -> Vec<std.sys.DirEntry> needs { Log, std.sys.Fs, std.sys.Clock } {
+/// What a folder holds. One that cannot be read is logged, noted in `unread` and taken as empty.
+fn list_logged(root: str, path: str, mut unread: Option<str>) -> Vec<std.sys.DirEntry> needs { Log, std.sys.Fs, std.sys.Clock } {
     let faults: Vec<Fault> = []
     let entries = list_folder(root, path, mut faults)
-    if !faults.is_empty() { log_event(Event { event: "folder cannot be read", about: path.clone(), code: "FOLDER_UNREADABLE" }) }
+    if !faults.is_empty() {
+        unread = .Some(path.clone())
+        log_event(Event { event: "folder cannot be read", about: path.clone(), code: "FOLDER_UNREADABLE" })
+    }
     entries
 }

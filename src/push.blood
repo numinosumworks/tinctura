@@ -18,7 +18,7 @@ fn read_upload(path: str) -> Option<(str, str)> {
 }
 
 /// Answers a request that pushes a part of an image.
-fn push_reply(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn push_reply(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let .Some((name, id)) = read_upload(req.path) else { return not_supported() }
     if refuse_name(req, name) is .Some(refused) { return refused }
     try {
@@ -26,6 +26,10 @@ fn push_reply(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload
         if id != "" { return not_supported() }
         start_upload(root, uploads, req, name)?
     } catch {
+        DiskFull { .. } => {
+            log_event(Event { event: "push failed", about: name.clone(), code: "DISK_LIMIT_REACHED" })
+            disk_full()
+        }
         std.sys.IoError { .. } | std.os.Errno { .. } => {
             log_event(Event { event: "push failed", about: name.clone(), code: "STORE_FAILED" })
             store_failed()
@@ -43,12 +47,16 @@ fn refuse_name(req: Request, name: str) -> Option<Reply> {
     .Some(error_reply(403, "DENIED", "NAME_NOT_OWN", "Pushed images need a name that starts with own/", Step { action: "use a name that starts with own/", needs: "operate" }))
 }
 
-fn start_upload(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, name: str) -> Reply needs { std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
+fn start_upload(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, name: str) -> Reply needs { Catalog, std.sys.Fs, std.sys.Clock, std.sys.Random } fails { std.sys.IoError, std.os.Errno } {
     if query_digest(req, "mount") is .Some(d) {
+        Catalog.asked(d)
         if query_value(req, "from").is_some() && has_blob(root, d)? { return layer_stored(name, d) }
     }
     // The sender offers the data at once, but nothing has to be sent.
-    if query_digest(req, "digest") is .Some(d) { if has_blob(root, d)? { return layer_stored(name, d) } }
+    if query_digest(req, "digest") is .Some(d) {
+        Catalog.asked(d)
+        if has_blob(root, d)? { return layer_stored(name, d) }
+    }
     let id = std.enc.hex_str(std.sys.Random.bytes(16)?)
     if !add_upload(uploads, name, id) {
         return error_reply(429, "TOOMANYREQUESTS", "TOO_MANY_UPLOADS", "Too many uploads are unfinished", Step { action: "try again later", needs: "operate" })
@@ -57,59 +65,63 @@ fn start_upload(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Uplo
 }
 
 /// Adds the data of a `PATCH` or `PUT` to an upload. A `PUT` also ends it.
-fn add_data(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, name: str, id: str, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+fn add_data(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Upload>>>, req: Request, name: str, id: str, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { Space, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, DiskFull } {
     let want: Option<Digest> = if req.method == .Put { query_digest(req, "digest") } else { .None }
     if req.method == .Put && want.is_none() {
         return error_reply(400, "DIGEST_INVALID", "INVALID_NAME", "The checksum is missing or not valid", Step { action: "push again", needs: "operate" })
     }
-    let saved = match take_upload(uploads, name, id) {
+    let (saved, held) = match take_upload(uploads, name, id) {
         .Unknown => return upload_not_found(),
         .Busy { size } => return out_of_order(name, id, size),
-        .Ready { saved } => saved,
+        .Ready { saved, held } => (saved, held),
     }
     let size = if saved is .Some(s) { s.size() } else { 0 }
     if !continues_at(req.content_range, size) {
-        put_back(uploads, id, saved)
+        put_back(uploads, id, saved, held)
         return out_of_order(name, id, size)
     }
-    // Every failure from here on removes the file.
+    // Every failure from here on removes the file and ends the upload.
     errdefer forget_upload(uploads, id)
-    let save = if saved is .Some(s) { s.resume()? } else { begin_save(root, id)? }
-    let all_arrived = match try save_pieces(mut save, piece) {
-        .Ok(whole) => whole,
-        .Err(error) => {
-            save.abort() ?? ()
-            fail error
-        }
-    }
+    let (save, all_arrived) = receive_data(root, id, saved, mut held, piece)?
     // After a broken connection the data stays, so that the sender can continue.
     if want is .Some(d) {
         if all_arrived {
             let done = try {
-                let _ = save.commit(d)?
+                commit_held(move save, root, d, held)?
                 true
             } catch {
                 DigestMismatch { .. } => false,
                 std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
             }
             forget_upload(uploads, id)
-            if done { return layer_stored(name, d) }
-            return wrong_checksum()
+            return if done { layer_stored(name, d) } else { wrong_checksum() }
         }
     }
-    let paused = save.pause()?
+    let paused = try { save.pause()? } catch {
+        std.sys.IoError { kind, path } => {
+            Space.release(held)
+            fail std.sys.IoError { kind, path }
+        }
+    }
     let now_saved = paused.size()
-    put_back(uploads, id, .Some(paused))
+    put_back(uploads, id, .Some(paused), held)
     Reply { status: 202, headers: upload_headers(name, id, now_saved), body: .Bytes { data: [] } }
 }
 
-/// Saves all pieces, and returns false when the connection broke. Fails when saving does.
-fn save_pieces(mut save: Save, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Continues or starts a save with all pieces, and tells whether all of them arrived. When saving
+/// fails, neither the file nor the room for it is left.
+fn receive_data(root: str, id: str, saved: Option<PausedSave>, mut held: u64, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> (Save, bool) needs { Space, std.sys.Fs } fails { std.sys.IoError, DiskFull } {
+    errdefer Space.release(held)
+    let save = if saved is .Some(s) { s.resume()? } else { begin_save(root, id)? }
+    errdefer save.abort() ?? ()
     loop {
         match piece() {
-            .Ok(.Some(data)) => save.append(data)?,
-            .Ok(.None) => return true,
-            .Err(_) => return false,
+            .Ok(.Some(data)) => {
+                hold(mut held, save.size() + data.len(), STEP)?
+                save.append(data)?
+            }
+            .Ok(.None) => return (save, true),
+            .Err(_) => return (save, false),
         }
     }
 }
@@ -169,7 +181,7 @@ struct PartMissing { digest: Digest }
 
 /// Answers `PUT /v2/<name>/manifests/<tag or checksum>`, the last step of a push. Only now can the
 /// image be pulled.
-fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { Catalog, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply needs { Catalog, Space, Log, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if req.method != .Put { return not_supported() }
     let target = try { read_target(req.path)? } catch { InvalidName { .. } => return bad_request() }
     let (name, tag, stated): (str, Option<str>, Option<Digest>) = match target {
@@ -194,6 +206,7 @@ fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u
     if stated is .Some(want) { if want != d { return wrong_checksum() } }
     let what = if tag is .Some(t) { "$name:$t@${d.to_text()}" } else { image_key(name, d) }
     try {
+        Catalog.asked(d)
         let found = check_manifest(root, bytes, req.content_type)?
         save_whole(root, bytes, d)?
         Catalog.add(name, tag, d)?
@@ -206,6 +219,10 @@ fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u
         BadManifest { cause } => error_reply(400, "MANIFEST_INVALID", "MANIFEST_NOT_USABLE", "The manifest cannot be used: $cause", Step { action: "build the image again", needs: "operate" }),
         PartMissing { digest } => error_reply(400, "MANIFEST_BLOB_UNKNOWN", "PARTS_MISSING", "${digest.to_text()} is not stored", Step { action: "push the whole image", needs: "operate" }),
         InvalidName { .. } => bad_request(),
+        DiskFull { .. } => {
+            log_event(Event { event: "push failed", about: name.clone(), code: "DISK_LIMIT_REACHED" })
+            disk_full()
+        }
         std.sys.IoError { .. } | std.os.Errno { .. } | NotStored { .. } | DigestMismatch { .. } => {
             log_event(Event { event: "push failed", about: what.clone(), code: "STORE_FAILED" })
             store_failed()
@@ -215,7 +232,7 @@ fn manifest_push_reply(root: str, req: Request, piece: || -> Result<Option<Vec<u
 
 /// Checks that a manifest can be used, and that everything it needs is stored. An index can name a
 /// manifest that was pulled for the cache and whose layers are not all there, so those are checked too.
-fn check_manifest(root: str, data: [u8], content_type: str) -> References needs { std.sys.Fs } fails { std.sys.IoError, BadManifest, PartMissing } {
+fn check_manifest(root: str, data: [u8], content_type: str) -> References needs { Catalog, std.sys.Fs } fails { std.sys.IoError, BadManifest, PartMissing } {
     let kind = media_type(data)?
     let sent = content_type.split(";")[0].trim()
     if sent != "" && sent != kind { fail BadManifest { cause: "its kind is not the one in Content-Type" } }
@@ -224,6 +241,8 @@ fn check_manifest(root: str, data: [u8], content_type: str) -> References needs 
     let waiting: Vec<References> = [first.clone()]
     while (try waiting.pop()) is .Ok(next) {
         for part in next.parts {
+            // From here on, cleanup leaves it alone until the image is in the list.
+            Catalog.asked(part.digest)
             if !has_blob(root, part.digest)? { fail PartMissing { digest: part.digest.clone() } }
             if std.sys.Fs.stat(blob_path(root, part.digest))?.len != part.size { fail BadManifest { cause: "a part has another size than it says" } }
             if !next.is_index || !seen.insert(part.digest.to_text()) { continue }
