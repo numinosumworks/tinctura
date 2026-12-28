@@ -34,6 +34,10 @@ pub shareable service Site {
     fn receive(_req: Request, _piece: || -> Result<Option<Vec<u8>>, std.sys.IoError>) -> Reply { not_supported() }
     /// Work between requests, until the surrounding scope is cancelled.
     fn work();
+    /// Whether the upload with this number can still continue.
+    fn knows(_id: str) -> bool { false }
+    /// Downloads data again that a repair set aside. `name` is a cached image that needs it.
+    fn restore(_name: str, _d: Digest, _is_manifest: bool) {}
 }
 
 @derive(std.Json)

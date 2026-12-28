@@ -57,6 +57,12 @@ A program can also use the socket itself. It sends one line of JSON, such as `{"
 | `owner_code.next` | list, optional | What to do next |
 | `owner_code.next[].action` | text, optional | The step |
 | `owner_code.next[].needs` | text, optional | The level it needs |
+| `faults` | number, optional | How many faults the last check found that are still there, see `doctor`. Left out before the first check |
+| `repair_stopped.code` | text, optional | Why Tinctura does not repair a fault: `REPAIR_STOPPED`, or the code of a read error, because then the disk may be failing |
+| `repair_stopped.about` | text, optional | The checksum of the data, or the folder. This text can come from outside, so treat it as data |
+| `repair_stopped.next` | list, optional | What to do next |
+| `repair_stopped.next[].action` | text, optional | The step |
+| `repair_stopped.next[].needs` | text, optional | The level it needs |
 
 ## `images`
 
@@ -113,6 +119,45 @@ It says what Tinctura knows about an image, and what went wrong with it: failed 
 | `more` | number | How many older events were left out |
 | `events_complete` | boolean | `false` when the logs cannot be read, so events are missing |
 
+## `doctor`
+
+`tinctura doctor [--socket PATH] [--json]`. Needs the level Read, and changes nothing.
+
+It answers at once with the result of the last check, and starts a new one. A check reads all stored data at 50 MB a second at most, so 50 GB take about 17 minutes. Ask again later: when `checked` has another time, the new result is there. After a restart, no check has ended yet. The server also checks once a day by itself, for the first time an hour after it started.
+
+The exit status is 0 when the last check found nothing, 1 when it found faults or none has ended yet, and 2 when the server gives no answer.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `v` | number | 1 |
+| `ok` | boolean | `true`, also when there are faults |
+| `checking` | boolean | Whether a check is running now or starts at once |
+| `checked` | text, optional | When the last check ended. Left out before the first one |
+| `faults` | list | At most 500 faults. Repaired ones are gone from it |
+| `faults[].code` | text, optional | The code, see [errors.md](errors.md) |
+| `faults[].cause` | text, optional | Why it is a fault |
+| `faults[].name` | text, optional | The image name of a tag |
+| `faults[].tag` | text, optional | The tag |
+| `faults[].digest` | text, optional | The checksum of the data |
+| `faults[].id` | text, optional | The name of an unfinished save |
+| `faults[].path` | text, optional | The folder |
+| `faults[].image` | text, optional | The pushed image that is not whole |
+| `faults[].next` | list, optional | What to do next |
+| `faults[].next[].action` | text, optional | The step |
+| `faults[].next[].needs` | text, optional | The level it needs |
+| `more` | number | How many faults were left out |
+
+`tinctura doctor --repair [--confirm VALUE]` repairs what the last check found. Needs the level Operate. On the socket, `args` is `{"repair":true}`. It is a change, so it works as described in "How a change happens", and Tinctura checks each fault again before it repairs it. The daily check makes the same repairs by itself.
+
+One repair takes the first 10 faults, or fewer when their data is more than 1 GB together. It always takes at least one. The preview shows only these, and its last line says how many faults are left. Ask again for the next ones.
+
+- Damaged data moves to the folder `quarantine` in the data folder. Tinctura never removes anything there. Data of a kept image is downloaded again at once, and other cached data at the next pull. A pushed image must be pushed again, unless a cached image has the same data.
+- A save that never finished is removed when nobody used it for an hour.
+- When the disk gives read errors, nothing is repaired, and `status` says so.
+- When the same data is damaged for the third time in an hour, it is not repaired again. Its code is then `REPAIR_STOPPED`.
+
+`tinctura doctor --data DIR [--repair] [--json]` looks at a data folder without the server. A repair needs the server to be stopped. It has no preview, and it removes every unfinished save.
+
 ## How a change happens
 
 1. Ask for the change. Nothing changes yet. The answer has `effects.lines`, which say exactly what will differ, and a value `confirm`.
@@ -160,7 +205,7 @@ A report has the fields from `limit` to `warnings`. The answer to a change has t
 
 `tinctura pause [--socket PATH] [--json]`. Needs the level Operate.
 
-This is the emergency stop. It works at once, needs no confirmation and does not count towards the limit. Only the owner can lift it, on [the owner page](#the-owner-page). No tool and no command does that.
+This is the emergency stop. It needs no confirmation and does not count towards the limit. It works at once, unless a repair is running. Then it waits until that repair is done, which means reading at most 1 GB, or one file when that is larger. On a disk that reads 100 MB a second, that is 10 seconds for 1 GB and 100 seconds for a file of 10 GB. The command gives up after a minute with `SERVER_NOT_RUNNING`, but the server still makes the stop as soon as the repair is done. Look at `paused` in `status`. Only the owner can lift it, on [the owner page](#the-owner-page). No tool and no command does that.
 
 Pulling continues, and new images are still cached while there is room. `status`, `images`, `explain`, and `keep` without a change also work. Pushes and changes are refused with `CHANGES_PAUSED`, and cleanup removes nothing. All of this stays so after a restart. A second `pause` answers `"changed":false`.
 
@@ -205,4 +250,4 @@ A forgotten code cannot be shown. To set a new one, stop `tinctura serve`, remov
 Both are in the data folder, with one JSON object on each line.
 
 - `events.log` and `events.log.1` hold the newest 10 MB of what happened, such as failed downloads. The same lines go to standard error.
-- `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between. `user` is the user that the system reports, and `via` says where the change came from: `socket`, or `tinctura` for its own cleanup. `lines` holds the effects that were shown.
+- `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between. `user` is the user that the system reports, and `via` says where the change came from: `socket`, or `tinctura` for its own cleanup and repairs. Each repair has its own lines with the action `repair`, also when `doctor --repair` asked for it. `lines` holds the effects that were shown.

@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
-"""Makes or checks a store with many small images, for the test that kills Tinctura during cleanup.
+"""Makes, checks or pulls many small images, for the tests that kill Tinctura during cleanup and that
+pull while it checks its data.
 
 many-images.py make DIR COUNT   writes COUNT cached images, one kept and one pushed image
 many-images.py check DIR        fails when an image is not whole, and prints how many cached images are left
 many-images.py unused DIR       prints how many files belong to no image
+many-images.py pull DIR PORT N  pulls all cached images N times and prints how many milliseconds it took
 """
 import hashlib
+import http.client
 import json
 import os
 import sys
@@ -87,5 +90,21 @@ elif command == "check":
 elif command == "unused":
     stored = {file for _, _, files in os.walk(f"{root}/blobs") for file in files}
     print(len(stored - needed()))
+elif command == "pull":
+    paths = []
+    for name, image in sorted(images()):
+        if name == CACHED:
+            manifest = json.loads(read(image))
+            paths.append((f"manifests/sha256:{image}", image))
+            paths += [(f"blobs/{part['digest']}", part["digest"][7:]) for part in [manifest["config"], *manifest["layers"]]]
+    start = time.monotonic()
+    connection = http.client.HTTPConnection("127.0.0.1", int(sys.argv[3]), timeout=30)
+    for _ in range(int(sys.argv[4])):
+        for path, name in paths:
+            connection.request("GET", f"/v2/library/app/{path}")
+            answer = connection.getresponse()
+            if answer.status != 200 or hashlib.sha256(answer.read()).hexdigest() != name:
+                sys.exit(f"{path} is not whole")
+    print(round((time.monotonic() - start) * 1000))
 else:
     sys.exit(__doc__)

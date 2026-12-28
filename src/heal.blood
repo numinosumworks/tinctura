@@ -1,0 +1,505 @@
+namespace tinctura
+
+const DAY: u64 = 86_400_000_000_000
+/// The check reads at most this many bytes in a second.
+const CHECK_SPEED: u64 = 50_000_000
+/// Opening a file counts as this many bytes, because it takes time too.
+const OPEN_COST: u64 = 65_536
+/// How often the server looks whether somebody asked for a check.
+const LOOK_NS: u64 = 200_000_000
+/// The same fault is repaired this many times in an hour. The next time, it is only reported.
+const REPAIRS_AN_HOUR: u64 = 2
+/// The emergency stop waits for a confirmed repair, so one ends after this many faults or bytes to
+/// read, whichever comes first. It always takes the first fault, however large that is.
+const REPAIRS_AT_ONCE: u64 = 10
+const REPAIR_BYTES: u64 = 1_000_000_000
+const SHOWN_FAULTS: u64 = 500
+
+/// The action of each repair in the log, and that of a repair that somebody asked for.
+const REPAIR: str = "repair"
+const REPAIR_ASKED: str = "doctor --repair"
+
+/// What a check found, and when it ended.
+struct CheckResult { at: std.time.Timestamp, faults: Vec<Fault> }
+
+/// An unfinished save as it was last seen, and since when it did not change, on the clock that
+/// nobody can set.
+@derive(Copy)
+struct SeenSave { size: u64, modified: i64, since: u64 }
+
+/// Data that was set aside and is downloaded again for the cached image `name`.
+struct Lost {
+    name: str,
+    digest: Digest,
+    is_manifest: bool,
+    /// When it was last asked for.
+    asked: Option<u64> = .None,
+}
+
+/// What is known about faults until Tinctura stops.
+struct HealState {
+    /// Somebody wants a check.
+    is_asked: bool,
+    is_running: bool,
+    last: Option<CheckResult>,
+    saves: Map<str, SeenSave>,
+    /// What was repaired since the start and when, on the clock that nobody can set.
+    repaired: Vec<(str, u64)>,
+    lost: Vec<Lost>,
+}
+
+fn new_heal() -> std.sync.Shared<std.sync.Mutex<HealState>> {
+    std.sync.Shared.new_mutex<HealState>(HealState { is_asked: false, is_running: false, last: .None, saves: Map.new(), repaired: [], lost: [] })
+}
+
+fn free_heal(move heal: std.sync.Shared<std.sync.Mutex<HealState>>) { std.sync.Shared.release_mutex<HealState>(move heal) }
+
+/// Checks the store when somebody asks for it and once a day, until the surrounding scope is
+/// cancelled. Only the daily check repairs what it finds. The first one comes an hour after the start.
+fn heal_store(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, heal: std.sync.Shared<std.sync.Mutex<HealState>>, knows: |str| -> bool, restore: |Lost| -> ()) needs { Catalog, Log, std.sys.Fs, std.sys.Clock } {
+    let daily = std.sys.Clock.now() + HOUR
+    let looked: Option<u64> = .None
+    while !std.tasks.scope_cancelled() {
+        if is_due(looked, MINUTE) {
+            looked = .Some(std.sys.Clock.now())
+            watch_saves(root, heal, knows)
+        }
+        let is_daily = std.sys.Clock.now() >= daily
+        if is_daily { daily = std.sys.Clock.now() + DAY }
+        let is_wanted = std.sync.Shared.with_mutex<HealState, bool>(heal) { mut h =>
+            h.is_running = is_daily || h.is_asked
+            h.is_asked = false
+            h.is_running
+        }
+        if is_wanted { check_store(root, heal, knows) }
+        if is_daily { repair_alone(root, state, heal) }
+        restore_lost(root, heal, restore)
+        let _ = std.sync.WaitFlag.new().wait_cancel(.Some(LOOK_NS))
+    }
+}
+
+/// Looks at everything, one file at a time, and remembers what it found.
+fn check_store(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, knows: |str| -> bool) needs { std.sys.Fs, std.sys.Clock } {
+    let before = std.sys.Clock.now()
+    let faults: Vec<Fault> = try {
+        scan_slowly(root) { bytes =>
+            let cost = (if bytes == 0 { OPEN_COST } else { bytes }) * 1_000_000_000 / CHECK_SPEED
+            let spent = std.sys.Clock.now() - before
+            // Waiting also leaves the disk to machines that pull.
+            if spent < cost { let _ = std.sync.WaitFlag.new().wait_cancel(.Some(cost - spent)) }
+            before = std.sys.Clock.now()
+            !std.tasks.scope_cancelled()
+        }?
+    } catch { std.sys.IoError { .. } => [Fault.UnreadableFolder { path: "." }] }
+    if std.tasks.scope_cancelled() { return }
+    watch_saves(root, heal, knows)
+    let now = std.sys.Clock.now()
+    let at = std.sys.Clock.wall()
+    let unread: Vec<Fault> = []
+    let _ = list_folder(root, "uploads", mut unread)
+    for fault in unread { faults.push(fault.clone()) }
+    std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h =>
+        h.saves.for_each() { id, save => if now - save.since >= HOUR { faults.push(.LeftoverUpload { id: id.clone() }) } }
+        h.last = .Some(CheckResult { at, faults: faults.clone() })
+        h.is_running = false
+    }
+}
+
+/// Notes which unfinished saves are still changing. One that the server knows is in use. Tinctura
+/// only makes files here, so a folder belongs to someone else.
+fn watch_saves(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, knows: |str| -> bool) needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let before = std.sync.Shared.with_mutex<HealState, Map<str, SeenSave>>(heal) { mut h => h.saves.clone() }
+    let seen: Map<str, SeenSave> = Map.new()
+    // The check reports a folder that cannot be read.
+    let unread: Vec<Fault> = []
+    for file in list_folder(root, "uploads", mut unread) {
+        if file.kind == .Dir || knows(file.name) { continue }
+        let .Some((size, modified)) = look_at_save(root, file.name) else { continue }
+        let since = now
+        if before.lookup(file.name) is .Some(old) { if old.size == size && old.modified == modified { since = old.since } }
+        seen.insert(file.name.clone(), SeenSave { size, modified, since })
+    }
+    std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => h.saves = seen.clone() }
+}
+
+fn look_at_save(root: str, id: str) -> Option<(u64, i64)> needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.lstat("$root/uploads/$id")
+    found.map { move s => (s.len, s.modified.ns) }
+}
+
+/// Whether nobody changed or continued this save for an hour, also not just now.
+fn is_unused(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, id: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let found = std.sync.Shared.with_mutex<HealState, Option<SeenSave>>(heal) { mut h => h.saves.lookup(id) }
+    let .Some(seen) = found else { return false }
+    std.sys.Clock.now() - seen.since >= HOUR && look_at_save(root, id) == .Some((seen.size, seen.modified))
+}
+
+fn last_check(heal: std.sync.Shared<std.sync.Mutex<HealState>>) -> Option<CheckResult> { std.sync.Shared.with_mutex<HealState, Option<CheckResult>>(heal) { mut h => h.last.clone() } }
+
+/// How often each fault was repaired in the last hour. The log knows the repairs from before a
+/// restart, and the other clock cannot be set. The higher number counts.
+fn recent_repairs(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>) -> Map<str, u64> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let wall = std.sys.Clock.wall().ns
+    let logged: Map<str, u64> = Map.new()
+    each_line("$root/changes.log") { line =>
+        if line.contains("\"$REPAIR\"") {
+            let read: Option<Change> = try std.json.decode<Change>(line)
+            if read is .Some(c) {
+                let at = when(c.time)
+                if c.action == REPAIR && c.result == "" && at > wall - HOUR.to_i64() && at <= wall + HOUR.to_i64() {
+                    let count = logged.lookup(c.target) ?? 0
+                    logged.insert(c.target.clone(), count + 1)
+                }
+            }
+        }
+    }?
+    let counts: Map<str, u64> = Map.new()
+    // One repair has a line for each image, such as `own/app@sha256:..`.
+    logged.for_each() { target, count =>
+        let parts = target.split("@")
+        raise_count(mut counts, parts[parts.len() - 1], count)
+    }
+    let now = std.sys.Clock.now()
+    let since_start = std.sync.Shared.with_mutex<HealState, Vec<(str, u64)>>(heal) { mut h =>
+        h.repaired = h.repaired.filter { r => now - r.1 < HOUR }
+        h.repaired.clone()
+    }
+    for (what, _) in since_start { raise_count(mut counts, what, since_start.filter({ r => r.0 == what }).len()) }
+    counts
+}
+
+fn raise_count(mut counts: Map<str, u64>, what: str, count: u64) {
+    let known = counts.lookup(what) ?? 0
+    counts.insert(what.clone(), std.num.max(known, count))
+}
+
+/// The first fault that means that the disk may be failing.
+fn read_error(faults: [Fault]) -> Option<Fault> {
+    for fault in faults { if fault is .UnreadableBlob { .. } | .UnreadableFolder { .. } { return .Some(fault.clone()) } }
+    .None
+}
+
+fn is_stopped(fault: Fault, counts: Map<str, u64>) -> bool {
+    if fault is .DamagedBlob { digest } { (counts.lookup(digest.to_text()) ?? 0) >= REPAIRS_AN_HOUR } else { false }
+}
+
+/// The faults that Tinctura can repair without losing anything. While the disk gives errors, none.
+fn to_repair(faults: [Fault], counts: Map<str, u64>) -> Vec<Fault> {
+    let found: Vec<Fault> = []
+    if read_error(faults).is_some() { return found }
+    for fault in faults {
+        let is_safe = fault is .DamagedBlob { .. } | .LeftoverUpload { .. }
+        if is_safe && !is_stopped(fault, counts) { found.push(fault.clone()) }
+    }
+    found
+}
+
+/// Repairs after the daily check. It holds the lock for changes during one repair at a time, so that
+/// the emergency stop comes in between.
+fn repair_alone(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, heal: std.sync.Shared<std.sync.Mutex<HealState>>) needs { Catalog, Log, std.sys.Fs, std.sys.Clock } {
+    let .Some(last) = last_check(heal) else { return }
+    let counts = try { recent_repairs(root, heal)? } catch { std.sys.IoError { .. } => return }
+    for fault in to_repair(last.faults, counts) {
+        if std.tasks.scope_cancelled() { return }
+        let goes_on = std.sync.Shared.with_mutex<ManageState, bool>(state) { mut _s => read_pause(root).is_none() && (try mend(root, heal, fault)).is_ok() }
+        if !goes_on { return }
+    }
+}
+
+/// Checks one fault again and repairs it, with a line in the log before and after. A fault that is
+/// gone changes nothing. Call this only while the lock for changes is held.
+fn mend(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, fault: Fault) needs { Catalog, Log, std.sys.Fs, std.sys.Clock } fails { Refused } {
+    try {
+        match fault {
+            .DamagedBlob { digest } => set_damaged_aside(root, heal, digest)?
+            .LeftoverUpload { id } => if is_unused(root, heal, id) { remove_save(root, fault, id)? }
+            _ => {}
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            let unreadable: Fault = if fault is .DamagedBlob { digest } { .UnreadableBlob { digest: digest.clone() } } else { .UnreadableFolder { path: "uploads" } }
+            // `status` tells it, and nothing else is repaired until the next check.
+            replace_fault(heal, fault, .Some(unreadable.clone()))
+            fail disk_fails(unreadable)
+        }
+        Refused { code, cause, until, next } => fail Refused { code, cause, until, next },
+    }
+    replace_fault(heal, fault, .None)
+}
+
+/// Takes a fault out of the result of the last check, and puts `other` there instead.
+fn replace_fault(heal: std.sync.Shared<std.sync.Mutex<HealState>>, fault: Fault, other: Option<Fault>) {
+    std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h =>
+        if h.last is .Some(last) {
+            let faults = last.faults.filter { f => f != fault }
+            if other is .Some(new) { faults.push(new.clone()) }
+            h.last = .Some(CheckResult { at: last.at, faults })
+        }
+    }
+}
+
+fn remove_save(root: str, fault: Fault, id: str) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    let line = Change { user: SELF, via: SELF, action: REPAIR, target: "uploads/$id", lines: ["This save never finished, and nobody used it for an hour"] }
+    log_first(line)?
+    let removed = try repair_one(root, fault)
+    log_result(line, if removed.is_ok() { "removed" } else { "failed: it cannot be removed" })
+    let _ = removed?
+}
+
+fn set_damaged_aside(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, d: Digest) needs { Catalog, Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, Refused } {
+    let fd = try { open_blob(root, d)? } catch {
+        // Cleanup removed it.
+        NotStored { .. } => return,
+        std.sys.IoError { kind: .NotFound, .. } => return,
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+    // While the file is open, no other file can get its number.
+    defer std.sys.Fs.close_quiet(move fd)
+    let is_whole = !(differs(fd, d) { _ => true }?)
+    if is_whole { return }
+    let inode = std.sys.Fs.stat_fd(fd)?.inode
+    let users = Catalog.users(d)
+    let lines = repair_lines(d, users)
+    for line in lines { log_first(line)? }
+    std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => h.repaired.push((d.to_text(), std.sys.Clock.now())) }
+    let moved = try Catalog.set_aside(d, inode)
+    let result = match moved {
+        .Ok(done) => if done { what_follows(users) } else { "nothing moved, because other data took its place" },
+        .Err(_) => "failed: it cannot be moved",
+    }
+    for line in lines { log_result(line, result) }
+    let is_gone = moved?
+    let .Some(user) = source_of(users) else { return }
+    if is_gone { std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => h.lost.push(Lost { name: user.name.clone(), digest: d.clone(), is_manifest: user.is_manifest }) } }
+}
+
+/// One line in the log for each image name, so that `explain` finds it.
+fn repair_lines(d: Digest, users: [DataUser]) -> Vec<Change> {
+    let tags: Map<str, Vec<str>> = Map.new()
+    for user in users {
+        let known = tags.lookup(user.name) ?? []
+        for tag in user.tags { known.push(tag.clone()) }
+        tags.insert(user.name.clone(), known)
+    }
+    let line = Change { user: SELF, via: SELF, action: REPAIR, target: d.to_text(), lines: ["The data does not match its checksum"] }
+    if tags.is_empty() { return [line] }
+    let lines: Vec<Change> = []
+    tags.for_each() { name, its_tags =>
+        let next = line.clone()
+        next.target = image_key(name, d)
+        next.tags = its_tags.clone()
+        lines.push(next)
+    }
+    lines
+}
+
+/// Without its line in the log, nothing is repaired.
+fn log_first(line: Change) needs { Log, std.sys.Clock } fails { Refused } {
+    if !log_change(line.clone()) { fail Refused { code: "CHANGES_NOT_SAFE", cause: "The log of changes cannot be written, so the repair stopped", next: not_safe().next } }
+}
+
+fn log_result(line: Change, result: str) needs { Log, std.sys.Clock } {
+    let after = line.clone()
+    after.lines = []
+    after.result = result.clone()
+    // The repair is made, so it is too late to refuse it. `status` tells about the log.
+    let _ = log_change(after)
+}
+
+/// The cached image for which damaged data is downloaded again at once: one that is kept, or any one
+/// when a pushed image needs the data too.
+fn source_of(users: [DataUser]) -> Option<DataUser> {
+    for user in users { if user.is_kept { return .Some(user.clone()) } }
+    if !users.any({ u => is_own(u.name) }) { return .None }
+    for user in users { if !is_own(user.name) { return .Some(user.clone()) } }
+    .None
+}
+
+const PUSH_IT_AGAIN: str = "set aside in quarantine. Nobody else has this data, so the image must be pushed again"
+const PULL_IT_AGAIN: str = "set aside in quarantine. It is downloaded again at the next pull"
+
+fn what_follows(users: [DataUser]) -> str {
+    if users.is_empty() { return "set aside in quarantine. No image that can be read needs it" }
+    if source_of(users).is_some() { return "set aside in quarantine. It is downloaded again at once" }
+    if users.any({ u => is_own(u.name) }) { PUSH_IT_AGAIN } else { PULL_IT_AGAIN }
+}
+
+/// Asks for data that was set aside until it is stored again, at most once an hour for each.
+fn restore_lost(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, restore: |Lost| -> ()) needs { std.sys.Fs, std.sys.Clock } {
+    let lost = std.sync.Shared.with_mutex<HealState, Vec<Lost>>(heal) { mut h =>
+        std.mem.take(mut h.lost)
+    }
+    if lost.is_empty() { return }
+    let is_paused = read_pause(root).is_some()
+    let still: Vec<Lost> = []
+    for one in lost {
+        if has_blob(root, one.digest) ?? false { continue }
+        let next = one.clone()
+        if !is_paused && is_due(one.asked, HOUR) {
+            next.asked = .Some(std.sys.Clock.now())
+            restore(one)
+        }
+        still.push(next)
+    }
+    std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => for one in still { h.lost.push(one.clone()) } }
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+struct DoctorArgs { repair: bool = false }
+
+/// The answer to `doctor` without a repair.
+@derive(std.Json)
+struct HealthReport {
+    v: u64,
+    ok: bool,
+    /// Whether a check is running now or starts at once.
+    checking: bool,
+    /// When the last check ended. Left out before the first one.
+    @std.Json(omit_empty)
+    checked: str,
+    faults: Vec<FaultReport>,
+    /// How many faults were left out.
+    more: u64,
+}
+
+/// Answers `doctor` with the last result and starts a new check. With `repair`, it goes through `change`.
+fn doctor_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, heal: std.sync.Shared<std.sync.Mutex<HealState>>, who: Caller, call: ToolCall) -> str needs { Catalog, Log, std.sys.Fs, std.sys.Clock } {
+    let args = try { std.json.decode<DoctorArgs>(if call.args == "" { "{}" } else { call.args.clone() })? } catch { std.json.Bad { .. } => return wrong_call("doctor takes repair, which is true or false") }
+    let last = last_check(heal)
+    if !args.repair || last.is_none() { std.sync.Shared.with_mutex<HealState, ()>(heal) { mut h => if !h.is_running { h.is_asked = true } } }
+    if !args.repair {
+        let faults: Vec<Fault> = if last is .Some(found) { found.faults.clone() } else { [] }
+        // When the log cannot be read, a repair is refused with its own code.
+        let counts = recent_repairs(root, heal) ?? Map.new()
+        let shown = std.num.min(faults.len(), SHOWN_FAULTS)
+        return std.json.encode(HealthReport {
+            v: 1,
+            ok: true,
+            checking: true,
+            checked: if last is .Some(found) { std.time.format_rfc3339(found.at) } else { "" },
+            faults: faults.slice(0, shown).map { f => if is_stopped(f, counts) { stopped_report(f) } else { report_fault(f, false) } },
+            more: faults.len() - shown,
+        })
+    }
+    let result = change(root, state, who, call.confirm, .None, { => try {
+        let lines: Vec<str> = []
+        let (now, left) = asked_repairs(root, heal, last)?
+        for fault in now { lines.push(repair_line(fault)) }
+        if left > 0 { lines.push("Faults left for the next repair: $left") }
+        Effects { action: REPAIR_ASKED, target: "store", lines }
+    } }, { => try { for fault in asked_repairs(root, heal, last)?.0 { mend(root, heal, fault)? } } })
+    change_answer(result, REPAIR_ASKED)
+}
+
+/// What a repair would do now, by the result of the last check, and how many faults it leaves for the
+/// next one.
+fn asked_repairs(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>, last: Option<CheckResult>) -> (Vec<Fault>, u64) needs { std.sys.Fs, std.sys.Clock } fails { Refused } {
+    let .Some(found) = last else { fail Refused { code: "NOT_CHECKED_YET", cause: "No check ended since the start, so nobody knows what to repair. One is running now", next: [Step { action: "doctor", needs: "read" }] } }
+    if read_error(found.faults) is .Some(fault) { fail disk_fails(fault) }
+    let counts = try { recent_repairs(root, heal)? } catch { std.sys.IoError { .. } => fail not_safe() }
+    let wanted = to_repair(found.faults, counts)
+    if wanted.is_empty() && found.faults.any({ f => is_stopped(f, counts) }) { fail Refused { code: "REPAIR_STOPPED", cause: STOPPED_CAUSE, next: [ask_report()] } }
+    let count = first_part(root, wanted)
+    (wanted.slice(0, count), wanted.len() - count)
+}
+
+/// How many of these faults one confirmed repair takes.
+fn first_part(root: str, faults: [Fault]) -> u64 needs { std.sys.Fs } {
+    let (count, bytes): (u64, u64) = (0, 0)
+    for fault in faults {
+        // Only damaged data is read again. When its size is not known, it is gone or the repair fails there.
+        if fault is .DamagedBlob { digest } { if (try std.sys.Fs.stat(blob_path(root, digest))) is .Ok(file) { bytes += file.len } }
+        if count == REPAIRS_AT_ONCE || (count > 0 && bytes > REPAIR_BYTES) { break }
+        count += 1
+    }
+    count
+}
+
+/// What the repair of a fault does, for the preview.
+fn repair_line(fault: Fault) -> str needs { Catalog } {
+    match fault {
+        .DamagedBlob { digest } => {
+            let users = Catalog.users(digest)
+            let names: Vec<str> = []
+            for user in users { names.push(if user.tags.is_empty() { user.name.clone() } else { "${user.name}:${user.tags[0]}" }) }
+            let shown = std.num.min(names.len(), SHOWN_TAGS)
+            let more = if names.len() > shown { " and ${names.len() - shown} more" } else { "" }
+            let place = if names.is_empty() { "" } else { " of ${quoted(std.text.join(names.slice(0, shown), ", "))}$more" }
+            "${digest.to_text()}$place is damaged and will be ${what_follows(users)}"
+        }
+        .LeftoverUpload { id } => "The unfinished save ${quoted(id)} will be removed, because nobody used it for an hour",
+        _ => "",
+    }
+}
+
+const STOPPED_CAUSE: str = "The same fault came back for the third time in an hour, so it is not repaired again"
+
+fn ask_report() -> Step { Step { action: "report", needs: "read" } }
+
+fn stopped_report(fault: Fault) -> FaultReport {
+    let report = report_fault(fault, false)
+    report.code = "REPAIR_STOPPED"
+    report.cause = STOPPED_CAUSE
+    report.next = [ask_report()]
+    report
+}
+
+fn disk_fails(fault: Fault) -> Refused {
+    let report = report_fault(fault, false)
+    Refused { code: report.code, cause: "The disk gives errors, so nothing is repaired", next: report.next }
+}
+
+/// How many faults the last check left, and why Tinctura does not repair them, for `status`.
+fn repair_state(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>) -> (Option<u64>, Option<Stopped>) needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(last) = last_check(heal) else { return (.None, .None) }
+    let report: Option<FaultReport> = .None
+    if read_error(last.faults) is .Some(fault) {
+        report = .Some(report_fault(fault, false))
+    } else if last.faults.any({ f => f is .DamagedBlob { .. } }) {
+        let counts = recent_repairs(root, heal) ?? Map.new()
+        for fault in last.faults { if is_stopped(fault, counts) { report = .Some(stopped_report(fault)) } }
+    }
+    (.Some(last.faults.len()), report.map { move r => Stopped { code: r.code, about: if r.path == "" { r.digest } else { r.path }, next: r.next } })
+}
+
+/// Repairs a store that no server uses, with the same lines in the log. Returns how many faults it
+/// fixed. `now` gives the time for the log.
+fn repair_offline(root: str, faults: [Fault], now: || -> str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, Refused } {
+    if read_pause(root).is_some() { fail Refused { code: "CHANGES_PAUSED", cause: PAUSED_CAUSE, next: [ask_to_lift()] } }
+    let wanted = to_repair(faults, Map.new())
+    if wanted.is_empty() { return 0 }
+    let s = CatalogState { images: Map.new(), manifests: Map.new() }
+    let unread: Vec<Fault> = []
+    for image in images_below(root, "images", mut unread) {
+        let found = CatalogImage { name: image.name.clone(), digest: image.digest.clone(), used: std.time.Timestamp { ns: 0 } }
+        s.images.insert(image_key(image.name, image.digest), found)
+    }
+    let fixed: u64 = 0
+    for fault in wanted {
+        let users: Vec<DataUser> = if fault is .DamagedBlob { digest } { data_users(root, mut s, digest) } else { [] }
+        let lines: Vec<Change> = match fault {
+            .DamagedBlob { digest } => repair_lines(digest, users),
+            .LeftoverUpload { id } => [Change { user: SELF, via: SELF, action: REPAIR, target: "uploads/$id", lines: ["This save never finished"] }],
+            _ => [],
+        }
+        for line in lines {
+            let first = line.clone()
+            first.time = now()
+            if (try add_line(root, "changes.log", std.json.encode(first), .Flushed)).is_err() { fail not_safe() }
+        }
+        let is_fixed = repair(root, [fault.clone()])? == 1
+        if is_fixed { fixed += 1 }
+        let result = if !is_fixed { "failed: it cannot be moved or removed" } else if fault is .LeftoverUpload { .. } { "removed" } else if users.any({ u => !is_own(u.name) }) { PULL_IT_AGAIN } else { what_follows(users) }
+        for line in lines {
+            let after = line.clone()
+            after.time = now()
+            after.lines = []
+            after.result = result.clone()
+            // The repair is made, so it is too late to refuse it.
+            add_line(root, "changes.log", std.json.encode(after), .Flushed) ?? ()
+        }
+    }
+    fixed
+}

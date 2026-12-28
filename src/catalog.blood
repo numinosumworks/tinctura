@@ -22,6 +22,11 @@ pub shareable service Catalog {
     /// Notes that a machine asked for the data `d`, so it stays for an hour, also after a restart.
     /// Call this before looking whether it is stored. Data that is not stored is not noted.
     fn asked(d: Digest);
+    /// The images that need the data `d`, as far as their manifests can be read.
+    fn users(d: Digest) -> Vec<DataUser>;
+    /// Moves the data `d` to `quarantine`. Only the file with this number moves, because a push or a
+    /// download can have put whole data in its place. False means that nothing moved.
+    fn set_aside(d: Digest, inode: u64) -> bool fails { std.sys.IoError };
     /// Removes the cached image that was not used for the longest time, and returns how many bytes
     /// that freed. `.None` means that nothing may be removed.
     fn remove_oldest() -> Option<u64>;
@@ -41,7 +46,11 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
     }
 
     fn add(name: str, tag: Option<str>, d: Digest) fails { std.sys.IoError, InvalidName, NotStored, BadManifest } {
-        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => add_image(root, mut s, name, tag, d)? }
+        std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s =>
+            // A repair can have set a part aside after the push looked at it. From here on, it waits.
+            if is_own(name) { check_parts(root, mut s, name, d)? }
+            add_image(root, mut s, name, tag, d)?
+        }
     }
 
     fn used(name: str, d: Digest) {
@@ -97,6 +106,16 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
 
     fn asked(d: Digest) {
         std.sync.Shared.with_mutex<CatalogState, ()>(state) { mut s => note_asked(root, mut s, d) }
+    }
+
+    fn users(d: Digest) -> Vec<DataUser> { std.sync.Shared.with_mutex<CatalogState, Vec<DataUser>>(state) { mut s => data_users(root, mut s, d) } }
+
+    fn set_aside(d: Digest, inode: u64) -> bool fails { std.sys.IoError } {
+        std.sync.Shared.with_mutex<CatalogState, bool>(state) { mut _s =>
+            if !has_blob(root, d)? || std.sys.Fs.stat(blob_path(root, d))?.inode != inode { return false }
+            quarantine(root, d)?
+            true
+        }
     }
 
     fn remove_oldest() -> Option<u64> {
@@ -160,6 +179,10 @@ pub struct StoredImage { name: str, digest: Digest, tags: Vec<str>, size: u64, u
 @derive(std.Eq)
 struct CatalogImage { name: str, digest: Digest, used: std.time.Timestamp }
 
+/// An image that needs some data. `is_manifest` tells whether that data is one of its manifests.
+@derive(std.Eq)
+pub struct DataUser { name: str, tags: Vec<str>, is_kept: bool, is_manifest: bool }
+
 /// The last use is saved at most this often, to spare the disk.
 const USE_NS: i64 = 60_000_000_000
 
@@ -180,6 +203,43 @@ fn add_image(root: str, mut s: CatalogState, name: str, tag: Option<str>, d: Dig
     learn(root, mut s, d)?
     if !s.images.contains(image_key(name, d)) { record(root, mut s, name, d)? }
     if tag is .Some(t) { set_tag(root, name, t, d)? }
+}
+
+/// Fails when something that the image `d` needs is not stored.
+fn check_parts(root: str, mut s: CatalogState, name: str, d: Digest) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, NotStored, BadManifest } {
+    learn(root, mut s, d)?
+    let needed = try { needs_of(root, mut s, CatalogImage { name: name.clone(), digest: d.clone(), used: std.time.Timestamp { ns: 0 } })? } catch { InDoubt { .. } => fail NotStored { digest: d.clone() } }
+    for part in needed { if !has_blob(root, part)? { fail NotStored { digest: part.clone() } } }
+}
+
+fn data_users(root: str, mut s: CatalogState, d: Digest) -> Vec<DataUser> needs { std.sys.Fs } {
+    let images: Vec<CatalogImage> = []
+    s.images.for_each() { _, image => images.push(image.clone()) }
+    // This reads the manifests that are not known yet, such as those in an index after a restart. An
+    // image with a damaged one is still found by its own checksum.
+    for image in images { let _ = needs_of(root, mut s, image) ?? [] }
+    let kept = kept_images(root) ?? Set.new()
+    let found: Vec<DataUser> = []
+    s.images.for_each() { key, image =>
+        let is_manifest = refers_to(s, image.digest, d)
+        if is_manifest || has_part(s, image.digest, d) {
+            let tags: Map<str, Vec<str>> = Map.new()
+            read_tags(root, image.name, mut tags)
+            found.push(DataUser { name: image.name.clone(), tags: tags.lookup(key) ?? [], is_kept: kept.contains(key), is_manifest })
+        }
+    }
+    found
+}
+
+/// Whether `d` is a configuration or a layer of the image `image`.
+fn has_part(s: CatalogState, image: Digest, d: Digest) -> bool {
+    let found = false
+    s.manifests.for_each() { key, m =>
+        if !found && !m.is_index && m.parts.any({ p => p.digest == d }) {
+            if (try Digest.parse(key)) is .Ok(manifest) { found = refers_to(s, image, manifest) }
+        }
+    }
+    found
 }
 
 fn note_use(root: str, mut s: CatalogState, name: str, d: Digest) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, InvalidName, NotStored, BadManifest } {

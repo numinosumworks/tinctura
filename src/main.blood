@@ -46,7 +46,10 @@ pub fn version_json() -> str {
 
 /// Runs `tinctura doctor` and returns the exit status and what to print. Status 0 means healthy,
 /// 1 means faults are left and 2 means wrong use or a data folder that cannot be read.
-pub fn doctor(args: [str]) -> (u8, str) needs { std.sys.Fs } {
+pub fn doctor(args: [str]) -> (u8, str) needs { std.sys.Fs } { doctor_at(args) { => "" } }
+
+/// The same with the time for the log of changes, which a repair needs.
+fn doctor_at(args: [str], now: || -> str) -> (u8, str) needs { std.sys.Fs } {
     let data = ""
     let with_repair = false
     let json = false
@@ -73,7 +76,7 @@ pub fn doctor(args: [str]) -> (u8, str) needs { std.sys.Fs } {
                 return (2, failure("STORE_IN_USE", "Tinctura is running and uses this data folder", Step { action: "stop tinctura serve first", needs: "operate" }))
             }
             defer lock.release()
-            repaired = .Some(repair(data, scan(data)?)?)
+            repaired = .Some(repair_offline(data, scan(data)?, now)?)
             faults = scan(data)?
         } else {
             faults = scan(data)?
@@ -85,6 +88,7 @@ pub fn doctor(args: [str]) -> (u8, str) needs { std.sys.Fs } {
         (status, if json { std.json.encode(report) } else { report_text(report) })
     } catch {
         std.sys.IoError { path, .. } => (2, failure("DATA_UNREADABLE", "Cannot read or change $path", Step { action: "check the data folder", needs: "owner" })),
+        Refused { code, cause, next, .. } => (2, std.json.encode(Failure { v: 1, ok: false, code, cause, next })),
     }
 }
 
@@ -120,11 +124,13 @@ fn report_text(report: DoctorReport) -> str {
     let lines: Vec<str> = []
     if report.repaired is .Some(count) { lines.push("Repaired: $count") }
     if report.faults.is_empty() { lines.push("No faults found") }
-    for f in report.faults {
-        let place = if !f.image.is_empty() { f.image.clone() } else if !f.name.is_empty() { "${f.name}:${f.tag}" } else if !f.id.is_empty() { f.id.clone() } else if !f.path.is_empty() { f.path.clone() } else { f.digest.clone() }
-        lines.push("${f.code} ${quoted(place)}: ${f.cause}. Next: ${f.next[0].action}")
-    }
+    for f in report.faults { lines.push(fault_text(f)) }
     std.text.join(lines, "\n")
+}
+
+fn fault_text(f: FaultReport) -> str {
+    let place = if !f.image.is_empty() { f.image.clone() } else if !f.name.is_empty() { "${f.name}:${f.tag}" } else if !f.id.is_empty() { f.id.clone() } else if !f.path.is_empty() { f.path.clone() } else { f.digest.clone() }
+    "${f.code} ${quoted(place)}: ${f.cause}. Next: ${f.next[0].action}"
 }
 
 /// Runs the command given on the command line. Exit status 2 means wrong use.
@@ -133,7 +139,9 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
     let (status, text): (u8, str) = if args.len() == 1 && args[0] == "version" {
         (0, version_json())
     } else if args.len() > 0 && args[0] == "doctor" {
-        doctor(args[1..args.len()])
+        // Without a data folder, the running server answers.
+        let rest = args[1..args.len()]
+        if !args.contains("--data") { ask_doctor(rest) } else if args.contains("--repair") { doctor_at(rest) { => std.time.format_rfc3339(std.sys.Clock.wall()) } } else { doctor(rest) }
     } else if args.len() > 0 && args[0] == "status" {
         status(args[1..args.len()])
     } else if args.len() > 0 && args[0] == "images" {
