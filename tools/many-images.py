@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Makes, checks or pulls many small images, for the tests that kill Tinctura during cleanup and that
+"""Makes, checks or pulls many small images, for the tests that kill Tinctura while it works and that
 pull while it checks its data.
 
-many-images.py make DIR COUNT   writes COUNT cached images, one kept and one pushed image
-many-images.py check DIR        fails when an image is not whole, and prints how many cached images are left
-many-images.py unused DIR       prints how many files belong to no image
-many-images.py pull DIR PORT N  pulls all cached images N times and prints how many milliseconds it took
+many-images.py make DIR COUNT     writes COUNT cached images, one kept and one pushed image
+many-images.py check DIR          fails when an image is not whole, and prints how many cached images are left
+many-images.py unused DIR         prints how many files belong to no image
+many-images.py pull DIR PORT N    pulls all cached images N times and prints how many milliseconds it took
+many-images.py add DIR NAME N     writes the image NAME:1 with N layers that no other image has, and prints
+                                  the names of the files that only this image needs
+many-images.py index DIR NAME N   writes the image NAME with the tags 1 to 3 and N images inside it, such as
+                                  those for each processor, and prints its checksum
+many-images.py damage DIR NAME N  damages these N layers, and prints their names
+many-images.py list DIR           prints all tags and images, and which images are not whole
+many-images.py stored DIR         prints the names of all files with image data
 """
 import hashlib
 import http.client
@@ -34,10 +41,19 @@ def blob(data):
 
 def add_image(name, tag, layers):
     config = blob(json.dumps({"image": f"{name}:{tag}"}).encode())
-    manifest = {"schemaVersion": 2, "config": config, "layers": [blob(layer) for layer in layers]}
-    digest = blob(json.dumps(manifest).encode())["digest"]
-    write(f"{root}/tags/{name}/_tags/{tag}", f"{digest}\n".encode())
-    write(f"{root}/images/{name}/_images/{digest[7:]}", b"")
+    add_manifest(name, [tag], {"schemaVersion": 2, "config": config, "layers": [blob(layer) for layer in layers]})
+
+
+def add_manifest(name, tags, manifest):
+    saved = blob(json.dumps(manifest).encode())
+    for tag in tags:
+        write(f"{root}/tags/{name}/_tags/{tag}", f"{saved['digest']}\n".encode())
+    write(f"{root}/images/{name}/_images/{saved['digest'][7:]}", b"")
+    return saved
+
+
+def own_layers(name, count):
+    return [f"{name} layer {i}".encode() * 100 for i in range(count)]
 
 
 def images():
@@ -73,6 +89,21 @@ def needed():
     return names
 
 
+def is_whole(image):
+    try:
+        manifest = json.loads(read(image))
+        # The images inside an index have their own records.
+        for part in [manifest["config"], *manifest["layers"]] if "config" in manifest else []:
+            read(part["digest"][7:])
+    except (OSError, SystemExit):
+        return False
+    return True
+
+
+def stored():
+    return {file for _, _, files in os.walk(f"{root}/blobs") for file in files}
+
+
 if command == "make":
     # Every image shares one layer with all others, also with the pushed image.
     shared = b"shared" * 1000
@@ -88,8 +119,7 @@ elif command == "check":
             read(f.read().strip()[7:])
     print(sum(name == CACHED for name, _ in images()) - 1)
 elif command == "unused":
-    stored = {file for _, _, files in os.walk(f"{root}/blobs") for file in files}
-    print(len(stored - needed()))
+    print(len(stored() - needed()))
 elif command == "pull":
     paths = []
     for name, image in sorted(images()):
@@ -106,5 +136,31 @@ elif command == "pull":
             if answer.status != 200 or hashlib.sha256(answer.read()).hexdigest() != name:
                 sys.exit(f"{path} is not whole")
     print(round((time.monotonic() - start) * 1000))
+elif command == "add":
+    shared = b"shared" * 1000
+    blob(shared)
+    before = stored()
+    add_image(sys.argv[3], "1", [shared, *own_layers(sys.argv[3], int(sys.argv[4]))])
+    print("\n".join(sorted(stored() - before)))
+elif command == "index":
+    parts = []
+    for layer in own_layers(sys.argv[3], int(sys.argv[4])):
+        saved = blob(layer)
+        parts.append(add_manifest(sys.argv[3], [], {"schemaVersion": 2, "config": saved, "layers": [saved]}))
+    print(add_manifest(sys.argv[3], ["1", "2", "3"], {"schemaVersion": 2, "manifests": parts})["digest"])
+elif command == "damage":
+    for layer in own_layers(sys.argv[3], int(sys.argv[4])):
+        name = hashlib.sha256(layer).hexdigest()
+        write(f"{root}/blobs/sha256/{name[:2]}/{name}", b"damaged")
+        print(name)
+elif command == "list":
+    lines = [f"{'' if is_whole(image) else 'not whole: '}{name}@sha256:{image}" for name, image in images()]
+    for folder, _, files in os.walk(f"{root}/tags"):
+        for file in files:
+            with open(f"{folder}/{file}") as f:
+                lines.append(f"{folder[len(f'{root}/tags/'):-len('/_tags')]}:{file} is {f.read().strip()}")
+    print("\n".join(sorted(lines)))
+elif command == "stored":
+    print("\n".join(sorted(stored())))
 else:
     sys.exit(__doc__)

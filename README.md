@@ -10,7 +10,7 @@
 
 A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. It stays under a disk limit. You can choose which images always stay. The cleanup is tested on a real, full disk. Next are permissions and the interface for agents.
+> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. It stays under a disk limit. You can choose which images always stay. The cleanup is tested on a real, full disk. An agent can look after it with a few tools, and only you can lift the emergency stop. A deleted image can be restored for 7 days. Next is installing it with one command.
 
 ## What it will do
 
@@ -92,6 +92,37 @@ target/tinctura restore 1 --socket ./data/tinctura.sock
 
 **Run your agent as a user who cannot use `sudo` without a password.** Tinctura lifts the stop, and changes the limit of changes in an hour, only for an administrator. It cannot check whether your agent is one.
 
+### Give an agent access
+
+The agent needs its own user on the server. Tinctura gets another one, so that the agent cannot open its files. Put the name of the agent's user in the place of `AGENT`:
+
+```sh
+sudo groupadd --system tinctura-agents
+sudo useradd --system --shell /usr/sbin/nologin tinctura
+sudo usermod -aG tinctura-agents AGENT
+sudo install -m 755 target/tinctura /usr/local/bin/tinctura
+sudo install -d -o tinctura -m 700 /var/lib/tinctura
+sudo install -d -o tinctura -g tinctura-agents -m 2755 /run/tinctura
+sudo -u tinctura tinctura serve --data /var/lib/tinctura --socket /run/tinctura/tinctura.sock
+```
+
+The last command keeps running. The folder `/run/tinctura` is gone after a restart of the server, so make it again then.
+
+Then add an MCP server to the settings of the agent's program, with the command `tinctura` and the argument `mcp`. [Tools](docs/tools.md#agents-over-mcp) has the details. The agent must log in again before the new group counts.
+
+- **The agent's user must not be able to use `sudo` without a password.** It must not be in the group `docker` either, because that group can change every file on the server.
+- **The mode 700 matters.** Without it, every user on the server can read the names of your images in the logs.
+- **To take the access away,** remove the user from the group with `sudo gpasswd -d AGENT tinctura-agents`, and end all its programs.
+
+Only you can lift the emergency stop, or allow another number of changes in an hour. An agent that needs this shows you the command:
+
+```sh
+sudo tinctura resume
+sudo tinctura limit 20
+```
+
+### When the store is full
+
 Cleanup leaves everything from the last hour alone. When only pushed, kept and very new images are left, a push is refused, and k3s fetches new images from the internet itself. Use it only for testing for now. [Errors](docs/errors.md) explains every error code.
 
 ## Who it is for
@@ -104,18 +135,22 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 - **Not for the public internet.** Traffic on the home network is not encrypted.
 - **Blood is in early pre-alpha,** and its encryption is not audited. Tinctura will use it only to reach Docker Hub and other upstream registries.
 - **IPv4 only** for connections to upstream registries.
-- **An agent with administrator rights on the server can go around Tinctura.** Run the agent as a normal user.
+- **An agent with administrator rights on the server can go around Tinctura.** So can one that runs as Tinctura's user. [Give it its own user](#give-an-agent-access).
+- **All agents have the same rights.** Everyone in the group of the socket can use every tool.
+- **An agent can replace an image that you pushed.** Every program on the server can push, also to a tag that exists. That needs no approval, and only the emergency stop prevents it. The older version stays, without its tag.
+- **An agent that does not ask can delete images that you pushed.** You can restore them for 7 days. `tinctura status` shows how many there are.
 
 ## Size
 
 | | x86-64 | arm64 | Limit |
 |---|---|---|---|
-| Program on Linux | 2.4 MB | 2.1 MB | 20 MB |
-| Memory when idle | 6.9 MB | 6.2 MB | 50 MB |
-| Highest memory use while Docker and k3s pull | 11.6 MB | 10.9 MB | 67 MB |
-| Highest memory use while pushing and cleaning up | 17.5 MB | 17.2 MB | 67 MB |
+| Program on Linux | 3.6 MB | 3.1 MB | 20 MB |
+| Memory when idle | 9.0 MB | 8.2 MB | 50 MB |
+| Highest memory use while Docker and k3s pull | 13.6 MB | 14.1 MB | 67 MB |
+| Highest memory use while pushing and cleaning up | 19.7 MB | 19.0 MB | 67 MB |
+| Highest memory use while an agent works, with deletes and repairs | 15.4 MB | 13.7 MB | 67 MB |
 
-Measured on GitHub's machines on 2026-12-28, at the end of build plan 3. Every check on GitHub prints the current size, and [the pull test](tools/pull-test.sh) and [the push test](tools/push-test.sh) print the memory use.
+Measured on GitHub's machines on 2026-12-28, at the end of build plan 4. Every check on GitHub prints the current size. [The pull test](tools/pull-test.sh), [the push test](tools/push-test.sh) and [the agent test](tools/agent-test.sh) print the memory use.
 
 ## Documents
 
