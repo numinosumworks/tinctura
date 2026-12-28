@@ -10,7 +10,7 @@
 
 A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. It stays under a disk limit. Next is choosing which images always stay.
+> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. It stays under a disk limit. You can choose which images always stay. Next is testing the cleanup on a real, full disk.
 
 ## What it will do
 
@@ -46,7 +46,15 @@ Podman needs `podman push --tls-verify=false`, because there is no encryption.
 
 Only this computer can connect, unless you add `--listen ADDRESS:PORT` with an address of the server, such as `192.168.1.5:5000`. There are no logins yet. **Everyone who can reach that address can pull,** also the images you pushed. **Everything that runs on the server can push,** also a tunnel or proxy there. With `--listen 0.0.0.0:5000`, nobody can push.
 
-The store only grows for now, so use it only for testing. [Errors](docs/errors.md) explains every error code.
+Tinctura uses at most 20% of the disk, and never more than 50 GB. When it is full, the pulled images that were not used for the longest time are removed. Pushed images always stay. Choose which pulled images stay too, also while Tinctura runs:
+
+```sh
+target/tinctura keep --data ./data --add nginx:1.29
+target/tinctura keep --data ./data --limit 30GB
+target/tinctura keep --data ./data
+```
+
+The cleanup is not tested on a real, full disk yet, so use it only for testing. [Errors](docs/errors.md) explains every error code.
 
 ## Who it is for
 

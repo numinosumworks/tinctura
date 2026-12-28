@@ -23,6 +23,8 @@ struct FaultReport {
     id: str = "",
     @std.Json(omit_empty)
     path: str = "",
+    @std.Json(omit_empty)
+    image: str = "",
     next: Vec<Step>,
 }
 
@@ -107,6 +109,7 @@ fn report_fault(fault: Fault, after_repair: bool) -> FaultReport {
         .DamagedTag { name, tag } => FaultReport { code: "TAG_DAMAGED", cause: "A tag cannot be read", name: name.clone(), tag: tag.clone(), next: [restore_step] },
         .UnreadableFolder { path } => FaultReport { code: "FOLDER_UNREADABLE", cause: "A folder cannot be read", path: path.clone(), next: [Step { action: "check the disk", needs: "owner" }] },
         .LeftoverUpload { id } => FaultReport { code: "UPLOAD_LEFTOVER", cause: "A save never finished", id: id.clone(), next: [repair_step] },
+        .BrokenImage { image, digest } => FaultReport { code: "IMAGE_INCOMPLETE", cause: "A pushed image needs data that is damaged or missing", image: image.clone(), digest: digest.to_text(), next: [Step { action: "push the image again", needs: "operate" }] },
     }
 }
 
@@ -116,7 +119,7 @@ fn report_text(report: DoctorReport) -> str {
     if report.repaired is .Some(count) { lines.push("Repaired: $count") }
     if report.faults.is_empty() { lines.push("No faults found") }
     for f in report.faults {
-        let place = if !f.name.is_empty() { "${f.name}:${f.tag}" } else if !f.id.is_empty() { f.id.clone() } else if !f.path.is_empty() { f.path.clone() } else { f.digest.clone() }
+        let place = if !f.image.is_empty() { f.image.clone() } else if !f.name.is_empty() { "${f.name}:${f.tag}" } else if !f.id.is_empty() { f.id.clone() } else if !f.path.is_empty() { f.path.clone() } else { f.digest.clone() }
         let quoted = std.bytes.Bytes.new()
         std.json.push_str_with(mut quoted, place, std.json.PutStrOptions { escape_del: true, escape_non_ascii: true })
         lines.push("${f.code} ${std.text.from_utf8_lossy(quoted.view_of())}: ${f.cause}. Next: ${f.next[0].action}")
@@ -131,6 +134,11 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
         (0, version_json())
     } else if args.len() > 0 && args[0] == "doctor" {
         doctor(args[1..args.len()])
+    } else if args.len() > 0 && args[0] == "keep" {
+        match try keep_options(args[1..args.len()]) {
+            .Ok(options) => provide { Disk.Df(options.data) } { keep(options) },
+            .Err(WrongKeep { cause }) => (2, wrong_keep_answer(cause)),
+        }
     } else if args.len() > 0 && args[0] == "serve" {
         match try serve_options(args[1..args.len()]) {
             .Ok(options) => provide { std.tasks.PoolTasks, http.DnsLookup, Registry.Live(Upstreams {}), Log.Stderr, Catalog.Files(options.data), Disk.Df(options.data), Space.Limited(options.data), Downloads.Live(options.data), Site.Cache(options.data) } { serve(options) },

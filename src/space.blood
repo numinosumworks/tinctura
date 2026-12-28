@@ -128,6 +128,12 @@ fn is_due(last: Option<u64>, every: u64) -> bool needs { std.sys.Clock } {
 /// 20% of the disk, and at most 50 GB.
 pub fn default_limit(disk_bytes: u64) -> u64 { std.num.min(disk_bytes / 5, 50 * GB) }
 
+/// The limit that the owner chose, or the default for a disk with `total` bytes. While that size is
+/// not known, a store of more than 10 GB must not be emptied down to it.
+fn wanted_limit(chosen: Option<u64>, total: Option<u64>, stored: u64) -> u64 {
+    chosen ?? (if total is .Some(bytes) { default_limit(bytes) } else { std.num.max(10 * GB, stored) })
+}
+
 /// Measures the store and the disk again, at most once a minute. Between two looks it counts.
 fn look_at_disk(root: str, mut u: SpaceUse) needs { Disk, Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     if !is_due(u.asked_at, MINUTE) { return }
@@ -149,8 +155,7 @@ fn look_at_disk(root: str, mut u: SpaceUse) needs { Disk, Log, std.sys.Fs, std.s
     }
     // A damaged list stops cleanup and is logged there.
     let chosen = try { read_keep(root)?.limit } catch { KeepDamaged { .. } => .None }
-    // If `df` fails just once, a larger store must not be emptied down to 10 GB.
-    u.wanted = chosen ?? (if u.total is .Some(total) { default_limit(total) } else { std.num.max(10 * GB, u.stored) })
+    u.wanted = wanted_limit(chosen, u.total, u.stored)
     u.asked_at = .Some(std.sys.Clock.now())
 }
 

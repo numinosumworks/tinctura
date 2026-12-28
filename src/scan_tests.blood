@@ -295,3 +295,51 @@ test "repair never removes a folder" {
         assert std.sys.Fs.exists("/data/uploads/empty")?
     }
 }
+
+test "doctor names damaged own images" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        // Two images share a layer. The third is not touched, and the last one is only cached.
+        add_app("/data", "own/app", "1", "a")?
+        add_app("/data", "own/team/app", "2", "a")?
+        add_app("/data", "own/app", "3", "b")?
+        add_app("/data", CACHED, "4", "a")?
+        let index = save_version("/data", "many")?
+        Catalog.add("own/many", .Some("1"), index)?
+        assert scan("/data")?.is_empty()
+        let layer = Digest.of(image_files("1", "a")[1])
+        std.sys.write_text(blob_path("/data", layer), "damaged")?
+        let inside = Digest.of(image_files("many", "arm64")[2])
+        std.sys.Fs.remove(blob_path("/data", inside))?
+        let (status, before) = doctor(["--data", "/data", "--json"])
+        assert status == 1 && before.contains("\"code\":\"CHECKSUM_MISMATCH\"")
+        let (_, after) = doctor(["--data", "/data", "--repair", "--json"])
+        assert after.contains("\"repaired\":1") && !after.contains("CHECKSUM_MISMATCH")
+        for report in [before, after] {
+            for (image, part) in [("own/app:1", layer.clone()), ("own/team/app:2", layer.clone()), ("own/many:1", inside.clone())] {
+                assert report.contains("{\"code\":\"IMAGE_INCOMPLETE\",\"cause\":\"A pushed image needs data that is damaged or missing\",\"digest\":\"${part.to_text()}\",\"image\":\"$image\",\"next\":[{\"action\":\"push the image again\",\"needs\":\"operate\"}]}")
+            }
+            assert !report.contains("own/app:3") && !report.contains(CACHED)
+        }
+        assert tag_of("/data", "own/app", "1") == .Some(manifest_of("1", "a")) && std.sys.Fs.exists("/data/quarantine/${layer.hex()}")?
+        assert doctor(["--data", "/data"]).1.contains("IMAGE_INCOMPLETE \"own/app:1\"")
+        // Pushing the images again repairs them.
+        let _ = save_bytes("/data", "u", image_files("1", "a")[1])?
+        let _ = save_bytes("/data", "u", image_files("many", "arm64")[2])?
+        assert scan("/data")?.is_empty()
+    }
+}
+
+test "an own image without its manifest" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, Log.Nowhere, Catalog.Files("/data") } {
+        // The tag moved on, so only the record still knows the old image.
+        add_app("/data", "own/app", "1", "a")?
+        for file in image_files("new", "a") { let _ = save_bytes("/data", "u", file)? }
+        Catalog.add("own/app", .Some("1"), manifest_of("new", "a"))?
+        let old = manifest_of("1", "a")
+        std.sys.Fs.remove(blob_path("/data", old))?
+        assert scan("/data")? == [.BrokenImage { image: "own/app@${old.to_text()}", digest: old }]
+        std.sys.Fs.remove(blob_path("/data", manifest_of("new", "a")))?
+        let found = scan("/data")?
+        assert found.len() == 2 && found.contains(.MissingBlob { name: "own/app", tag: "1", digest: manifest_of("new", "a") })
+    }
+}

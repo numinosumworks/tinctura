@@ -37,3 +37,201 @@ fn split_tag(image: str) -> (str, str) {
     if last == 0 { return (image.clone(), "") }
     (std.text.join(parts.slice(0, last), ":"), parts[last].clone())
 }
+
+/// How many images can be kept.
+const MAX_KEPT: u64 = 1000
+
+/// What one run of `tinctura keep` changes.
+@derive(std.Eq)
+pub enum KeepChange {
+    Nothing,
+    Add { image: str },
+    Remove { image: str },
+    /// `.None` means the default.
+    Limit { bytes: Option<u64> },
+}
+
+@derive(std.Eq)
+pub struct KeepOptions { data: str, change: KeepChange, json: bool }
+
+/// The command cannot run like this. `cause` is our own text.
+@derive(std.Eq)
+pub struct WrongKeep { cause: str }
+
+/// Reads the options of `tinctura keep`. One run makes at most one change.
+pub fn keep_options(args: [str]) -> KeepOptions fails { WrongKeep } {
+    let options = KeepOptions { data: "", change: .Nothing, json: false }
+    let at: u64 = 0
+    while at < args.len() {
+        let option = args[at].clone()
+        at += 1
+        if option == "--json" {
+            options.json = true
+            continue
+        }
+        if at == args.len() || args[at] == "" { fail wrong_keep() }
+        let value = args[at].clone()
+        at += 1
+        if option == "--data" && options.data == "" {
+            options.data = value
+            continue
+        }
+        if options.change != .Nothing { fail wrong_keep() }
+        options.change = match option {
+            "--add" => .Add { image: read_kept_name(value)? },
+            "--remove" => .Remove { image: read_kept_name(value)? },
+            "--limit" => .Limit { bytes: read_limit(value)? },
+            _ => fail wrong_keep(),
+        }
+    }
+    if options.data == "" { fail wrong_keep() }
+    options
+}
+
+fn wrong_keep() -> WrongKeep {
+    WrongKeep { cause: "Use: tinctura keep --data DIR [--add NAME:TAG | --remove NAME:TAG | --limit 30GB | --limit default] [--json]" }
+}
+
+/// The stored name of an image that is written as in Docker, such as `nginx:1.29`.
+fn read_kept_name(text: str) -> str fails { WrongKeep } {
+    let (name, tag) = split_tag(text)
+    try {
+        check_tag(tag)?
+        match read_name(name, .None)? {
+            .Own { .. } => fail WrongKeep { cause: "Images under own/ always stay, so they cannot be added or removed" },
+            .Cached { image } => "${image.stored()}:$tag",
+        }
+    } catch {
+        InvalidName { .. } => fail WrongKeep { cause: "The image needs a valid name and a tag, such as nginx:1.29" },
+        UpstreamNotAllowed { .. } => fail WrongKeep { cause: "Only images from docker.io and ghcr.io can be kept" },
+        WrongKeep { cause } => fail WrongKeep { cause },
+    }
+}
+
+/// Reads `30GB` or `default`.
+fn read_limit(text: str) -> Option<u64> fails { WrongKeep } {
+    if text == "default" { return .None }
+    let digits = if text.ends_with("GB") { text[0..text.len() - 2].clone() } else { "" }
+    for b in std.bytes.of_str(digits) { if b < '0' || b > '9' { digits = "" } }
+    let count = std.num.parse_u64(digits) ?? 0
+    if count == 0 || count > std.u64.MAX / GB { fail WrongKeep { cause: "The limit must be a whole number of GB, such as 30GB, or default" } }
+    .Some(count * GB)
+}
+
+/// One kept image. `stored` means that a machine can pull it without internet.
+@derive(std.Json)
+struct KeptImage {
+    name: str,
+    stored: bool,
+    @std.Json(omit_empty)
+    next: Vec<Step>,
+}
+
+/// The answer to `tinctura keep`. Sizes are in bytes.
+@derive(std.Json)
+struct KeepReport {
+    ok: bool,
+    limit: u64,
+    used: u64,
+    /// The part of `used` that is never removed. It is left out when the store cannot be read.
+    @std.Json(omit_empty)
+    own_and_kept: Option<u64>,
+    images: Vec<KeptImage>,
+    @std.Json(omit_empty)
+    warnings: Vec<str>,
+}
+
+/// Runs `tinctura keep` and returns the exit status and what to print. It also works while the
+/// server runs, which reads the list again before each image it removes.
+pub fn keep(options: KeepOptions) -> (u8, str) needs { Disk, std.sys.Fs, std.sys.Clock } {
+    try {
+        // A folder that does not exist is a typing error.
+        let _ = std.sys.Fs.list(options.data)?
+        if options.change != .Nothing { change_keep(options.data, options.change)? }
+        let report = keep_report(options.data, read_keep(options.data)?)?
+        (0, if options.json { std.json.encode(report) } else { keep_text(report) })
+    } catch {
+        KeepDamaged { .. } => (2, failure("KEEP_LIST_DAMAGED", "The list of kept images cannot be read. Until it can, no image is removed", Step { action: "move keep.json out of the data folder and set the kept images again", needs: "owner" })),
+        WrongKeep { cause } => (2, wrong_keep_answer(cause)),
+        std.sys.IoError { kind: .TimedOut, .. } => (2, failure("STORE_IN_USE", "Another tinctura keep is running", Step { action: "try again", needs: "operate" })),
+        std.sys.IoError { path, .. } => (2, failure("DATA_UNREADABLE", "Cannot read or change $path", Step { action: "check the data folder", needs: "owner" })),
+    }
+}
+
+fn wrong_keep_answer(cause: str) -> str { failure("WRONG_USE", cause, Step { action: "keep --data DIR", needs: "read" }) }
+
+/// Changes the list. The lock lets two commands at once both succeed. After power loss, the file
+/// holds the old or the new list.
+fn change_keep(root: str, change: KeepChange) needs { std.sys.Fs, std.sys.Clock } fails { KeepDamaged, WrongKeep, std.sys.IoError } {
+    let lock = std.sys.Fs.lock_path_within("$root/keep", std.time.seconds(5))?
+    defer lock.release()
+    let list = read_keep(root)?
+    match change {
+        .Nothing => return,
+        .Add { image } => if !list.images.contains(image) {
+            if list.images.len() >= MAX_KEPT { fail WrongKeep { cause: "At most $MAX_KEPT images can be kept" } }
+            list.images.push(image.clone())
+        }
+        .Remove { image } => list.images = list.images.filter { kept => kept != image },
+        .Limit { bytes } => list.limit = bytes,
+    }
+    std.sys.Fs.write_durable("$root/keep.json", std.bytes.of_str("${std.json.encode(list)}\n"), .Stable)?
+}
+
+fn keep_report(root: str, list: KeepList) -> KeepReport needs { Disk, std.sys.Fs } fails { std.sys.IoError } {
+    let stored = size_below("$root/blobs")? + size_below("$root/quarantine")?
+    let used = stored + size_below("$root/uploads")?
+    let disk: Option<DiskSize> = try Disk.size()
+    let limit = wanted_limit(list.limit, disk.map { move d => d.total }, stored)
+    let images: Vec<KeptImage> = []
+    let faults: Vec<Fault> = []
+    let staying = own_images(root, mut faults)
+    for image in list.images {
+        let (name, tag) = split_tag(image)
+        let found: Option<Digest> = try read_tag(root, name, tag)
+        let is_stored = if found is .Some(d) { is_complete(root, d) ?? false } else { false }
+        if found is .Some(d) { staying.push(OwnImage { name, digest: d.clone() }) }
+        images.push(KeptImage { name: image.clone(), stored: is_stored, next: if is_stored { [] } else { [Step { action: "pull it once", needs: "operate" }] } })
+    }
+    let own_and_kept: Option<u64> = if faults.is_empty() { size_of_images(root, staying) } else { .None }
+    let warnings: Vec<str> = []
+    if own_and_kept is .Some(size) {
+        if size > limit { warnings.push("Pushed and kept images alone need more than the limit, so new images are refused") }
+        else if used > limit { warnings.push("More than the limit is used, so the cached images that were not used for the longest time will be removed") }
+    } else {
+        warnings.push("Something in the store cannot be read, so no image is removed. Run tinctura doctor")
+    }
+    if disk is .Some(d) { if d.free < GB { warnings.push("Less than 1 GB of the disk is free, so less than the limit can be stored") } }
+    KeepReport { ok: true, limit, used, own_and_kept, images, warnings }
+}
+
+/// How many bytes these images need together, or `.None` when that cannot be read.
+fn size_of_images(root: str, images: [OwnImage]) -> Option<u64> needs { std.sys.Fs } {
+    let state = CatalogState { images: Map.new(), manifests: Map.new() }
+    let counted: Set<str> = Set.new()
+    let size: u64 = 0
+    try {
+        for image in images {
+            for d in needs_of(root, mut state, CatalogImage { name: image.name.clone(), digest: image.digest.clone(), used: std.time.Timestamp { ns: 0 } })? {
+                if counted.insert(d.to_text()) && has_blob(root, d)? { size += std.sys.Fs.stat(blob_path(root, d))?.len }
+            }
+        }
+        .Some(size)
+    } catch { InDoubt { .. } | std.sys.IoError { .. } => .None }
+}
+
+/// The report for people. Kept names were checked, so they hold no control characters.
+fn keep_text(report: KeepReport) -> str {
+    let lines: Vec<str> = ["Limit: ${size_text(report.limit)}", "Used: ${size_text(report.used)}"]
+    if report.own_and_kept is .Some(size) { lines.push("Pushed and kept images: ${size_text(size)}") }
+    if report.images.is_empty() { lines.push("No images are kept") }
+    for image in report.images { lines.push(if image.stored { "Kept: ${image.name}" } else { "Kept, but not stored yet: ${image.name}. Next: ${image.next[0].action}" }) }
+    for warning in report.warnings { lines.push("Warning: $warning") }
+    std.text.join(lines, "\n")
+}
+
+/// Such as `12.3 GB` or `45 MB`, rounded down.
+fn size_text(bytes: u64) -> str {
+    if bytes < GB { return "${bytes / 1_000_000} MB" }
+    "${bytes / GB}.${bytes % GB / 100_000_000} GB"
+}
