@@ -1,6 +1,6 @@
 # 0009. Approve on a local page with an owner code
 
-- **Status:** Accepted
+- **Status:** Accepted. For deleting images, replaced by [0011](0011-delete-with-an-undo.md)
 - **Date:** 2026-12-28
 
 ## Context
