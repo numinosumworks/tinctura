@@ -29,12 +29,14 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 
 | Code | Cause | Repair |
 |---|---|---|
-| `CANNOT_LISTEN` | The address does not belong to this computer, or another program uses the port | Choose another address with `--listen` |
+| `CANNOT_LISTEN` | The address does not belong to this computer, or another program uses the port. For the socket: another server uses it, something else has that name, or the path is longer than about 90 characters | Choose another address with `--listen`, or another path with `--socket` |
 | `DATA_UNREADABLE` | The data folder cannot be read or changed | Check that the folder exists and belongs to Tinctura's user |
 | `KEEP_LIST_DAMAGED` | The file `keep.json` in the data folder cannot be read. Until it can, no image is removed. This code is also in the log | Move `keep.json` out of the data folder and set the kept images again |
+| `NOT_ALLOWED` | This user may not open the socket of the server | The owner adds the user to the group of the socket |
+| `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time | Start `tinctura serve`, or give the path of its socket with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder. For `keep`, another `keep` is changing the list | Stop the other one first. For `keep`, try again |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `doctor`, `keep` or `serve` |
-| `WRONG_USE` | An option is missing, unknown or given twice | Use the command as the answer shows |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `doctor`, `keep` or `serve` |
+| `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
 
 ## From `tinctura doctor`
 

@@ -1,7 +1,7 @@
 namespace tinctura
 
 /// Something cannot be read, so nobody can say what is still needed. Then nothing is removed.
-struct InDoubt { about: str, code: str }
+pub struct InDoubt { about: str, code: str }
 
 /// Removes the image that was not used for the longest time, and returns how many bytes that freed.
 /// `.None` means that no image may be removed, or that it would free nothing. Call this only while

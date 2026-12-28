@@ -11,6 +11,10 @@ pub shareable service Catalog {
     fn used(name: str, d: Digest);
     /// Whether `d` is an image of `name`, or a manifest inside one.
     fn has(name: str, d: Digest) -> bool;
+    /// How many images are cached, and how many were pushed.
+    fn counts() -> (u64, u64);
+    /// Why nothing may be removed now, if that is so.
+    fn doubt() -> Option<InDoubt>;
     /// The images of `name` that say they belong to `subject`.
     fn referrers(name: str, subject: Digest) -> Vec<Digest>;
     /// Notes that a machine asked for the data `d`, so it stays for an hour, also after a restart.
@@ -52,6 +56,24 @@ pub layer Catalog.Files(root: str): Catalog needs { Log, std.sys.Fs, std.sys.Clo
         std.sync.Shared.with_mutex<CatalogState, bool>(state) { mut s =>
             // An incomplete list cannot say that an image does not exist.
             s.unread.is_some() || !images_with(s, name, d).is_empty()
+        }
+    }
+
+    fn counts() -> (u64, u64) {
+        std.sync.Shared.with_mutex<CatalogState, (u64, u64)>(state) { mut s =>
+            let pushed: u64 = 0
+            s.images.for_each() { _, image => if is_own(image.name) { pushed += 1 } }
+            (s.images.len() - pushed, pushed)
+        }
+    }
+
+    fn doubt() -> Option<InDoubt> {
+        std.sync.Shared.with_mutex<CatalogState, Option<InDoubt>>(state) { mut s =>
+            try {
+                let _ = kept_images(root)?
+                let _ = count_users(root, mut s)?
+                .None
+            } catch { InDoubt { about, code } => .Some(InDoubt { about, code }) }
         }
     }
 
