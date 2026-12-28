@@ -121,7 +121,7 @@ priv fn serve_connection(move fd: std.os.Fd, may_push: bool, limits: Limits, sta
 fn log_full(state: ServerState) needs { Log, std.sys.Clock } {
     let now = std.sys.Clock.now()
     let last = state.full_logged.load(.Acquire)
-    if last > 0 && now - last < MINUTE { return }
+    if last > 0 && now < last + MINUTE { return }
     state.full_logged.store(now, .Release)
     log_event(Event { event: "machine turned away", about: "connections", code: "TOO_MANY_CONNECTIONS" })
 }

@@ -162,7 +162,7 @@ fn recent_repairs(root: str, heal: std.sync.Shared<std.sync.Mutex<HealState>>) -
     }
     let now = std.sys.Clock.now()
     let since_start = std.sync.Shared.with_mutex<HealState, Vec<(str, u64)>>(heal) { mut h =>
-        h.repaired = h.repaired.filter { r => now - r.1 < HOUR }
+        h.repaired = h.repaired.filter { r => now < r.1 + HOUR }
         h.repaired.clone()
     }
     for (what, _) in since_start { raise_count(mut counts, what, since_start.filter({ r => r.0 == what }).len()) }
