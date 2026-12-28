@@ -47,6 +47,8 @@ fn start_upload(root: str, uploads: std.sync.Shared<std.sync.Mutex<Map<str, Uplo
     if query_digest(req, "mount") is .Some(d) {
         if query_value(req, "from").is_some() && has_blob(root, d)? { return layer_stored(name, d) }
     }
+    // The sender offers the data at once, but nothing has to be sent.
+    if query_digest(req, "digest") is .Some(d) { if has_blob(root, d)? { return layer_stored(name, d) } }
     let id = std.enc.hex_str(std.sys.Random.bytes(16)?)
     if !add_upload(uploads, name, id) {
         return error_reply(429, "TOOMANYREQUESTS", "TOO_MANY_UPLOADS", "Too many uploads are unfinished", Step { action: "try again later", needs: "operate" })

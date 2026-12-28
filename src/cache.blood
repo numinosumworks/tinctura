@@ -58,7 +58,7 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Log,
                 .Layer { name, digest } => layer_or_download(root, image_name(name, req.ns)?, digest, req.range)?,
             }
         } catch {
-            InvalidName { .. } => bad_request(),
+            InvalidName { .. } => if is_impossible_tag(req.path) { not_found("MANIFEST_UNKNOWN", "This tag") } else { bad_request() },
             UpstreamNotAllowed { host } => error_reply(404, "NAME_UNKNOWN", "UPSTREAM_NOT_ALLOWED", "Images from $host are not allowed", Step { action: "use docker.io or ghcr.io", needs: "read" }),
             std.sys.IoError { .. } => {
                 log_event(Event { event: "request failed", about: req.path.clone(), code: "STORE_FAILED" })

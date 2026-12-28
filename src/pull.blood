@@ -27,6 +27,16 @@ pub fn read_target(path: str) -> Target fails { InvalidName } {
     if is_layer { .Layer { name, digest } } else { .Manifest { name, digest } }
 }
 
+/// Whether a path asks for a tag of a valid image that no image can have. The standard wants such a
+/// tag to be unknown, not wrong.
+fn is_impossible_tag(path: str) -> bool {
+    let parts = path.split("/")
+    let n = parts.len()
+    if n < 5 || parts[0] != "" || parts[1] != "v2" || parts[n - 2] != "manifests" { return false }
+    let tag = parts[n - 1]
+    tag != "" && !tag.contains(":") && (try check_image_name(std.text.join(parts.slice(2, n - 2), "/"))).is_ok()
+}
+
 /// Manifests are small and decide what is downloaded next, so their checksum is checked each time.
 fn manifest_reply(root: str, what: str, d: Digest) -> Reply needs { std.sys.Fs } fails { std.sys.IoError } {
     let path = blob_path(root, d)
