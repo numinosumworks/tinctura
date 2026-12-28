@@ -154,14 +154,17 @@ The lock is on the file `<data>/.store.lock`, made by Blood's own `std.sys.Fs.tr
 **Later tasks use:**
 
 ```
-pub struct Request { method: http.Method, path: str, ns: Option<str>, range: Option<str>, keep_alive: bool }
-pub fn serve_on(listener: std.os.Fd, stop: std.tasks.CancelToken, answer: <function that answers one Request>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError }
-pub fn error_reply(status: u16, standard: str, code: str, message: str, next: Step) -> Reply
+pub struct Request { method: http.Method, path: str, ns: Option<str>, range: Option<str> }
+pub struct Reply { status: u16, headers: str, body: Body }
+pub enum Body { Bytes { data: Vec<u8> }, File { path: str, from: u64, len: u64 } }
+pub shareable service Site { fn answer(req: Request) -> Reply; }
+pub fn serve_on(listener: std.os.Fd, limits: Limits) needs { Site, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks }
+pub fn error_reply(status: u16, standard: str, code: str, message: str, move next: Step) -> Reply
 ```
 
-The riskiest part of this plan: the proof handled one connection at a time. Each connection is one task in `std.tasks.PoolTasks`, and requests are read with `http.next_head`, as [decision 0004](../adr/0004-handle-uploads-below-the-web-server.md) says.
+The riskiest part of this plan: the proof handled one connection at a time. There is a fixed number of tasks in `std.tasks.PoolTasks`: 64 that each serve one connection at a time, and one that turns away the rest. So nothing piles up while the server runs for months. It stops when the surrounding scope is cancelled. Requests are read with `http.next_head`, as [decision 0004](../adr/0004-handle-uploads-below-the-web-server.md) says.
 
-- [ ] **Step 1: Write the failing tests,** on `127.0.0.1` with a free port.
+- [x] **Step 1: Write the failing tests,** on `127.0.0.1` with a free port.
 
 | Test name | Must be true |
 |---|---|
@@ -172,12 +175,13 @@ The riskiest part of this plan: the proof handled one connection at a time. Each
 | `a slow reader is dropped` | A machine that takes no data for 60 seconds is disconnected. The test shortens this time |
 | `too many connections are refused` | Connection 65 gets 503, and works again after another one closes |
 | `connections can be reused` | Two requests on one connection both get an answer |
+| `files are sent whole` | A 1 MB file arrives complete. A file shorter than promised is never made to look complete |
 
-- [ ] **Step 2: Run them.** Expected: fails, functions missing.
-- [ ] **Step 3: Write the server** and make the tests pass.
-- [ ] **Step 4: Measure,** on Linux in a container with 1 CPU and 1 GB of memory. 32 machines download a 1 GB file at the same time, 16 of them slowly. Write the peak memory and the time in the pull request. Peak memory must stay under 64 MB.
-- [ ] **Step 5: Commit** as `feat: add a registry server that answers the version check`.
-- [ ] **Step 6: Stop and show the owner the measurements.** If memory or stability fails, propose another design before going on.
+- [x] **Step 2: Run them.** Expected: fails, functions missing.
+- [x] **Step 3: Write the server** and make the tests pass.
+- [x] **Step 4: Measure,** on Linux in a container with 1 CPU and 1 GB of memory. 32 machines download a 1 GB file at the same time, 16 of them slowly. Write the peak memory and the time in the pull request. Peak memory must stay under 64 MB.
+- [x] **Step 5: Commit** as `feat: add a registry server that answers the version check`.
+- [x] **Step 6: Stop and show the owner the measurements.** If memory or stability fails, propose another design before going on.
 
 ## Task 3: Serve stored images
 

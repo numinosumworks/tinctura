@@ -1,0 +1,178 @@
+namespace tinctura
+
+/// Knows one file, `/tmp-file`, and nothing else.
+layer Site.OneFile(file: str, len: u64): Site {
+    fn answer(req: Request) -> Reply {
+        if req.path == "/v2/file" { return Reply { status: 200, body: .File { path: file.clone(), from: 0, len } } }
+        error_reply(404, "NAME_UNKNOWN", "IMAGE_NOT_FOUND", req.path, Step { action: "check the name", needs: "read" })
+    }
+}
+
+fn dial(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+}
+
+/// Everything the server sends until it closes the connection.
+fn read_rest(fd: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let got = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(fd, mut got, 65536)? > 0 {}
+    std.text.from_utf8_lossy(got.view_of())
+}
+
+/// Sends `text` on a new connection and returns the answer.
+fn ask(port: u16, text: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, text)?
+    read_rest(fd)?
+}
+
+fn request(method: str, path: str) -> str { "$method $path HTTP/1.1\r\nHost: tinctura\r\nConnection: close\r\n\r\n" }
+
+/// Runs `body` with the port of a running server and returns what it returns.
+fn with_server<R>(limits: Limits, body: |u16| -> Result<R, std.sys.IoError>) -> R needs { Site, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener)?
+    scope {
+        let stop = std.tasks.scope_token()
+        let server = fork { serve_on(listener, limits) }
+        defer {
+            stop.cancel()
+            server.join_ok()
+        }
+        body(port)?
+    }
+}
+
+test "version check answers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Site.OneFile("", 0) } {
+        let (get, head) = with_server(Limits {}, { port => try { (ask(port, request("GET", "/v2/"))?, ask(port, request("HEAD", "/v2/"))?) } })?
+        assert get.starts_with("HTTP/1.1 200 OK\r\n") && get.ends_with("\r\n\r\n{}")
+        assert head.starts_with("HTTP/1.1 200 OK\r\n") && head.contains("Content-Length: 2\r\n") && head.ends_with("\r\n\r\n")
+    }
+}
+
+test "other methods are refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Site.OneFile("", 0) } {
+        for method in ["POST", "PUT", "PATCH", "DELETE"] {
+            let answer = with_server(Limits {}, { port => try { ask(port, request(method, "/v2/x/blobs/uploads/"))? } })?
+            assert answer.starts_with("HTTP/1.1 405 ")
+            assert answer.contains("\"code\":\"NOT_SUPPORTED\"")
+        }
+    }
+}
+
+test "bad requests do not stop the server" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Site.OneFile("", 0) } {
+        let bad = ["\u{0}\u{1}\u{2}\r\n\r\n", "GET /v2/ HTTP/1.1\r\nX: ${std.text.repeat("a", 20000)}\r\n\r\n", "GET /v2/%2e%2e/x HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n", "GET /v2/?ns=%zz HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n"]
+        let (answers, after) = with_server(Limits {}, { port => try {
+            let answers: Vec<str> = []
+            for text in bad { answers.push(ask(port, text)?) }
+            let gone = dial(port)?
+            defer std.sys.Net.close_quiet(move gone)
+            std.sys.Net.send(gone, "GET /v2/ HT")?
+            (answers, ask(port, request("GET", "/v2/"))?)
+        } })?
+        for answer in answers {
+            assert answer.starts_with("HTTP/1.1 400 ")
+            assert answer.contains("\"code\":\"INVALID_NAME\"")
+        }
+        assert after.starts_with("HTTP/1.1 200 ")
+    }
+}
+
+test "a silent connection is closed" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Site.OneFile("", 0) } {
+        let start = std.sys.Clock.now()
+        let answer = with_server(Limits { request_ms: 200 }, { port => try { ask(port, "GET /v2/ HTTP/1.1\r\n")? } })?
+        let ms = (std.sys.Clock.now() - start) / 1_000_000
+        assert answer == ""
+        assert ms >= 200 && ms < 5000
+    }
+}
+
+test "a slow reader is dropped" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let file = dir.join("big")?
+        std.sys.Fs.write(file, Vec.filled<u8>(33554432, 'x'))?
+        provide { Site.OneFile(file, 33554432) } {
+            let (next, got) = with_server(Limits { connections: 1, idle_ms: 200 }, { port => try {
+                let slow = dial(port)?
+                defer std.sys.Net.close_quiet(move slow)
+                std.sys.Net.send(slow, request("GET", "/v2/file"))?
+                let start = std.bytes.Bytes.new()
+                std.sys.Net.recv_upto(slow, mut start, 1)?
+                (ask_until_served(port)?, read_rest(slow)?.len())
+            } })?
+            // Its place is free again.
+            assert next.starts_with("HTTP/1.1 200 ")
+            assert got < 33554432
+        }
+    }
+}
+
+test "too many connections are refused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Site.OneFile("", 0) } {
+        let (refused, answered) = with_server(Limits { connections: 2 }, { port => try {
+            let a = dial_and_hold(port)?
+            defer std.sys.Net.close_quiet(move a)
+            (ask_while_held(port)?, ask_until_served(port)?)
+        } })?
+        assert refused.starts_with("HTTP/1.1 503 ")
+        assert refused.contains("\"code\":\"TOO_MANY_CONNECTIONS\"")
+        assert answered.starts_with("HTTP/1.1 200 ")
+    }
+}
+
+/// A connection that has been answered once and stays open.
+fn dial_and_hold(port: u16) -> std.os.Fd needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = dial(port)?
+    errdefer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "GET /v2/ HTTP/1.1\r\nHost: a\r\n\r\n")?
+    let got = std.bytes.Bytes.new()
+    std.sys.Net.recv_upto(fd, mut got, 65536)?
+    fd
+}
+
+/// What a request gets while one more connection is open. That connection is closed afterwards.
+fn ask_while_held(port: u16) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let b = dial_and_hold(port)?
+    defer std.sys.Net.close_quiet(move b)
+    ask(port, request("GET", "/v2/"))?
+}
+
+/// Asks again for at most ten seconds while the server has no place, and returns the last answer.
+fn ask_until_served(port: u16) -> str needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let deadline = std.sys.Clock.now() + 10_000_000_000
+    loop {
+        let answer = ask(port, request("GET", "/v2/"))?
+        if !answer.starts_with("HTTP/1.1 503 ") || std.sys.Clock.now() > deadline { return answer }
+    }
+}
+
+test "connections can be reused" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Site.OneFile("", 0) } {
+        let both = with_server(Limits {}, { port => try { ask(port, "GET /v2/ HTTP/1.1\r\nHost: a\r\n\r\n${request("GET", "/v2/")}")? } })?
+        assert both.split("HTTP/1.1 200 OK").len() == 3
+    }
+}
+
+test "files are sent whole" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("tinctura")?
+        defer dir.close() ?? ()
+        let file = dir.join("big")?
+        std.sys.Fs.write(file, Vec.filled<u8>(1000000, 'x'))?
+        for promised in [1000000u64, 1000001] {
+            provide { Site.OneFile(file, promised) } {
+                let answer = with_server(Limits {}, { port => try { ask(port, request("GET", "/v2/file"))? } })?
+                assert answer.contains("Content-Length: $promised\r\n")
+                // A file that is shorter than promised is never filled up to look complete.
+                assert answer.split("\r\n\r\n")[1] == std.text.repeat("x", 1000000)
+            }
+        }
+    }
+}
