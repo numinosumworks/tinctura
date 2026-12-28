@@ -96,7 +96,15 @@ priv fn serve_connection(move fd: std.os.Fd, may_push: bool, limits: Limits, sta
     let rx = std.bytes.Bytes.new()
     loop {
         let deadline = std.sys.Clock.now() + limits.request_ms * 1_000_000
-        let .Some((head, end)) = read_head(mut conn, mut rx, deadline)? else { return }
+        let (head, end) = match read_head(mut conn, mut rx, deadline)? {
+            .Whole { head, end } => (head, end),
+            .Unreadable => {
+                conn.keep_alive = false
+                send_reply(mut conn, bad_request(), false)?
+                return
+            }
+            .Gone => return,
+        }
         let incoming = Incoming.new(rx.view_of(), head, end)
         let reply = answer(mut conn, mut incoming, rx.view_of(), head, may_push, limits)
         if incoming.is_broken { return }
@@ -184,26 +192,25 @@ fn take_piece(mut i: Incoming) -> Vec<u8> fails { std.sys.IoError } {
     std.bytes.Bytes.into_vec(move piece)
 }
 
-/// Reads until a whole request has arrived, or `.None` when the machine left, sent something else
-/// or took too long.
-fn read_head(mut conn: Conn, mut rx: std.bytes.Bytes, deadline: u64) -> Option<(http.RequestHead, u64)> needs { Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+/// What arrived. `Gone` means that the machine left or took too long.
+@derive(Copy)
+enum HeadRead { Whole { head: http.RequestHead, end: u64 }, Unreadable, Gone }
+
+/// Reads until the headers of a request have arrived.
+fn read_head(mut conn: Conn, mut rx: std.bytes.Bytes, deadline: u64) -> HeadRead needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let scanned: u64 = 0
     loop {
         match http.next_head(rx.view_of(), mut scanned, http.ConnLimits { max_head: MAX_HEAD, max_headers: 64, max_body: std.u64.MAX }) {
-            .Whole { head, end } => return .Some((head, end)),
-            .Refused { .. } => {
-                conn.keep_alive = false
-                send_reply(mut conn, bad_request(), false)?
-                return .None
-            }
+            .Whole { head, end } => return .Whole { head, end },
+            .Refused { .. } => return .Unreadable,
             .More => {}
         }
-        if !wait(mut conn, .Readable, deadline)? { return .None }
+        if !wait(mut conn, .Readable, deadline)? { return .Gone }
         let n = try { std.sys.Net.recv_upto(conn.fd, mut rx, MAX_HEAD)? } catch {
             std.sys.IoError { kind: .WouldBlock, .. } => continue,
             _ => ?,
         }
-        if n == 0 { return .None }
+        if n == 0 { return .Gone }
     }
 }
 

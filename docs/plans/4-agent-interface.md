@@ -29,7 +29,7 @@ Decided on 2026-12-28, before building started.
 ## Global constraints
 
 - Everything under “Global constraints” in plans 1 to 3 still applies, except that approved requests may delete own images. `DELETE` in the registry stays refused with status 405.
-- **One check:** every change from a command, a tool or the page goes through `change` in `src/manage.blood`. No other code path may change something for them.
+- **One check:** every change from a command, a tool or the page goes through `change` in `src/manage.blood`. No other code path may change something for them. The one exception is setting the owner code: it must also work during an emergency stop, so it does not go through `change` and is in `events.log` instead.
 - **Fail closed:** when the log, the stop or the list of requests cannot be read or written, changes are refused with `CHANGES_NOT_SAFE`. Pulling continues. The one exception is `pause`: it also works when the log cannot be read or written, and says that it could not be logged. An emergency stop that fails on a full disk is worse than a missing line.
 - **Secrets:** the owner code, its hash and the setup link never appear in output, logs or command arguments (S7). The only exception is `owner-link`, whose job is to print the link.
 - **Text from outside:** image labels and descriptions never appear in an answer, the log or the page. Names, tags and checksums are checked before they are stored, and the page escapes them.
@@ -284,9 +284,13 @@ fn change(who: Caller, confirm: str, approval: Option<u64>, plan: || -> Result<E
 
 The page is plain HTML without scripts. It sets the owner code, lifts the emergency stop and sets the change limit. Every answer has `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'`, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`. Forms have at most 4 KiB.
 
+Each page also has `<meta name="referrer" content="strict-origin">`. With the header alone, browsers send `Origin: null` with the page's own forms, and that is refused. With this rule they send the real origin, and never the address with the setup link.
+
+The setup form asks for the code twice, because a typing error would mean a reset. The change limit is in `change-limit.json`. A form for a decision holds the checksum of what the page showed. When that differs from what is true now, the form does nothing and says so.
+
 `owner.json` holds the salt, the hash and the time, with permissions 0600. Codes are compared with `std.crypto.ct_eq`.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -301,8 +305,8 @@ The page is plain HTML without scripts. It sets the owner code, lifts the emerge
 | `lifting and limits are logged` | With the owner as the one who did it |
 | `memory goes back down` | After 20 codes, idle memory is below 50 MB. Measured on GitHub's machines |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `feat: let the owner decide on a local page`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `feat: let the owner decide on a local page`.
 - [ ] **Step 4: Stop.** The owner sets a code, pauses, and lifts the stop.
 
 ## Task 6: `request` and deleting an image

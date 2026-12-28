@@ -54,7 +54,7 @@ target/tinctura keep --limit 30GB --socket ./data/tinctura.sock
 target/tinctura keep --socket ./data/tinctura.sock
 ```
 
-At most 10 changes an hour are possible, and each one is in `changes.log` in the data folder. In an emergency, stop all changes, pushes and cleanup. Pulling continues. To lift the stop, remove `paused.json` from the data folder:
+At most 10 changes an hour are possible, until you set another number on the owner page. Each change is in `changes.log` in the data folder. In an emergency, stop all changes, pushes and cleanup. Pulling continues. Only you can lift the stop, on the owner page:
 
 ```sh
 target/tinctura pause --socket ./data/tinctura.sock
@@ -67,6 +67,20 @@ target/tinctura status --socket ./data/tinctura.sock
 target/tinctura images --socket ./data/tinctura.sock
 target/tinctura explain nginx:1.29 --socket ./data/tinctura.sock
 ```
+
+**The owner page** lifts the emergency stop and sets how many changes an hour are possible. It needs the owner code, which only you know. To set the code, print a link that works once, and open it in a browser on the same computer:
+
+```sh
+target/tinctura owner-link --data ./data
+```
+
+Afterwards, open the page from your own bookmark, `http://127.0.0.1:5001`. **Never enter the code on a page that an agent opened for you,** because it could be a false one. The page is never open to the network. From another device, start a tunnel first, and then use the same link and the same bookmark there:
+
+```sh
+ssh -L 5001:127.0.0.1:5001 SERVER
+```
+
+[Tools](docs/tools.md#the-owner-page) says what to do when you forgot the code, or when the page keeps refusing it.
 
 Cleanup leaves everything from the last hour alone. When only pushed, kept and very new images are left, a push is refused, and k3s fetches new images from the internet itself. Use it only for testing for now. [Errors](docs/errors.md) explains every error code.
 
