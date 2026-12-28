@@ -170,7 +170,11 @@ fn open(up: Upstreams, url: str, ask: Ask) -> http.HttpStream needs { http.Tls, 
         let local = if hop == 0 { up.local } else { up.local_redirects }
         let config = http.StreamConfig { allow_http: local, allow_private_ips: local, max_body_bytes: ask.max_bytes }
         let req = try { new_request(ask.method, to, token)? } catch { _ => fail .Unreachable { cause: "the token cannot be used" } }
-        let s = try { http.HttpStream.open(req.with_timeout(timeout), config)? } catch { e => fail unreachable(e) }
+        let s = try { http.HttpStream.open(req.with_timeout(timeout), config)? } catch { e => {
+            let error = unreachable(e)
+            // The registry itself did answer, so it is not down.
+            fail if hop > 0 && is_down(error) { UpstreamError.Unreachable { cause: "a redirect cannot be followed" } } else { error }
+        } }
         if !s.is_redirect() { return s }
         let location = s.header("location") ?? ""
         http.HttpStream.close(move s)
@@ -194,6 +198,19 @@ fn next_address(from: str, location: str) -> str fails { UpstreamError } {
 
 fn read_all(mut s: http.HttpStream) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { UpstreamError } {
     try { s.read_all_bytes()? } catch { e => fail unreachable(e) }
+}
+
+/// Whether the whole registry should be left alone for a moment. An answer that cannot be used says
+/// something about one image only.
+pub fn is_down(error: UpstreamError) -> bool {
+    match error {
+        .RateLimited => true,
+        .Unreachable { cause } => match cause {
+            "no connection" | "no answer in time" | "the name was not found" | "no safe connection" | "the connection broke" => true,
+            _ => false,
+        },
+        .NotFound | .Refused { .. } => false,
+    }
 }
 
 fn unreachable(e: http.ClientError) -> UpstreamError {
