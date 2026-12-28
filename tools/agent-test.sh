@@ -336,6 +336,10 @@ expect "the same push after the stop" 201 "$(push agent own/app own/moved)"
 changed keep '{"limit":"40GB"}'
 changed restore "{\"number\":$NUMBER}"
 passed "k3s starts a new image while every change is refused"
+# Otherwise k3s pulls its own images during the rounds below, and they look like a change by Tinctura.
+sudo pkill -TERM -x k3s-server || fail "k3s cannot be stopped"
+k3s_stopped() { ! pgrep -x k3s-server; }
+retry 60 k3s_stopped || fail "k3s does not stop"
 
 echo "== Kill during deletes, restores and repairs"
 KINDS=(delete restore repair)
