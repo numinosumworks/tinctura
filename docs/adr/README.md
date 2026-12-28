@@ -15,4 +15,4 @@ The important choices in this project, and why they were made. How and when to w
 | [0009](0009-approve-with-an-owner-code.md) | Approve on a local page with an owner code | Accepted |
 | [0010](0010-the-owner-signs-releases.md) | The owner signs releases with an SSH key | Accepted |
 | [0011](0011-delete-with-an-undo.md) | Delete after a yes in the chat, with an undo | Accepted |
-| [0012](0012-the-owner-uses-sudo.md) | The owner uses sudo instead of a page | Proposed |
+| [0012](0012-the-owner-uses-sudo.md) | The owner uses sudo instead of a page | Accepted |

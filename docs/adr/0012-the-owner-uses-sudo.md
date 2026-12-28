@@ -1,6 +1,6 @@
 # 0012. The owner uses sudo instead of a page
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-28
 
 ## Context
