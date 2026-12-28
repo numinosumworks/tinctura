@@ -26,9 +26,13 @@ pub shareable service Space {
 @derive(std.Eq, Copy)
 pub struct DiskSize { total: u64, free: u64 }
 
-pub shareable service Disk { fn size() -> DiskSize fails { std.sys.IoError }; }
+pub shareable service Disk {
+    fn size() -> DiskSize fails { std.sys.IoError };
+    /// The kind of processor of the computer with this disk, for `report`.
+    fn processor() -> str { UNKNOWN }
+}
 
-/// Asks the program `df`, because Blood has no function for this.
+/// Asks the programs `df` and `uname`, because Blood has no function for this that a server can use.
 pub layer Disk.Df(root: str): Disk needs { std.sys.Process } {
     fn size() -> DiskSize fails { std.sys.IoError } {
         let cmd = std.sys.command("df")
@@ -39,6 +43,14 @@ pub layer Disk.Df(root: str): Disk needs { std.sys.Process } {
             std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
         }
         read_df(text) ?? fail std.sys.IoError { kind: .Invalid, path: "df" }
+    }
+
+    fn processor() -> str {
+        let cmd = std.sys.command("uname")
+        cmd.args = ["-m"]
+        std.sys.timeout(mut cmd, 5_000_000_000)
+        let machine = try { std.sys.Process.run(cmd)?.stdout } catch { std.sys.Nonzero { .. } | std.sys.IoError { .. } => return UNKNOWN }
+        processor_name(machine)
     }
 }
 

@@ -42,9 +42,10 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `OWNER_CODE_SET` | An owner code is set already, so there is no setup link | Nothing to do. If the code is forgotten, do the same as for `OWNER_CODE_DAMAGED` |
 | `OWNER_CODE_WRONG` | Only in the log: somebody entered a wrong owner code. For 5 seconds, no code is accepted | Ask the owner whether it was them. If not, see [the owner page](tools.md#the-owner-page) |
 | `PREVIEW_OUTDATED` | The value `confirm` does not belong to what the change would do now, for example because something else changed in between. Nothing was changed. On the owner page: something changed after the form was shown | Look at the new preview in the answer, and confirm that one. On the owner page, open the page again |
+| `REPORT_NOT_SAVED` | `tinctura report` cannot make its file in the current folder. Or a file with the same name is there already, and it was not changed | Run it again, in a folder where you can write |
 | `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time. For `owner-link`: no server uses the data folder, so there is no setup link | Start `tinctura serve`, or give the path of its socket with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder | Stop the other one first |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `keep`, `pause`, `owner-link` or `serve` |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `pause`, `owner-link` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
 
 ## From `tinctura doctor`

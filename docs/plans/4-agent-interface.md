@@ -373,7 +373,7 @@ The server checks all stored data once a day, one file at a time and at most 50 
 
 The report has the version, processor, sizes and counts, the `doctor` result and the newest 200 events. It takes only the fields time, event, code and about from each event. Every name, address and path becomes a word such as `image-1`, the same one each time. The command writes `tinctura-report-<time>.json` with permissions 0600 into the current folder, and the tool returns the same text. Nothing is sent. The answer says that the owner must see the exact text before anyone sends it.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -382,8 +382,8 @@ The report has the version, processor, sizes and counts, the `doctor` result and
 | `names when the owner wants them` | `--with-names` has names, and still no address or secret |
 | `an existing file stays` | The command never overwrites one |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Run the tests and commit** as `feat: collect a fault in one file`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Run the tests and commit** as `feat: collect a fault in one file`.
 
 ## Task 9: The MCP server
 
