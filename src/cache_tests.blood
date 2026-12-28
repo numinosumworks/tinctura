@@ -586,3 +586,61 @@ test "an image waits only once to be looked at" {
     assert fills.try_recv()?.image == Digest.of("b")
     assert fills.try_recv().is_err()
 }
+
+fn ask_checksum(name: str, d: Digest) -> Reply needs { Site } {
+    Site.answer(Request { method: .Get, path: "/v2/$name/manifests/${d.to_text()}", ns: .None, range: .None })
+}
+
+test "a cached name needs its own image" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        let fake = new_fake([])
+        defer free_fake(move fake)
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live("/data"), Catalog.Files("/data"), Site.Cache("/data") } {
+            Catalog.add(CACHED, .Some("1"), save_version("/data", "v1")?)?
+            let index = Digest.of(index_of("v1"))
+            // It is stored, but upstream has no such image.
+            for name in ["library/other", "someone/app"] {
+                let reply = ask_checksum(name, index)
+                assert reply.status == 404 && has_code(reply, "IMAGE_NOT_FOUND")
+            }
+            assert asked(fake) == 2 && records("/data")?.len() == 1
+            // Now it has.
+            std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f => f.tags.insert(index.to_text(), index.clone()) }
+            assert ask_checksum("library/other", index).status == 200
+            assert asked(fake) == 3 && records("/data")?.len() == 2
+            // From here on it is known.
+            assert ask_checksum("library/other", index).status == 200 && asked(fake) == 3
+            // An answer about something else does not count.
+            std.sync.Shared.with_mutex<Fake, ()>(fake) { mut f => f.tags.insert(index.to_text(), Digest.of("else")) }
+            assert ask_checksum("library/third", index).status != 200 && records("/data")?.len() == 2
+        }
+    }
+}
+
+test "a known image by checksum stays offline" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        let fake = new_fake([])
+        defer free_fake(move fake)
+        break_upstream(fake, .Some(.Unreachable { cause: "offline" }))
+        let index = save_version("/data", "v1")?
+        set_tag("/data", CACHED, "1", index)?
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live("/data"), Catalog.Files("/data"), Site.Cache("/data") } {
+            Catalog.load()
+            for d in [index.clone(), manifest_of("v1", "amd64"), manifest_of("v1", "arm64")] { assert ask_checksum("library/app", d).status == 200 }
+            assert asked(fake) == 0
+        }
+    }
+}
+
+test "an unknown name offline" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live } {
+        let fake = new_fake([])
+        defer free_fake(move fake)
+        break_upstream(fake, .Some(.Unreachable { cause: "offline" }))
+        provide { Registry.False(fake.share()), Space.Endless, Downloads.Live("/data"), Catalog.Files("/data"), Site.Cache("/data") } {
+            Catalog.add(CACHED, .Some("1"), save_version("/data", "v1")?)?
+            assert has_code(ask_checksum("library/other", manifest_of("v1", "amd64")), "UPSTREAM_UNREACHABLE")
+            assert records("/data")?.len() == 1
+        }
+    }
+}

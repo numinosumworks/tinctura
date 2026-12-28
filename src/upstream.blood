@@ -7,7 +7,8 @@ pub enum UpstreamError { NotFound, RateLimited, Unreachable { cause: str }, Refu
 
 /// Fetches from the registry that an image comes from.
 pub shareable service Registry {
-    /// The checksum that `tag` points to now.
+    /// The checksum that `tag` points to now. `tag` can also be a checksum, to ask whether the
+    /// registry has that image.
     fn digest_of(name: ImageName, tag: str) -> Digest fails { UpstreamError };
     /// A manifest of at most 4 MiB. Its checksum is not checked yet.
     fn manifest(name: ImageName, d: Digest) -> Vec<u8> fails { UpstreamError };

@@ -56,7 +56,7 @@ pub layer Site.Cache(root: str): Site needs { Registry, Downloads, Catalog, Spac
                 .Tag { name, tag } => tag_reply(root, state, fills, flights, image_name(name, req.ns)?, tag)?,
                 .Manifest { name, digest } => {
                     let image = image_name(name, req.ns)?
-                    let fetched = try need_manifest(root, flights, image, digest)
+                    let fetched = try need_own_manifest(root, flights, image, digest)
                     if fetched is .Err(error) { return report("${image.stored()}@${digest.to_text()}", error) }
                     image_reply(root, state, fills, image, "${image.stored()}@${digest.to_text()}", digest)?
                 }
@@ -223,6 +223,25 @@ fn need_manifest(root: str, flights: std.sync.SingleFlight<str, (), FetchError>,
         std.tasks.Cancelled { .. } => fail .Upstream { error: .Unreachable { cause: "Tinctura stops" } },
     }
     result?
+}
+
+/// Makes sure that the manifest `d` is in the store, and that it belongs to `name`. When only another
+/// image brought it here, upstream must confirm it.
+fn need_own_manifest(root: str, flights: std.sync.SingleFlight<str, (), FetchError>, name: ImageName, d: Digest) needs { Registry, Catalog, Space, std.sys.Fs, std.sys.Random } fails { FetchError } {
+    // Damaged data never becomes an image, and the machine is told that it is damaged.
+    if !Catalog.has(name.stored(), d) && is_manifest(root, d) {
+        let found = try { Registry.digest_of(name, d.to_text())? } catch { error => fail .Upstream { error } }
+        if found != d { fail .Damaged }
+    }
+    need_manifest(root, flights, name, d)?
+}
+
+/// Whether `d` is stored, whole and a manifest.
+fn is_manifest(root: str, d: Digest) -> bool needs { std.sys.Fs } {
+    try {
+        let _ = stored_references(root, d)?
+        true
+    } catch { std.sys.IoError { .. } | NotStored { .. } | BadManifest { .. } => false }
 }
 
 fn fetch_manifest(root: str, name: ImageName, d: Digest) needs { Registry, Space, std.sys.Fs, std.sys.Random } fails { FetchError } {
