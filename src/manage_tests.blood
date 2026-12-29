@@ -624,7 +624,7 @@ test "only an administrator lifts the stop" {
             for uid in [1u32, 501, 1000, 65534, std.u32.MAX] { for user in ["root", "owner", "0", "tinctura"] {
                 let who = Caller { uid, user: user.clone() }
                 assert is_only_for_owner(Manage.call(who, ToolCall { tool: "resume" }), "resume")
-                for tool in "resume limit pause lift unpause status images explain doctor report keep delete restore owner".split(" ") {
+                for tool in "resume limit pause lift unpause status images explain doctor report keep delete undo restore owner".split(" ") {
                     for args in ["", "{}", "{\"off\":true}", "{\"uid\":0}", "{\"user\":\"root\"}", "{\"changes_an_hour\":100}"] { let _ = Manage.call(who, ToolCall { tool: tool.clone(), args: args.clone(), confirm: "x" }) }
                 }
                 assert text_of("/data/paused.json") == stop

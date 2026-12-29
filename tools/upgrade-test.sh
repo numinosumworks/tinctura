@@ -79,14 +79,16 @@ contents() {
     curl -fsS "http://$address/v2/library/app/manifests/v3" | sha256sum
     tinctura status --json | grep -oE '"(cached|pushed|kept|count|change_limit)":[0-9]+'
     tinctura images --find app:v3 --json | grep -o '"kept":[a-z]*' || true
-    tinctura restore --json | grep -o 'own/gone' | sort -u
+    tinctura undo --json | grep -o 'own/gone' | sort -u
 }
 same() { contents > $work/after || failed "$1: cannot read the images"; diff $work/before $work/after || failed "$1: something is missing"; }
 # went_back NAME CAUSE: the upgrade is refused by itself within two minutes, and `status` says why.
 went_back() {
     local said
     SECONDS=0
-    if said=$(tinctura upgrade 2>&1); then failed "$1 was accepted: $said"; fi
+    local code=0
+    said=$(tinctura upgrade 2>&1) || code=$?
+    [ $code = 2 ] || failed "$1 ended with $code: $said"
     [ $SECONDS -le 120 ] || failed "$1 took $SECONDS seconds"
     [[ $said == *'"code":"UPGRADE_UNDONE"'*"$2"* ]] || failed "$1 gave: $said"
     is_running 1.0.0 || failed "$1: the old version does not run"
@@ -98,7 +100,9 @@ refused() {
     local code=$1 name=$2 before said
     shift 2
     before=$(readlink /opt/tinctura/current; systemctl show -p MainPID tinctura)
-    if said=$("$@" 2>&1); then failed "$name was accepted: $said"; fi
+    local status=0
+    said=$("$@" 2>&1) || status=$?
+    [ $status = 2 ] || failed "$name ended with $status: $said"
     [[ $said == *"\"code\":\"$code\""* ]] || failed "$name gave: $said"
     [ "$before" = "$(readlink /opt/tinctura/current; systemctl show -p MainPID tinctura)" ] || failed "$name changed something"
     passed "$name: $code"
@@ -118,6 +122,7 @@ refused NOTHING_BEFORE 'a rollback without an upgrade' tinctura rollback
 refused DOWNLOAD_FAILED 'no release' tinctura upgrade
 release 1.1.0 $place/new
 [[ $(tinctura upgrade --check) == 'Version 1.1.0 is available'* ]] || failed 'the check does not see the new version'
+[[ $(tinctura upgrade --check --json) == '{"v":1,"ok":true,"text":"Version 1.1.0 is available'* ]] || failed 'the check with --json'
 tinctura pause > /dev/null
 refused CHANGES_PAUSED 'an upgrade during the emergency stop' tinctura upgrade
 tinctura resume > /dev/null

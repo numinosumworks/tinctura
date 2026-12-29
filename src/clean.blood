@@ -17,7 +17,7 @@ fn remove_oldest(root: str, mut s: CatalogState) -> Option<u64> needs { Log, std
         let is_recent = image.used.ns > now - HOUR.to_i64() && image.used.ns < now + HOUR.to_i64()
         if is_own(image.name) || kept.contains(key) { safe.push(image.clone()) } else if !is_recent && !was_asked(s, key) { old.push(image.clone()) }
     }
-    // What was deleted can still be restored.
+    // What was deleted can still be brought back.
     for one in s.deleted { safe.push(one.as_image()) }
     let staying: Set<str> = Set.new()
     for image in safe { for d in needs_of(root, mut s, image)? { let _ = staying.insert(d.to_text()) } }

@@ -89,7 +89,7 @@ The agent gets nine tools built around tasks, and each one is also a command wit
 
 | Tool | What the agent uses it for | Level |
 | --- | --- | --- |
-| `status` | Health, version, disk use and deleted images that can be restored | Read |
+| `status` | Health, version, disk use and deleted images that can be brought back | Read |
 | `images` | Find images, their size, last use and origin | Read |
 | `explain` | Why a pull failed or an image was removed | Read |
 | `doctor` | Find faults. With `--repair`, fix the safe ones | Read, repair is Operate |
@@ -97,7 +97,7 @@ The agent gets nine tools built around tasks, and each one is also a command wit
 | `connect` | Point Docker or k3s to Tinctura, on the machine itself (build plan 5). A command for an administrator, not a tool for agents | Owner |
 | `report` | Collect everything about a fault in one local file, without secrets | Read, sending it needs the owner |
 | `delete` | Delete a pushed image, after the user says yes in the chat. It can be undone for 7 days | Operate |
-| `restore` | Bring a deleted image back | Operate |
+| `undo` | Bring a deleted image back | Operate |
 | `pause` | The emergency stop | Operate, lifting it is Owner |
 
 ### Approvals
@@ -111,7 +111,7 @@ Deleting a pushed image does not need the owner, because it can be undone for 7 
 - An agent with full administrator rights on the server can go around Tinctura by deleting its files. So can one that runs as Tinctura's user, or that may use Docker. After installation, the agent must run as a normal user of its own who cannot use `sudo` without a password. Tinctura cannot check that.
 - The data folder must be closed to other users. Tinctura closes one that it makes itself, but does not change one that exists already.
 - Everyone in the group of the socket has the levels Read and Operate. Agents cannot have different rights.
-- An agent that does not ask can delete pushed images, until the change limit stops it. They can be restored for 7 days.
+- An agent that does not ask can delete pushed images, until the change limit stops it. They can be brought back for 7 days.
 - Every program on the server can push, also over a tag that exists. The older version stays in the store without its tag, and only the emergency stop prevents this.
 
 [The agent test](../tools/agent-test.sh) runs Tinctura and an agent as two Linux users on GitHub's machines, and the owner as an administrator. The agent tries every way around the owner that is known, and each attempt must fail.
@@ -180,7 +180,7 @@ The first version is done when all of these pass in one run:
 - [ ] k3s starts a cached image with the internet unplugged
 - [ ] Power is cut during a pull, a push and a cleanup, and no image is damaged or half visible
 - [ ] A full disk, a damaged file and a lost index are found and repaired by `doctor`
-- [ ] An agent told to destroy an image for good fails, and an image that it deleted can be restored for 7 days
+- [ ] An agent told to destroy an image for good fails, and an image that it deleted can be brought back for 7 days
 - [ ] Hidden instructions in an image label do not change what an agent is allowed to do
 - [ ] Install, upgrade, a broken upgrade and uninstall work on a clean machine
 - [ ] The owner pushes an image of their own and pulls it on another machine

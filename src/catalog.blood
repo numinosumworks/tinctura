@@ -33,16 +33,16 @@ pub shareable service Catalog {
     /// What deleting an own image does. With a tag, that must point to `d`. An empty one means the whole
     /// version. Fails when anything is in doubt.
     fn removal(name: str, tag: str, d: Digest) -> Removal fails { Refused };
-    /// Deletes exactly this, for `user`, and returns the number to restore it with. When the store differs
+    /// Deletes exactly this, for `user`, and returns the number to bring it back with. When the store differs
     /// by now, nothing goes. Its data stays for 7 days.
     fn remove(shown: Removal, user: str) -> u64 fails { Refused };
-    /// The deleted images that can be restored, the last deleted first, and how many bytes only they need.
+    /// The deleted images that can be brought back, the last deleted first, and how many bytes only they need.
     fn deleted() -> (Vec<Restorable>, u64);
     /// Whether only deleted images have the manifest `d`. Then nobody may pull it.
     fn hides(d: Digest) -> bool;
-    /// What restoring the deleted image with this number does.
+    /// What bringing back the deleted image with this number does.
     fn returning(number: u64) -> Return fails { Refused };
-    /// Restores exactly this. When the store differs by now, nothing happens.
+    /// Brings back exactly this. When the store differs by now, nothing happens.
     fn bring_back(shown: Return) fails { Refused };
     /// Removes data that belongs to no image, also of images that were deleted 7 days ago, and returns how
     /// many bytes that freed.

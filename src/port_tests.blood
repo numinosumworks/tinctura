@@ -1,0 +1,19 @@
+namespace tinctura
+
+test "which line of the system names the port" {
+    let line = "   0: 0100007F:1388 00000000:0000 0A 00000000:00000000 00:00000000 00000000   997        0 48213 1 0000000000000000 100 0 0 10 0"
+    assert listening_socket(line, 5000) == .Some("48213") && listening_socket(line, 5001).is_none()
+    // A connection is not a program that listens.
+    assert listening_socket(line.replace(" 0A ", " 01 "), 5000).is_none()
+    assert listening_socket("   0: 00000000000000000000000000000000:1388 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 7 1", 5000) == .Some("7")
+    for strange in ["", "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode", "0: x 0 0A 0 0 0 0 0 1"] { assert listening_socket(strange, 5000).is_none() }
+}
+
+test "a used port and a wrong address have different codes" {
+    provide { std.sys.MemFs } {
+        let address = std.sys.SocketAddr.localhost(5000)
+        let used = listen_refusal(address, std.sys.IoKind.Other { code: std.os.EADDRINUSE })
+        assert used.code == "PORT_IN_USE" && used.cause.contains("5000") && used.next[0].action.contains("ss -ltnp")
+        assert listen_refusal(address, std.sys.IoKind.Other { code: std.os.EADDRNOTAVAIL }).code == "CANNOT_LISTEN"
+    }
+}

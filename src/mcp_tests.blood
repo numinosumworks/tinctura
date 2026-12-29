@@ -142,7 +142,7 @@ fn answers_of(root: str, tool: mcp.Tool, by_agent: bool) -> Vec<(u8, str)> needs
     let found: Vec<(u8, str)> = []
     for example in examples_of(tool)? {
         // While any image is damaged, nobody can say what a delete would do or bring it back.
-        if tool.name == "delete" || tool.name == "restore" { let _ = save_version(root, "v3")? }
+        if tool.name == "delete" || tool.name == "undo" { let _ = save_version(root, "v3")? }
         let answers = with_checked_tools(root, { path =>
             let answers: Vec<(u8, str)> = []
             let ask = example.encode()
@@ -188,7 +188,7 @@ test "commands and tools answer the same" {
             let refused = agent_call("/tmp/tinctura-none", tool.name, args.encode())?
             assert has_error(refused, "SERVER_NOT_RUNNING") && refused == run_json(tool.name, "/tmp/tinctura-none", options_of(tool, args)?)?
         } }
-        assert changed == ["doctor", "keep", "keep", "keep", "delete", "restore", "pause"]
+        assert changed == ["doctor", "keep", "keep", "keep", "delete", "undo", "pause"]
     }
 }
 

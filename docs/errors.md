@@ -6,8 +6,8 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 
 | Code | Cause | Repair |
 |---|---|---|
-| `DISK_LIMIT_REACHED` | The store is full, and only pushed images, kept images, deleted images that can still be restored and images used in the last hour are left. Or the new data is larger than the whole limit. Everything stored still works | Raise the limit with `tinctura keep --limit`, or keep fewer images |
-| `IMAGE_NOT_FOUND` | Neither the store nor the upstream registry has the image. Private images also give this. For `tinctura restore`: no deleted image has this number, or its 7 days are over | Check the name and tag. `tinctura restore` lists the numbers |
+| `DISK_LIMIT_REACHED` | The store is full, and only pushed images, kept images, deleted images that can still be brought back and images used in the last hour are left. Or the new data is larger than the whole limit. Everything stored still works | Raise the limit with `tinctura keep --limit`, or keep fewer images |
+| `IMAGE_NOT_FOUND` | Neither the store nor the upstream registry has the image. Private images also give this. For `tinctura undo`: no deleted image has this number, or its 7 days are over | Check the name and tag. `tinctura undo` lists the numbers |
 | `INVALID_NAME` | The request is not a valid registry request | Check the name |
 | `INVALID_RANGE` | A machine asked for a part of a layer that does not exist | Pull again |
 | `CHANGES_PAUSED` | The emergency stop is on, so pushes and changes are refused and cleanup waits. Pulling continues. A `paused.json` that cannot be read counts as a stop | The owner lifts it with [`sudo tinctura resume`](tools.md#resume) |
@@ -24,18 +24,19 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `UPSTREAM_RATE_LIMITED` | The upstream registry allows no more downloads for now. Images in the store still work | Wait, then try again |
 | `UPSTREAM_UNREACHABLE` | The upstream registry cannot be reached, or gave an answer that Tinctura cannot use. Images in the store still work | Check the internet connection, then try again |
 | `PUSH_NOT_ALLOWED` | A push arrived through the network, or from a web page | Push on the server itself, to `127.0.0.1` with the same port |
-| `STORE_FAILED` | The store cannot be read or written, for example because the disk is full. With the log line `delete not finished`, a delete or a restore waits for the next start, push, delete or restore | Check the free space, then run `tinctura doctor` |
+| `STORE_FAILED` | The store cannot be read or written, for example because the disk is full. With the log line `delete not finished`, a delete or an undo waits for the next start, push, delete or undo | Check the free space, then run `tinctura doctor` |
 
 ## From commands
 
 | Code | Cause | Repair |
 |---|---|---|
 | `APPROVAL_NEEDED` | Only the owner can lift the emergency stop or set the change limit, as an administrator of the server | Tell the owner the command in `next`, such as `sudo tinctura resume`. An agent never runs it itself |
-| `CANNOT_LISTEN` | The address does not belong to this computer, or another program uses the port. With `--wait SECONDS`, as in the service, Tinctura first waits so long for an address that the computer does not have yet. For the socket: another server uses it, something else has that name, or the path is longer than about 90 characters | Choose another address with `--listen`, or another path with `--socket` |
+| `CANNOT_LISTEN` | The address does not belong to this computer, or the port is one that only an administrator may use. With `--wait SECONDS`, as in the service, Tinctura first waits so long for an address that the computer does not have yet. For the socket: another server uses it, something else has that name, or the path is longer than about 90 characters | Choose another address with `--listen`, or another path with `--socket` |
+| `PORT_IN_USE` | Another program uses the port. `cause` names it when this user may see it | Stop that program, or choose another port with `--listen` |
 | `CHANGES_NOT_SAFE` | The file `changes.log` in the data folder cannot be read or written, so nothing was changed. For a delete, it can also mean that something in the store cannot be read, so nobody can say what other images need. Pulling, pushing and cleanup continue. `tinctura pause` is the exception: it still works, and says that it could not be logged. The owner cannot lift the stop until the log works again | Check the free space and who owns the file. For a delete, run `tinctura doctor`. Tell the owner |
 | `CHANGE_LIMIT_DAMAGED` | The file `change-limit.json` in the data folder cannot be read, so tools can make 10 changes in an hour | The owner sets the change limit again with `sudo tinctura limit NUMBER`. If that fails, remove `change-limit.json` from the data folder first |
 | `CHANGE_LIMIT_REACHED` | Tools made as many changes in the last hour as the owner allows. Without another choice, these are 10. A time in the log up to an hour in the future also counts. A later one does not, because the clock was wrong then | Wait until the time in `until` |
-| `DELETED_ENTRY_DAMAGED` | A file in the folder `deleted` of the data folder cannot be read. It belongs to a deleted image, and nobody can say which data that image needs. So no data is removed, not even by cleanup, until this is solved. Nothing is lost, and pulling, pushing, deleting and restoring other images continue. This code is also in the log | The owner looks at the file that `tinctura status` names, and restores it from a backup. Without a backup, the owner moves it out of the data folder. Then that image cannot be restored any more. Start Tinctura again afterwards |
+| `DELETED_ENTRY_DAMAGED` | A file in the folder `deleted` of the data folder cannot be read. It belongs to a deleted image, and nobody can say which data that image needs. So no data is removed, not even by cleanup, until this is solved. Nothing is lost, and pulling, pushing, deleting and bringing back other images continue. This code is also in the log | The owner looks at the file that `tinctura status` names, and restores it from a backup. Without a backup, the owner moves it out of the data folder. Then that image cannot be restored any more. Start Tinctura again afterwards |
 | `DATA_UNREADABLE` | The data folder cannot be read or changed. After `tinctura pause`, this means that the stop is not on | Check that the folder exists and belongs to Tinctura's user |
 | `KEEP_LIST_DAMAGED` | The file `keep.json` in the data folder cannot be read. Until it can, no image is removed. This code is also in the log | Move `keep.json` out of the data folder and set the kept images again |
 | `NOT_ALLOWED` | This user may not open the socket of the server | The owner adds the user to the group of the socket |
@@ -44,7 +45,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `REPORT_NOT_SAVED` | `tinctura report` cannot make its file in the current folder. Or a file with the same name is there already, and it was not changed | Run it again, in a folder where you can write |
 | `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time. | Start `tinctura serve`, or give the path of its socket with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder | Stop the other one first |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `restore`, `pause`, `resume`, `limit`, `mcp` or `serve` |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `undo`, `pause`, `resume`, `limit`, `install`, `upgrade`, `rollback`, `mcp` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
 
 ## From `tinctura doctor`
@@ -52,10 +53,10 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | Code | Cause | Repair |
 |---|---|---|
 | `CHECKSUM_MISMATCH` | Stored data is damaged. In the log or when pulling, it can also mean that a download arrived damaged. When pushing, it means that the data does not have the promised checksum, or that a part of the image is stored but damaged, and the image was not stored | `tinctura doctor --repair`, then pull or push again |
-| `BLOB_MISSING` | A tag points to data that is not stored. With the log line `restore not finished`, a part of a deleted image was lost | Pull the image again |
+| `BLOB_MISSING` | A tag points to data that is not stored. With the log line `undo not finished`, a part of a deleted image was lost | Pull the image again |
 | `BLOB_UNREADABLE` | Stored data cannot be read | Check the disk |
 | `FOLDER_UNREADABLE` | A folder in the store cannot be read | Check the disk and who owns the folder |
-| `IMAGE_INCOMPLETE` | A pushed image needs data that is damaged or missing. Tinctura cannot fetch it, because only you have it. A deleted image like that cannot be restored | Push the image again |
+| `IMAGE_INCOMPLETE` | A pushed image needs data that is damaged or missing. Tinctura cannot fetch it, because only you have it. A deleted image like that cannot be brought back | Push the image again |
 | `REPAIR_STOPPED` | The same fault came back for the third time in an hour, so it is not repaired again | Run `tinctura report`. The disk or the memory may be failing. An hour later, Tinctura tries again |
 | `TAG_DAMAGED` | A tag cannot be read | Pull the image again |
 | `UPLOAD_LEFTOVER` | A save never finished, and nobody used it for an hour | `tinctura doctor --repair`. `tinctura serve` also removes it when it starts |

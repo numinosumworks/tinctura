@@ -90,7 +90,8 @@ sed "s|^PATH=.*|PATH=$work/few|" "$work/install.sh" > "$work/few.sh"
 refused TOOL_MISSING 'no ssh-keygen' /bin/sh "$work/few.sh"
 python3 -m http.server 5000 --bind 127.0.0.1 > /dev/null 2>&1 & other=$!
 for _ in $(seq 50); do ! curl -s -o /dev/null http://127.0.0.1:5000/ || break; sleep 0.1; done
-refused CANNOT_LISTEN 'port in use' install
+refused PORT_IN_USE 'port in use' install
+case $(install 2>&1 || true) in *'The program '*python3*'uses port 5000'*) ;; *) failed 'the answer does not name the program that uses the port' ;; esac
 kill $other; wait $other 2> /dev/null || true
 refused CANNOT_LISTEN 'an address of another computer' install --listen 203.0.113.7:5000
 refused WRONG_USE 'a port only for administrators' install --listen 127.0.0.1:80
@@ -190,6 +191,9 @@ passed 'locked in'
 runs_as() { setpriv --reuid=65534 --regid=65534 "$@"; }
 ! runs_as --clear-groups tinctura status > /dev/null 2>&1 || failed 'everyone may use the socket'
 runs_as --groups="$(getent group tinctura | cut -d: -f3)" tinctura status > /dev/null || failed 'the group may not use the socket'
+for place in /var/lib/tinctura /var/lib/tinctura/changes.log /var/lib/tinctura/blobs; do
+    ! runs_as --groups="$(getent group tinctura | cut -d: -f3)" ls "$place" > /dev/null 2>&1 || failed "the group can read $place"
+done
 passed 'the socket is for its group'
 
 # Only at home.

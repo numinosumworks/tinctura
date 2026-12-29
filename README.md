@@ -10,7 +10,7 @@
 
 A small container registry for homelabs, built for AI agents to install, run and repair. Written in [Blood](https://blood-lang.org).
 
-> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. It stays under a disk limit. You can choose which images always stay. The cleanup is tested on a real, full disk. An agent can look after it with a few tools, and only you can lift the emergency stop. A deleted image can be restored for 7 days. Next is installing it with one command.
+> **Status: early development.** There is nothing to install yet. Pulling images through Tinctura works, also without internet, and so does pushing your own. It stays under a disk limit. You can choose which images always stay. The cleanup is tested on a real, full disk. An agent can look after it with a few tools, and only you can lift the emergency stop. A deleted image can be brought back for 7 days. Next is installing it with one command.
 
 ## What it will do
 
@@ -38,7 +38,7 @@ It checks the owner's signature before anything runs, and asks nothing. Only the
 curl -fsSL https://github.com/numinosumworks/tinctura/releases/latest/download/install.sh | sudo sh -s -- --listen 192.168.1.5:5000
 ```
 
-Run the same command again to change the address. Images are in `/var/lib/tinctura`, or in the folder you choose with `--data` at the first installation. Your agent must run as a user without `sudo`, who is in the group `tinctura`.
+With more than one machine in a cluster, choose this, because `127.0.0.1` is a different machine for each of them. Run the same command again to change the address. Images are in `/var/lib/tinctura`, or in the folder you choose with `--data` at the first installation. Your agent must run as a user without `sudo`, who is in the group `tinctura`.
 
 Tinctura starts with the server and comes back after a crash. After the third crash in an hour it stays off, and `systemctl status tinctura` says why. Then solve the cause, and start it again:
 
@@ -115,11 +115,11 @@ Cleanup never removes images that you pushed. You or an agent can delete one. Th
 target/tinctura delete own/app:1 --socket ./data/tinctura.sock
 ```
 
-**A delete can be undone for 7 days.** The image is gone at once, but its data stays on the disk until then. Without a number, this lists what can be restored:
+**A delete can be undone for 7 days.** The image is gone at once, but its data stays on the disk until then. Without a number, this lists what can be brought back:
 
 ```sh
-target/tinctura restore --socket ./data/tinctura.sock
-target/tinctura restore 1 --socket ./data/tinctura.sock
+target/tinctura undo --socket ./data/tinctura.sock
+target/tinctura undo 1 --socket ./data/tinctura.sock
 ```
 
 **An agent must ask you first.** Tinctura tells it to show you what goes, to warn you, and to wait for your yes in the chat. Tinctura itself cannot check that it did. After 7 days, the image is gone for good.
@@ -172,7 +172,7 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 - **An agent with administrator rights on the server can go around Tinctura.** So can one that runs as Tinctura's user. [Give it its own user](#give-an-agent-access).
 - **All agents have the same rights.** Everyone in the group of the socket can use every tool.
 - **An agent can replace an image that you pushed.** Every program on the server can push, also to a tag that exists. That needs no approval, and only the emergency stop prevents it. The older version stays, without its tag.
-- **An agent that does not ask can delete images that you pushed.** You can restore them for 7 days. `tinctura status` shows how many there are.
+- **An agent that does not ask can delete images that you pushed.** You can bring them back for 7 days. `tinctura status` shows how many there are.
 
 ## Size
 

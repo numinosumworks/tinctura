@@ -63,7 +63,7 @@ priv fn upgrade_service_text() -> str {
 /// Reads `[--check] [--version V] [--file PATH]`.
 priv fn upgrade_options(args: [str]) -> UpgradeOptions fails { Refused } {
     let options = UpgradeOptions {}
-    let wrong = stopped("WRONG_USE", "Use: tinctura upgrade [--check] [--version 1.2.3] [--file ARCHIVE]", "sudo tinctura upgrade")
+    let wrong = stopped("WRONG_USE", "Use: tinctura upgrade [--check] [--version 1.2.3] [--file ARCHIVE] [--json]", "sudo tinctura upgrade")
     let at: u64 = 0
     while at < args.len() {
         if args[at] == "--check" && !options.check {
@@ -113,6 +113,10 @@ priv fn archive_kind(machine: str, cpuinfo: str) -> Option<str> {
     .Some("$kind-older")
 }
 
+/// What `--json` answers when it worked.
+@derive(std.Json)
+struct Said { v: u64, ok: bool, text: str }
+
 /// Runs `tinctura upgrade` and returns the exit status and what to print.
 pub fn upgrade(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } { if args.len() == 1 && args[0] == "--apply" { apply_upgrade() } else { administer(args, false) } }
 
@@ -120,12 +124,16 @@ pub fn upgrade(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, st
 pub fn rollback(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer(args, true) }
 
 /// Only an administrator can change the system, and only one at a time.
-fn administer(args: [str], is_back: bool) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn administer(all: [str], is_back: bool) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     try {
         if std.os.current_euid() != .Some(0) { fail stopped("NOT_ADMINISTRATOR", "Only an administrator can do this", "run the command with sudo") }
         let .Some(lock) = std.sys.Fs.try_lock_path("/run/tinctura-administrator")? else { fail stopped("UPGRADE_RUNNING", "Another command is changing Tinctura now", "wait until it is done") }
         defer lock.release()
-        if is_back { go_back(args)? } else { go_forward(args)? }
+        let args: Vec<str> = []
+        let json = false
+        for one in all { if one == "--json" { json = true } else { args.push(one.clone()) } }
+        let (code, text) = if is_back { go_back(args)? } else { go_forward(args)? }
+        (code, if code == 0 && json { std.json.encode(Said { v: 1, ok: true, text }) } else { text })
     } catch {
         Refused { code, cause, next, .. } => (2, std.json.encode(Failure { v: 1, ok: false, code, cause, next })),
         std.sys.IoError { path, .. } => (2, failure("INSTALL_STOPPED", "Cannot read or change $path", Step { action: "check the disk, then try again", needs: "owner" })),
@@ -149,7 +157,7 @@ fn go_forward(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std
 }
 
 fn go_back(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
-    if !args.is_empty() { fail stopped("WRONG_USE", "Use: tinctura rollback", "sudo tinctura rollback") }
+    if !args.is_empty() { fail stopped("WRONG_USE", "Use: tinctura rollback [--json]", "sudo tinctura rollback") }
     let installed = ready_for_change(true)?
     if installed.before == "" { fail stopped("NOTHING_BEFORE", "There is no version to go back to", "sudo tinctura upgrade --version V, for a version that you choose") }
     run_upgrade(installed, installed.before, true)?
@@ -256,7 +264,7 @@ fn run_upgrade(installed: Installed, to: str, is_back: bool) -> (u8, str) needs 
     wait_for_upgrade()?
     let result = read_result() ?? fail stopped("INSTALL_STOPPED", "$RESULT_FILE cannot be read", "tinctura status")
     if result.ok { return (0, "Tinctura $to is running now${if is_back { "" } else { ". To go back: sudo tinctura rollback" }}") }
-    (1, failure("UPGRADE_UNDONE", undone_text(result), Step { action: "tinctura report", needs: "read" }))
+    (2, failure("UPGRADE_UNDONE", undone_text(result), Step { action: "tinctura report", needs: "read" }))
 }
 
 fn undone_text(r: UpgradeResult) -> str { "Version ${r.to} ${r.cause}, so version ${r.from} is running again" }
@@ -287,11 +295,11 @@ fn upgrade_undone() -> Option<Stopped> needs { std.sys.Fs } {
 }
 
 /// Does the upgrade, or ends one that was interrupted. Runs as a service, with the program from before.
-/// Status 1 lets systemd start it again.
+/// Status 2 lets systemd start it again.
 fn apply_upgrade() -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         if std.os.current_euid() != .Some(0) { fail stopped("NOT_ADMINISTRATOR", "Only an administrator can do this", "run the command with sudo") }
-        if !std.sys.Fs.exists(UPGRADE_FILE)? { return (0, "{\"ok\":true}") }
+        if !std.sys.Fs.exists(UPGRADE_FILE)? { return (0, "{\"v\":1,\"ok\":true}") }
         let .Ok(u) = try std.json.decode<Upgrade>(std.sys.Fs.read_text(UPGRADE_FILE) ?? "") else { fail stopped("INSTALL_DAMAGED", "$UPGRADE_FILE cannot be read", "restore it from a backup") }
         let .Some(installed) = read_installed()? else { fail stopped("INSTALL_DAMAGED", "$PROGRAMS/installed.json is missing", "restore it from a backup") }
         if installed.version == u.to {
@@ -307,10 +315,10 @@ fn apply_upgrade() -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Uni
             }
             if problem is .Some(cause) { undo_upgrade(u, installed, cause)? } else { finish_upgrade(u, installed)? }
         }
-        (0, "{\"ok\":true}")
+        (0, "{\"v\":1,\"ok\":true}")
     } catch {
-        Refused { code, cause, next, .. } => (1, std.json.encode(Failure { v: 1, ok: false, code, cause, next })),
-        std.sys.IoError { path, .. } => (1, failure("INSTALL_STOPPED", "Cannot read or change $path", Step { action: "check the disk", needs: "owner" })),
+        Refused { code, cause, next, .. } => (2, std.json.encode(Failure { v: 1, ok: false, code, cause, next })),
+        std.sys.IoError { path, .. } => (2, failure("INSTALL_STOPPED", "Cannot read or change $path", Step { action: "check the disk", needs: "owner" })),
     }
 }
 

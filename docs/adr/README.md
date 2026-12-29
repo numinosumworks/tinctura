@@ -14,7 +14,10 @@ The important choices in this project, and why they were made. How and when to w
 | [0008](0008-reach-management-through-a-unix-socket.md) | Reach management through a Unix socket | Accepted |
 | [0009](0009-approve-with-an-owner-code.md) | Approve on a local page with an owner code | Replaced by 0012 |
 | [0010](0010-the-owner-signs-releases.md) | The owner signs releases with an SSH key | Accepted |
-| [0011](0011-delete-with-an-undo.md) | Delete after a yes in the chat, with an undo | Accepted |
+| [0011](0011-delete-with-an-undo.md) | Delete after a yes in the chat, with an undo | Accepted, its command replaced by 0015 |
 | [0012](0012-the-owner-uses-sudo.md) | The owner uses sudo instead of a page | Accepted |
 | [0013](0013-screens-for-people.md) | A screen in the terminal, not in the browser | Accepted |
 | [0014](0014-scan-images-in-a-separate-service.md) | Scan images in a separate service, and wait for a safe way to hand them over | Accepted |
+| [0015](0015-undo-and-restore.md) | `undo` brings a deleted image back, `restore` is only for backups | Accepted |
+| [0016](0016-own-registry-file-for-k3s.md) | A registry file of our own for k3s | Proposed |
+| [0017](0017-keep-choices-with-the-data.md) | Keep the owner's choices with the data | Proposed |

@@ -31,6 +31,7 @@ struct FaultReport {
 /// The answer to `tinctura doctor`. `repaired` is only there with `--repair`.
 @derive(std.Json)
 struct DoctorReport {
+    v: u64,
     ok: bool,
     @std.Json(omit_empty)
     repaired: Option<u64>,
@@ -41,7 +42,7 @@ const VERSION: str = "0.1.0"
 
 /// The answer to `tinctura version`, as JSON.
 pub fn version_json() -> str {
-    "{\"ok\":true,\"name\":\"tinctura\",\"version\":\"$VERSION\"}"
+    "{\"v\":1,\"ok\":true,\"name\":\"tinctura\",\"version\":\"$VERSION\"}"
 }
 
 /// Runs `tinctura doctor` and returns the exit status and what to print. Status 0 means healthy,
@@ -84,7 +85,7 @@ fn doctor_at(args: [str], now: || -> str) -> (u8, str) needs { std.sys.Fs } {
             if is_locked(data)? { faults = faults.filter { f => !(f is .LeftoverUpload { .. }) } }
         }
         let status: u8 = if faults.is_empty() { 0 } else { 1 }
-        let report = DoctorReport { ok: faults.is_empty(), repaired, faults: faults.map { f => report_fault(f, with_repair) } }
+        let report = DoctorReport { v: 1, ok: faults.is_empty(), repaired, faults: faults.map { f => report_fault(f, with_repair) } }
         (status, if json { std.json.encode(report) } else { report_text(report) })
     } catch {
         std.sys.IoError { path, .. } => (2, failure("DATA_UNREADABLE", "Cannot read or change $path", Step { action: "check the data folder", needs: "owner" })),

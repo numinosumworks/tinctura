@@ -176,16 +176,15 @@ fn check_places(before: Option<Installed>, wanted: Installed) needs { std.sys.Fs
 fn in_the_way(what: str) -> Refused { stopped("ALREADY_THERE", "There is already $what, and Tinctura did not make it. Nothing was changed", "remove or rename it, or choose another folder with --data") }
 
 /// Refuses an address where the service could not listen. While it runs, it uses its own port.
-fn check_address(before: Option<Installed>, wanted: Installed) needs { std.sys.Process, std.sys.Net } fails { Refused } {
-    let refusal = stopped("CANNOT_LISTEN", "Cannot listen on ${wanted.listen}. Another program uses the port, or the address does not belong to this server", "choose another address with --listen")
-    let .Ok(address) = try std.sys.SocketAddr.parse(wanted.listen) else { fail refusal }
+fn check_address(before: Option<Installed>, wanted: Installed) needs { std.sys.Fs, std.sys.Process, std.sys.Net } fails { Refused } {
+    let .Ok(address) = try std.sys.SocketAddr.parse(wanted.listen) else { fail stopped("CANNOT_LISTEN", "${wanted.listen} is not an address", "choose another address with --listen") }
     if before is .Some(old) {
         if old.listen.ends_with(":${address.port()}") && answer_of("systemctl", ["is-active", SERVICE])?.is_some() { return }
     }
     let addresses: Vec<std.sys.SocketAddr> = [address]
     if push_address(address).1 is .Some(local) { addresses.push(local) }
     for one in addresses {
-        let .Ok(fd) = try std.sys.Net.listen(one, std.sys.ListenOptions { backlog: 1 }) else { fail refusal }
+        let fd = try { std.sys.Net.listen(one, std.sys.ListenOptions { backlog: 1 })? } catch { std.sys.IoError { kind, .. } => fail listen_refusal(one, kind) }
         std.sys.Net.close_quiet(move fd)
     }
 }

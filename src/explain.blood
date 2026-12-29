@@ -32,7 +32,7 @@ struct Explanation {
     kept: bool,
     pushed: bool,
     images: Vec<ImageEntry>,
-    /// Those that were deleted and can still be restored, the last deleted first.
+    /// Those that were deleted and can still be brought back, the last deleted first.
     deleted: Vec<DeletedReport>,
     events: Vec<PastEvent>,
     /// How many older events were left out.
@@ -125,14 +125,14 @@ fn add_past(mut found: Map<str, PastEvent>, move e: PastEvent) {
 }
 
 /// Whether this is about deleting an image: the delete, undoing it, or the end of its 7 days.
-fn is_deletion(c: Change) -> bool { c.action == DELETE || c.action == RESTORE || c.action == EXPIRE }
+fn is_deletion(c: Change) -> bool { c.action == DELETE || c.action == UNDO || c.action == EXPIRE }
 
 /// Who did it, before the result.
-fn who_did(c: Change) -> str { if c.action == DELETE { "${c.user} deleted it. " } else if c.action == RESTORE { "${c.user} restored it. " } else { "" } }
+fn who_did(c: Change) -> str { if c.action == DELETE { "${c.user} deleted it. " } else if c.action == UNDO { "${c.user} brought it back. " } else { "" } }
 
 fn after_deletion(c: Change) -> Step {
     if c.result.starts_with("failed") { return Step { action: "doctor", needs: "read" } }
-    if c.action == EXPIRE { Step { action: "push it again if you need it", needs: "operate" } } else if c.action == DELETE { Step { action: RESTORE, needs: "read" } } else { Step { action: "images", needs: "read" } }
+    if c.action == EXPIRE { Step { action: "push it again if you need it", needs: "operate" } } else if c.action == DELETE { Step { action: UNDO, needs: "read" } } else { Step { action: "images", needs: "read" } }
 }
 
 /// A line without a result only counts until the line with the result follows.
@@ -181,7 +181,7 @@ fn explain_text(e: Explanation) -> str {
         lines.push("${e.name}: $state")
     }
     for image in e.images { lines.push(image_line(image)) }
-    for one in e.deleted { lines.push("Deleted: ${deleted_line(one)}. To restore it: tinctura restore ${one.number}") }
+    for one in e.deleted { lines.push("Deleted: ${deleted_line(one)}. To bring it back: tinctura undo ${one.number}") }
     for past in e.events {
         let times = if past.count > 1 { " (${past.count} times)" } else { "" }
         let why = if past.code == "" { past.cause.clone() } else if past.cause == "" { past.code.clone() } else { "${past.code}, ${past.cause}" }

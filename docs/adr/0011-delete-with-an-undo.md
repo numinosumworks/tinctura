@@ -1,6 +1,6 @@
 # 0011. Delete after a yes in the chat, with an undo
 
-- **Status:** Accepted
+- **Status:** Accepted. The command `restore` is replaced by `undo` in [0015](0015-undo-and-restore.md)
 - **Date:** 2026-12-28
 
 ## Context
