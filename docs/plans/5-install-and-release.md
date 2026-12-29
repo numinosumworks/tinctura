@@ -112,7 +112,7 @@ pub struct CheckedRelease { version: str, program: str }
 fn check_release(sums: [u8], signature: str, archive: str, name: str) -> CheckedRelease fails { NotSigned, WrongChecksum, std.sys.IoError }
 ```
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test name | Must be true |
 |---|---|
@@ -121,8 +121,8 @@ fn check_release(sums: [u8], signature: str, archive: str, name: str) -> Checked
 | `the version is said once` | The tag, `tinctura version` and `CHANGELOG.md` agree, or the build fails |
 | `a release over budget` | More than 20 MB stops the build |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Commit** as `feat: build releases that can be checked`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Commit** as `feat: build releases that can be checked`.
 - [ ] **Step 4: Stop.** The owner makes both keys, each with a passphrase, keeps them off the server and off GitHub, stores the spare offline in another place, and gives the public halves.
 
 ## Task 2: Install
