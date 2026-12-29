@@ -53,11 +53,10 @@ Nothing here is approved yet. Without point 3, no task can start on the owner's 
 - **No rules of its own.** The question before `pause` is the only step that the commands do not have. The screen does not decide what is allowed. It sends the call and shows the answer, also when that is a refusal. For example, `d` on a cached image shows why the server refuses.
 - **Every change from the screen goes through `change`** in `src/manage.blood`, like a command. There is no new tool and no new field for the screen.
 - **No change without a preview that was seen.** `y` counts only while the preview is on the screen, after its last line was visible, and after a quiet second.
-- **A quiet second:** no key for 1 second (`QUIET_NS`) since the preview, the question before `pause` or the answer appeared. Every key starts it again, so a held key never counts. Until then, `y` does nothing, and no key closes an answer. Scrolling, `Esc` on a preview and `q` always work.
+- **A quiet second:** no key for 1 second (`QUIET_NS`) since the preview, the question before `pause` or the answer appeared. Every key starts it again, so a held key never counts. A `y` that comes too early only shows `wait a second, then press y`, and no key closes an answer. Scrolling, `Esc` on a preview and `q` always work.
 - **All text goes through one function,** `say`, which filters it with `shown_text`. Our filter does not depend on the package, which filters a second time.
 - **Limits:** 20 MB of memory, 1 MB of extra program size, 0.5 seconds to the first screen. A task that goes over one is not merged.
 - **It works without colour.** The chosen line also starts with `>`.
-- The screen is for people. Agents use the commands or MCP, and `ui` is not a tool over MCP.
 
 The code in this plan is only partly compiled, see ‚ÄúFacts this plan builds on‚Äù. If a test does not compile, correct the spelling but keep its name, values and meaning.
 
@@ -66,7 +65,6 @@ The code in this plan is only partly compiled, see ‚ÄúFacts this plan builds on‚
 - Each task is one branch and one pull request, reviewed by someone other than its author (G2, B8).
 - After three failed attempts at the same step, stop and report (G7).
 - No existing test needs to be removed or loosened for this plan. If one seems to, stop and ask the owner (B4).
-- After Task 4, stop. The owner tries the screen before it can change anything.
 
 ## Facts this plan builds on
 
@@ -87,7 +85,7 @@ The code in this plan is only partly compiled, see ‚ÄúFacts this plan builds on‚
 |---|---|
 | Only `main` can hand out the services of `terminal`. A function in another file was refused | The names from approval 2 are in two lines of `src/main.blood`, in the function of `src/ui.blood` that starts the screen, and `terminal.TermWakeSys` also in the one that asks the server |
 | [`tui.TestApp`](https://github.com/anomalyco/blood/blob/v0.0.26/pkg/tui/README.md) draws into memory and takes keys, and ran in Tinctura's own tests | Most tests need no terminal |
-| A question to a silent server that is cancelled ends after 1.0 seconds, measured three times | Quitting and `pause` need not wait for the 60 seconds of `ask_server` |
+| A question to a silent server that is cancelled ends after 1.0 seconds, measured three times | Quitting, and a change after `y`, need not wait for the 60 seconds of `ask_server` |
 | `terminal.sanitize_visible` lets U+200B and U+FEFF through, which nobody can see | `shown_text` shows every character outside printable ASCII as its number |
 | Text from `quoted` in `src/tools.blood` has only printable ASCII | `shown_text` leaves it as it is, so nothing is escaped twice |
 
@@ -101,8 +99,9 @@ The code in this plan is only partly compiled, see ‚ÄúFacts this plan builds on‚
 | An answer has at most 1 MiB. 500 images with the longest names and ten of the longest tags are 899,048 bytes with the new fields, by calculation | 500 stays the most for one answer |
 | `ask_server` gives the same error when nobody listens and when the answer does not arrive | After a confirmed change, the screen cannot know whether it happened, and says so |
 | `PREVIEW_OUTDATED` also comes without `effects` and `confirm`, when a tag moved or the store changed at the last moment (`src/delete.blood`) | There is nothing to confirm then. Task 5 says what is shown |
-| [Pull request #65](https://github.com/numinosumworks/tinctura/pull/65), read on its branch and not merged yet, adds `printable` to `src/main.blood`. It filters all text that `main` prints | `start_screen` returns its text to `main`, like the commands. The screen needs its own filter, because the package draws and `main` does not. `printable` also keeps line breaks and characters that nobody can see |
+| `printable` in `src/main.blood` filters all text that `main` prints | `start_screen` returns its text to `main`, like the commands. The screen needs its own filter, because `main` does not draw it, and `printable` keeps line breaks and characters that nobody can see |
 | The X server repeats a held key after 660 ms ([source](https://gitlab.freedesktop.org/xorg/xserver/-/blob/master/xkb/xkbAccessX.c)) | Half a second is too short for the quiet time, so it is 1 second. A keyboard that is set to wait longer before it repeats is not covered |
+| The server answers 8 connections at once (`TOOL_PLACES`), but `change` in `src/manage.blood` holds one lock. Changes, their previews, `pause` and each repair step take it | `pause` gets a connection of its own, and waits only on the server |
 | `delete` needs the preview of the same day (UTC) | A preview left open over midnight becomes `PREVIEW_OUTDATED`, and the new one is shown |
 
 **Not checked:** x86-64, real terminal windows, `tmux`, and whether GitHub's machines can test `ssh -t`.
@@ -114,19 +113,16 @@ The code in this plan is only partly compiled, see ‚ÄúFacts this plan builds on‚
 | The socket at `/run/tinctura/tinctura.sock`, and a group that the owner's user can join | Task 2 | `tinctura ui --socket PATH` works, but is less easy |
 | The release build with a program for older processors and the size check | Task 1 | Task 7 cannot check a release |
 | The operator skill and the README for users | Task 7 | Task 7 here has nothing to extend |
-| The first release | Task 9 | Building does not start |
 
 ## What the tools get
 
-The test proposed five additions. A screen needs only two of them.
+The test proposed five additions. Task 1 adds two: `kept` and `pushed` for each image, and more than 500 images with `after`. The screen does not need the others now.
 
-| Proposal | Now? | Why |
-|---|---|---|
-| `kept` and `pushed` for each image | Yes | Otherwise the screen would ask `explain` for each image |
-| More than 500 images | Yes, with `after` | Otherwise the oldest images cannot be seen, and these are the ones that cleanup removes first |
-| `only`, for kept or pushed images | No | `images --find own/` finds the pushed ones and few others, `pushed` tells them apart, and `keep` lists the kept ones |
-| `events`, for all images | No | The screen shows events for one image with `explain` |
-| `revision` in `status` | No | The numbers in `status` are enough to notice a change |
+| Proposal | Why not now |
+|---|---|
+| `only`, for kept or pushed images | `images --find own/` finds the pushed ones and few others, `pushed` tells them apart, and `keep` lists the kept ones |
+| `events`, for all images | The screen shows events for one image with `explain` |
+| `revision` in `status` | The numbers in `status` are enough to notice a change |
 
 ## What the screen shows
 
@@ -193,7 +189,7 @@ These inputs are the most likely to cause trouble. Each has a test in the task n
 |---|---|
 | `src/tools.blood`, `src/catalog.blood`, `src/mcp.blood` | The new fields and `after` |
 | `src/screen.blood` | What is shown and what a key does. It knows no socket and no terminal |
-| `src/ui.blood` | `tinctura ui`: starts the terminal and asks the server, one question at a time |
+| `src/ui.blood` | `tinctura ui`: starts the terminal and asks the server, one question at a time, and `pause` on its own |
 | `tools/check-screen.sh` | FFI only where the screen starts, and text only through `say` |
 | `tools/screen-test.py`, `.github/workflows/screen.yml` | The real program in a real terminal device, on both processors |
 
@@ -272,9 +268,8 @@ The existing tests `answers match their schema`, `a tool takes only what its sch
 **Later tasks use:**
 
 ```
-/// One question to the server. `number` grows, so that a late answer can be told apart. `is_urgent` drops
-/// all questions that still wait, and cancels the running one unless it is a change that `y` sent.
-struct Question { number: u64, call: ToolCall, is_change: bool, is_urgent: bool }
+/// One question to the server. `number` grows, so that a late answer can be told apart. `y` sent it if `is_change`.
+struct Question { number: u64, call: ToolCall, is_change: bool }
 /// The answer, with the exit status from `ask_tool`.
 struct Told { number: u64, code: u8, answer: str }
 /// `Tick` comes every second, also while a question runs.
@@ -296,7 +291,7 @@ fn say(mut v: tui.View<News>, text: str, options: tui.TextOptions)
 fn start_screen(args: [str]) -> (u8, str) needs { ‚Ä¶, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, terminal.TermWakeCtlSys, terminal.TermWakeSys }
 ```
 
-One task of the program asks the server, one question after the other, so that drawing never waits. It sends each answer as `News` and wakes the screen. When the owner quits, that task is cancelled. `NO_TERMINAL` and `WRONG_USE` are returned before the terminal is touched.
+One task of the program asks the server, one question after the other, so that drawing never waits. A question with `is_change` goes first, and cancels one that only reads. Only `pause` goes another way, see Task 6. The task sends each answer as `News` and wakes the screen. When the owner quits, that task is cancelled. `NO_TERMINAL` and `WRONG_USE` are returned before the terminal is touched.
 
 `shown_text` gives exactly this. Text that is already quoted, such as in `deleted_line` and in the lines of a preview, has only printable ASCII and stays as it is.
 
@@ -306,7 +301,7 @@ One task of the program asks the server, one question after the other, so that d
 | `"` and `\` | Unchanged |
 | U+1F600, and all others above U+FFFF | `\ud83d\ude00`, two numbers as in JSON |
 
-So a text with the letters `\u000a` looks like a line break. That is accepted: neither can control the terminal.
+So a text with the letters `\u000a` looks like a line break. Neither can control the terminal.
 
 - [ ] **Step 1: Write the failing tests** in `src/screen_tests.blood`.
 
@@ -397,7 +392,7 @@ Pages 2, 3 and 4.
 
 ## Task 5: Delete and restore from the screen
 
-**Changes:** `src/screen.blood`, `tools/screen-test.py`, `docs/errors.md` and their tests
+**Changes:** `src/screen.blood`, `src/ui.blood`, `tools/screen-test.py`, `docs/errors.md` and their tests
 
 **Later tasks use:**
 
@@ -410,11 +405,11 @@ fn ask_preview(mut s: Screen, call: ToolCall) -> Question
 
 `d` on an image with one tag asks for `NAME:TAG`. With several tags, the owner first chooses one of them, or the whole version, `NAME@CHECKSUM`. Without a tag, it is the version. `b` asks for `restore` with the number.
 
-The preview shows every line of `effects.lines` and every warning, filtered but never shortened. A long one scrolls. `y` sends the same call with `confirm`. The answer stays on the screen, with the way to undo it, until a key is pressed after the quiet second.
+The preview shows every line of `effects.lines` and every warning, filtered but never shortened. A long one scrolls. `y` sends the same call with `confirm`. The answer, with the way to undo it, is shown on whatever page is open, until a key is pressed after the quiet second.
 
-**`PREVIEW_OUTDATED`** with `effects` and `confirm` shows the new preview. Without them, the screen shows the cause and that nothing was changed. There is nothing to confirm, and `y` sends nothing. A key goes back to the list, which is asked for again. The owner chooses again, because the tag can point to another image now.
+**`PREVIEW_OUTDATED`** with `effects` and `confirm` shows the new preview. Without them, the screen shows the cause and that nothing was changed. `y` sends nothing. A key goes back to the list, which is asked for again, because the tag can point to another image now.
 
-**Quitting after `y`:** `q` and Ctrl+C wait up to 5 seconds for the answer and say so. A second one quits at once. Then the terminal is restored, and the answer is printed. If there is none, `RESULT_NOT_KNOWN` is printed with exit status 2 and the next step `status`. A signal ends the program at once and prints nothing. In all cases, the server finishes a change that it has received.
+**Quitting after `y`:** `q` and Ctrl+C wait up to 5 seconds for the answer and say so. A second one waits only until the change was sent. Then the terminal is restored, and the answer is printed. If there is none, `RESULT_NOT_KNOWN` is printed with exit status 2 and the next step `status`. A signal ends the program at once and prints nothing. In all cases, the server finishes a change that it has received.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -426,12 +421,12 @@ The preview shows every line of `effects.lines` and every warning, filtered but 
 | `y needs the last line` | In a preview of 100 lines, `y` works only after the last line was visible. When the window becomes too small, it does not work |
 | `nothing to change` | An answer with `changed: false` and no `confirm` shows its text, and `y` sends nothing |
 | `y twice` | A held or repeated `y` sends one call |
-| `a held y and a new preview` | After `y`, `PREVIEW_OUTDATED` brings a preview of two lines. New presses of `y` every 40 ms, the first after 660 ms, send nothing in 10 seconds. After 1 second without a key, `y` sends one call |
+| `a held y and a new preview` | After `y`, `PREVIEW_OUTDATED` brings a preview of two lines. New presses of `y` every 40 ms, the first after 660 ms, send nothing in 10 seconds and show the hint. After a quiet second, `y` sends one call |
 | `a held y and the answer` | The same presses do not close the answer with the undo. A key after the quiet second does |
 | `the list moved` | The list changes between `d` and `y`. The image of the preview is deleted, and no other |
 | `an outdated preview` | `PREVIEW_OUTDATED` shows the new effects and says that they differ. They need a new `y` |
-| `outdated without a new preview` | An answer with `PREVIEW_OUTDATED` but without `effects` and `confirm` shows its cause, `y` sends nothing, and the next key goes back and asks for the list |
-| `quitting after y` | `q` waits, and quits when the answer comes, after 5 seconds, or at the second `q`. `screen_end` has the answer, or `RESULT_NOT_KNOWN` with 2. Before `y`, `q` quits at once |
+| `outdated without a new preview` | The cause is shown, `y` sends nothing, and the next key goes back and asks for the list |
+| `quitting after y` | `q` waits, and quits when the answer comes, after 5 seconds, or at the second `q`. In `src/ui_tests.blood`, a false server never answers `images`: after `y` and at once two `q`, the `delete` still arrives. `screen_end` has the answer, or `RESULT_NOT_KNOWN` with 2. Before `y`, `q` quits at once |
 | `an old preview arrives late` | After `Esc`, it is not shown, and `y` does nothing |
 | `no answer after y` | The screen says that nobody knows whether the change was made, asks for the lists again, and does not send it a second time |
 | `refusals are shown` | `CHANGES_PAUSED`, `CHANGE_LIMIT_REACHED` with its time, `CHANGES_NOT_SAFE` and the refusal to delete a cached image, each with the next step |
@@ -446,7 +441,9 @@ The preview shows every line of `effects.lines` and every warning, filtered but 
 
 **Changes:** `src/screen.blood`, `src/ui.blood`, `tools/screen-test.py` and their tests
 
-`k` and `u` work like `d`, with one tag at a time. `p` shows what the stop does and that only `sudo tinctura resume` ends it, and `y` sends `pause`. This text is from the screen, because the server has no preview for it. The call is sent with `is_urgent`. Cancelling a running question can take about 1 second. Behind a confirmed change, `pause` waits for that answer, at most 60 seconds, and the screen says so and names the command `tinctura pause`. If the owner answers the open question about `pause` differently, `p` sends it at once.
+`k` and `u` work like `d`, with one tag at a time. `p` shows what the stop does and that only `sudo tinctura resume` ends it, and `y` sends `pause`. This text is from the screen, because the server has no preview for it. If the owner answers the open question about `pause` differently, `p` sends it at once.
+
+**`pause` has a task and a connection of its own.** It is sent at once and never waits for another question or its answer. On the server it waits only for the change, preview or repair step that is running now, because the server does one at a time. The screen says `Stopping` until the answer is there. After 5 seconds without one, it says that the stop is not confirmed and names `tinctura pause`. If the stop comes before a confirmed change, the server answers that change with `CHANGES_PAUSED`, and the screen shows it.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -455,8 +452,8 @@ The preview shows every line of `effects.lines` and every warning, filtered but 
 | `keep needs a preview` | `k` and `u` pass every test of Task 5 that is about `y` |
 | `keep shows the server's rules` | An image under `own/`, one without a tag, and the 1,001st kept image: the answer of the server is shown. `u` on page 1 asks nothing |
 | `pause needs two keys` | `p` alone sends nothing. `p` and `y` send one call, also when no change is left this hour |
-| `pause goes first` | In `src/ui_tests.blood`, with a false server that never answers `images`: one question runs and three wait. The urgent one arrives at the server within 2 seconds, and none of the three ever does |
-| `pause waits for a change` | In the same file: a question with `is_change` is not cancelled. `pause` arrives after its answer |
+| `pause never waits` | In `src/ui_tests.blood`, a false server never answers a confirmed `delete`. `pause` arrives within 1 second. After 5 seconds without an answer, the screen says that the stop is not confirmed |
+| `pause during a change` | In `tools/screen-test.py`, the real server deletes an image with 2,000 layers, and `pause` is sent before its answer. Both are in `changes.log` with the result `done`, and the next change is refused |
 | `pause while something is open` | `p` works on every page. An open preview is gone afterwards, and its `y` does nothing |
 | `after a pause` | The third line shows the stop, and page 5 the exact command for the owner |
 | `the screen never lifts the stop` | No key sends `resume` or `limit`, whoever runs the screen |
@@ -486,10 +483,9 @@ The preview shows every line of `effects.lines` and every warning, filtered but 
 
 ## Not in this plan, on purpose
 
-- **A page in the browser:** dropped by [decision 0013](../adr/0013-screens-for-people.md).
-- **Repairs, the disk limit and typing names:** commands do that. See the open questions.
-- **Searching on the screen:** `tinctura images --find` does it. It can be added when somebody misses it.
-- **`only`, `events` and `revision`:** the screen does not need them.
-- **Lifting the stop or changing the change limit:** only with `sudo`, on purpose.
+Decisions and open questions are at the top. Also not in it:
+
+- **Searching on the screen:** `tinctura images --find` does it.
+- **Scan results of build plan 7:** the screen does not show them.
 - **A mouse, colours to choose and other languages.**
 - **A screen for a server that is stopped:** it would have to open the data folder.
