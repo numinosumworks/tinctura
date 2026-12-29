@@ -173,7 +173,7 @@ Found while building, and solved in this task:
 
 An upgrade checks the release, copies everything except the image data to `/opt/tinctura/before-<version>`, stops the service, moves the link, starts it and tests it. The test asks for `status`, a stored image and a small push to `127.0.0.1`, and looks again after one minute. If anything fails, it moves the link back, puts the copy back and starts the old version. `/opt/tinctura/upgrade.json` says which step was reached, so the next run or start can finish or undo it. A version that changes how files are written must still leave them readable for the version before.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test or check | Must be true |
 |---|---|
@@ -186,12 +186,14 @@ An upgrade checks the release, copies everything except the image data to `/opt/
 | Backup | Restored on another machine, every image can be pulled (U5). The service runs again afterwards, also when the backup failed |
 | Damaged backup | Refused before anything changes |
 
-- [ ] **Step 2: Write the code and commit** as `feat: upgrade and undo with one command`.
+- [x] **Step 2: Write the code and commit** as `feat: upgrade and undo with one command`.
 
-Built in two pull requests. Upgrade and rollback are done, with `tools/upgrade-test.sh`. Backup and restore follow. Two things are different from the text above:
+Built in two pull requests, both tested by `tools/upgrade-test.sh`. These things are different from the text above:
 
 - The copy is in `/opt/tinctura/before`, because only one is ever needed.
 - The image for the test comes from the list of the version before the upgrade. The new version must know its tag, not only its data. Without that, a version that had lost all tags was accepted.
+- A backup leaves out unfinished uploads and the folder `quarantine`, which has damaged data only.
+- `restore` shows first what it replaces and needs `--confirm`, as the agreement between the works says.
 
 ## Task 5: Connect and uninstall
 

@@ -40,11 +40,12 @@ struct UpgradeOptions { check: bool = false, version: Option<str> = .None, file:
 /// or a power loss it runs again, and then goes back to the version before.
 priv fn upgrade_service_text() -> str {
     std.text.join([
-        "# Written by `tinctura install`. It only does something while an upgrade runs.",
+        "# Written by `tinctura install`. It only does something during an upgrade, a backup or a restore.",
         "[Unit]",
-        "Description=Upgrade of Tinctura",
+        "Description=Upgrade, backup or restore of Tinctura",
         "StartLimitIntervalSec=0",
-        "ConditionPathExists=$UPGRADE_FILE",
+        "ConditionPathExists=|$UPGRADE_FILE",
+        "ConditionPathExists=|$JOB_FILE",
         "",
         "[Service]",
         "Type=oneshot",
@@ -52,7 +53,8 @@ priv fn upgrade_service_text() -> str {
         "ExecStart=$PROGRAMS/upgrader/tinctura upgrade --apply",
         "Restart=on-failure",
         "RestartSec=2",
-        "TimeoutStartSec=15min",
+        "# A large backup takes hours. The steps of an upgrade have their own limits.",
+        "TimeoutStartSec=infinity",
         "",
         "[Install]",
         "WantedBy=multi-user.target",
@@ -118,13 +120,19 @@ priv fn archive_kind(machine: str, cpuinfo: str) -> Option<str> {
 struct Said { v: u64, ok: bool, text: str }
 
 /// Runs `tinctura upgrade` and returns the exit status and what to print.
-pub fn upgrade(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } { if args.len() == 1 && args[0] == "--apply" { apply_upgrade() } else { administer(args, false) } }
+pub fn upgrade(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } { if args.len() == 1 && args[0] == "--apply" { apply_upgrade() } else { administer("upgrade", args) } }
 
 /// Runs `tinctura rollback` in the same way.
-pub fn rollback(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer(args, true) }
+pub fn rollback(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer("rollback", args) }
+
+/// Runs `tinctura backup` in the same way.
+pub fn backup(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer("backup", args) }
+
+/// Runs `tinctura restore` in the same way. The first answer only shows what is replaced.
+pub fn restore(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer("restore", args) }
 
 /// Only an administrator can change the system, and only one at a time.
-fn administer(all: [str], is_back: bool) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+fn administer(command: str, all: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     try {
         if std.os.current_euid() != .Some(0) { fail stopped("NOT_ADMINISTRATOR", "Only an administrator can do this", "run the command with sudo") }
         let .Some(lock) = std.sys.Fs.try_lock_path("/run/tinctura-administrator")? else { fail stopped("UPGRADE_RUNNING", "Another command is changing Tinctura now", "wait until it is done") }
@@ -132,7 +140,12 @@ fn administer(all: [str], is_back: bool) -> (u8, str) needs { std.sys.Fs, std.sy
         let args: Vec<str> = []
         let json = false
         for one in all { if one == "--json" { json = true } else { args.push(one.clone()) } }
-        let (code, text) = if is_back { go_back(args)? } else { go_forward(args)? }
+        if command == "restore" {
+            let (code, text, preview) = start_restore(args)?
+            if json && preview is .Some(shown) { return (code, std.json.encode(shown)) }
+            return (code, if code == 0 && json { std.json.encode(Said { v: 1, ok: true, text }) } else { text })
+        }
+        let (code, text) = match command { "backup" => start_backup(args)?, "rollback" => go_back(args)?, _ => go_forward(args)? }
         (code, if code == 0 && json { std.json.encode(Said { v: 1, ok: true, text }) } else { text })
     } catch {
         Refused { code, cause, next, .. } => (2, std.json.encode(Failure { v: 1, ok: false, code, cause, next })),
@@ -165,9 +178,9 @@ fn go_back(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sy
 
 /// What is installed, after an earlier upgrade came to its end.
 fn ready_for_change(changes: bool) -> Installed needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
-    if std.sys.Fs.exists(UPGRADE_FILE)? {
+    if is_upgrading()? {
         let _ = answer_of("systemctl", ["start", "--no-block", UPGRADE_SERVICE])?
-        wait_for_upgrade()?
+        wait_for_upgrade(UPGRADE_NS)?
     }
     let .Some(installed) = read_installed()? else { fail stopped("NOT_INSTALLED", "Tinctura is not installed as a service here", "install it with install.sh") }
     if !installed.finished { fail stopped("NOT_INSTALLED", "The installation was interrupted", "run install.sh again") }
@@ -261,7 +274,7 @@ fn run_upgrade(installed: Installed, to: str, is_back: bool) -> (u8, str) needs 
     save_upgrade(Upgrade { v: 1, from: installed.version.clone(), to: to.clone(), step: "ready", boot: boot_id(), is_back })?
     let _ = answer_of("systemctl", ["reset-failed", UPGRADE_SERVICE])?
     run_step("systemctl", ["start", "--no-block", UPGRADE_SERVICE])?
-    wait_for_upgrade()?
+    wait_for_upgrade(UPGRADE_NS)?
     let result = read_result() ?? fail stopped("INSTALL_STOPPED", "$RESULT_FILE cannot be read", "tinctura status")
     if result.ok { return (0, "Tinctura $to is running now${if is_back { "" } else { ". To go back: sudo tinctura rollback" }}") }
     (2, failure("UPGRADE_UNDONE", undone_text(result), Step { action: "tinctura report", needs: "read" }))
@@ -269,10 +282,13 @@ fn run_upgrade(installed: Installed, to: str, is_back: bool) -> (u8, str) needs 
 
 fn undone_text(r: UpgradeResult) -> str { "Version ${r.to} ${r.cause}, so version ${r.from} is running again" }
 
-fn wait_for_upgrade() needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
-    let end = std.sys.Clock.now() + UPGRADE_NS
-    while std.sys.Fs.exists(UPGRADE_FILE)? {
-        if std.sys.Clock.now() > end { fail stopped("UPGRADE_RUNNING", "An upgrade does not come to its end", "read journalctl -u tinctura-upgrade") }
+/// Whether an upgrade, a backup or a restore runs, or was interrupted.
+fn is_upgrading() -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists(UPGRADE_FILE)? || std.sys.Fs.exists(JOB_FILE)? }
+
+fn wait_for_upgrade(limit: u64) needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let end = std.sys.Clock.now() + limit
+    while is_upgrading()? {
+        if std.sys.Clock.now() > end { fail stopped("UPGRADE_RUNNING", "An upgrade, a backup or a restore does not come to its end", "read journalctl -u tinctura-upgrade") }
         std.sys.Clock.sleep(std.time.millis(200))
     }
 }
@@ -299,6 +315,10 @@ fn upgrade_undone() -> Option<Stopped> needs { std.sys.Fs } {
 fn apply_upgrade() -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         if std.os.current_euid() != .Some(0) { fail stopped("NOT_ADMINISTRATOR", "Only an administrator can do this", "run the command with sudo") }
+        if std.sys.Fs.exists(JOB_FILE)? {
+            apply_job()?
+            return (0, "{\"v\":1,\"ok\":true}")
+        }
         if !std.sys.Fs.exists(UPGRADE_FILE)? { return (0, "{\"v\":1,\"ok\":true}") }
         let .Ok(u) = try std.json.decode<Upgrade>(std.sys.Fs.read_text(UPGRADE_FILE) ?? "") else { fail stopped("INSTALL_DAMAGED", "$UPGRADE_FILE cannot be read", "restore it from a backup") }
         let .Some(installed) = read_installed()? else { fail stopped("INSTALL_DAMAGED", "$PROGRAMS/installed.json is missing", "restore it from a backup") }
