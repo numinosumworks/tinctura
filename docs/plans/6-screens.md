@@ -453,7 +453,7 @@ The preview shows every line of `effects.lines` and every warning, filtered but 
 | `keep shows the server's rules` | An image under `own/`, one without a tag, and the 1,001st kept image: the answer of the server is shown. `u` on page 1 asks nothing |
 | `pause needs two keys` | `p` alone sends nothing. `p` and `y` send one call, also when no change is left this hour |
 | `pause never waits` | In `src/ui_tests.blood`, a false server never answers a confirmed `delete`. `pause` arrives within 1 second. After 5 seconds without an answer, the screen says that the stop is not confirmed |
-| `pause during a change` | In `tools/screen-test.py`, the real server deletes an image with 2,000 layers, and `pause` is sent before its answer. Both are in `changes.log` with the result `done`, and the next change is refused |
+| `pause during a change` | In `tools/screen-test.py`, the real server deletes an image with 900 layers, and `pause` is sent before its answer. Both are in `changes.log` with the result `done`, and the next change is refused |
 | `pause while something is open` | `p` works on every page. An open preview is gone afterwards, and its `y` does nothing |
 | `after a pause` | The third line shows the stop, and page 5 the exact command for the owner |
 | `the screen never lifts the stop` | No key sends `resume` or `limit`, whoever runs the screen |
