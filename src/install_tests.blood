@@ -1,0 +1,39 @@
+namespace tinctura
+
+fn install_says(args: [str]) -> str {
+    try {
+        let o = install_options(args)?
+        "${o.listen ?? "-"} ${o.data ?? "-"}"
+    } catch { Refused { code, .. } => code }
+}
+
+test "options of install" {
+    assert install_says([]) == "- -"
+    assert install_says(["--data", "/srv/tinctura", "--listen", "192.168.1.5:5000"]) == "192.168.1.5:5000 /srv/tinctura"
+    assert install_says(["--listen", "[::1]:5000"]) == "[::1]:5000 -"
+    for wrong in ["--listen", "--listen 5000", "--listen 127.0.0.1", "--listen 127.0.0.1:80", "--listen 127.0.0.1:1023", "--listen localhost:5000", "--data", "--what x", "x", "--data /a --data /b", "--listen 127.0.0.1:5000 --listen 127.0.0.1:5001"] {
+        assert install_says(wrong.split(" ")) == "WRONG_USE"
+    }
+}
+
+test "folders that the service can use" {
+    for good in ["/var/lib/tinctura", "/srv/a-b_c.d", "/mnt/disk1/tinctura", "/homework", "/data"] { assert is_data_path(good) }
+    for wrong in ["", "/", "data", "./data", "/srv/", "/srv//a", "/srv/../etc", "/srv/a b", "/srv/a\nExecStart=/bin/sh", "/srv/%n", "/srv/$$HOME", "/srv/a\"b", "/srv/ä", "/home", "/home/me/data", "/root/x", "/tmp/x", "/var/tmp/x", "/run/x", "/var/run/x", "/proc/x", "/opt/tinctura/data"] { assert !is_data_path(wrong) }
+}
+
+test "an earlier choice stays" {
+    let old = Installed { v: 1, version: VERSION, listen: "192.168.1.5:5000", data: "/srv/t", finished: false }
+    assert wanted_install(.Some(old.clone()), InstallOptions {})? == Installed { finished: true, ..old.clone() }
+    assert wanted_install(.Some(old.clone()), InstallOptions { listen: .Some("127.0.0.1:5000"), data: .Some("/srv/t") })?.listen == "127.0.0.1:5000"
+    assert wanted_install(.None, InstallOptions {})? == Installed { v: 1, version: VERSION, listen: "127.0.0.1:5000", data: "/var/lib/tinctura", finished: true }
+    for (before, options, code) in [(old.clone(), InstallOptions { data: .Some("/srv/other") }, "WRONG_USE"), (Installed { version: "0.0.9", ..old.clone() }, InstallOptions {}, "OTHER_VERSION_INSTALLED")] {
+        assert (try wanted_install(.Some(before.clone()), options)).err().map { move r => r.code } == .Some(code.clone())
+    }
+}
+
+test "the service file" {
+    let text = service_text(Installed { v: 1, version: "1.2.3", listen: "192.168.1.5:5000", data: "/srv/t", finished: true })
+    for line in ["ExecStart=/opt/tinctura/current/tinctura serve --data /srv/t --listen 192.168.1.5:5000 --socket /run/tinctura/tinctura.sock", "ReadWritePaths=/srv/t", "User=tinctura", "ProtectSystem=strict", "ProtectHome=yes", "NoNewPrivileges=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "MemoryMax=256M", "StartLimitBurst=3"] {
+        assert text.lines().contains(line)
+    }
+}

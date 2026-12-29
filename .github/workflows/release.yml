@@ -9,6 +9,7 @@ on:
       - .github/workflows/release.yml
       - tools/build-release.sh
       - tools/check-release.sh
+      - tools/old-processor-test.sh
       - CHANGELOG.md
       - package.blood
       - package.lock
@@ -33,6 +34,10 @@ jobs:
             runner: ubuntu-24.04
             sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
           - kind: linux-arm64
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+          - kind: linux-arm64-older
             arch: arm64
             runner: ubuntu-24.04-arm
             sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
@@ -65,6 +70,11 @@ jobs:
           tar -xzf release/*.tar.gz -C unpacked
           ls -l unpacked
           unpacked/tinctura version
+      - name: Run it on an older processor
+        if: endsWith(matrix.kind, '-older')
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user > /dev/null
+          tools/old-processor-test.sh unpacked/tinctura
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ matrix.kind }}
@@ -80,12 +90,15 @@ jobs:
     permissions:
       contents: write # only used to make the draft
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           merge-multiple: true
       - name: Write the list
         run: |
-          [ "$(ls tinctura-*.tar.gz | wc -l)" = 3 ]
+          [ "$(ls tinctura-*.tar.gz | wc -l)" = 4 ]
           sha256sum tinctura-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
       - name: Make a draft
@@ -93,6 +106,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # Without both keys, nobody could install this release.
+          [ "$(grep -Ec "^key_[12]='ssh-ed25519 " install.sh)" = 2 ]
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft --verify-tag \
             --title "Tinctura ${GITHUB_REF_NAME#v}" --notes "See CHANGELOG.md. Not signed yet, so nothing installs it." \
-            SHA256SUMS tinctura-*.tar.gz
+            install.sh SHA256SUMS tinctura-*.tar.gz

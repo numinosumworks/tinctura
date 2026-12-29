@@ -15,7 +15,7 @@ ssh-keygen -t ed25519 -C tinctura-spare -f ~/.ssh/tinctura-spare
 - **The spare** is for the day when the first one is lost or stolen. Copy `tinctura-spare` to a USB stick, check that the copy can be read, keep it in another place, and delete the file from the computer.
 - **Never** put a file without `.pub` on GitHub, on a server or in a chat, and never give it to an agent.
 
-Only the two public halves, which end in `.pub`, go into `RELEASE_KEYS` in `src/release.blood` and into the install script:
+Only the two public halves, which end in `.pub`, go into `RELEASE_KEYS` in `src/release.blood` and into `key_1` and `key_2` in `install.sh`:
 
 ```sh
 cat ~/.ssh/tinctura-release.pub ~/.ssh/tinctura-spare.pub
@@ -31,7 +31,7 @@ cat ~/.ssh/tinctura-release.pub ~/.ssh/tinctura-spare.pub
    git tag v0.1.0 && git push origin v0.1.0
    ```
 
-3. Wait for the workflow `release`. It builds the three archives and a draft. It fails when the versions differ or a program is over 20 MB.
+3. Wait for the workflow `release`. It builds the four archives and a draft. It fails when the versions differ or a program is over 20 MB.
 4. Download the list, and compare it with the one that the job "list of checksums" printed. They must be the same.
 
    ```sh

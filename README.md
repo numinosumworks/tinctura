@@ -24,6 +24,22 @@ Tinctura keeps copies of the images you pull and stores the ones you build, so y
 
 An agent does the work. Tinctura itself enforces what that agent may do, and adding a login or upgrading needs the owner's approval. A deleted image can be brought back for 7 days.
 
+## Install
+
+Not possible yet, because there is no release. From the first one on, this command installs Tinctura as a service on Debian 12 and 13 and Ubuntu 24.04 and 26.04:
+
+```sh
+curl -fsSL https://github.com/numinosumworks/tinctura/releases/latest/download/install.sh | sudo sh
+```
+
+It checks the owner's signature before anything runs, and asks nothing. Only the server itself can connect, until you choose one of its addresses:
+
+```sh
+curl -fsSL https://github.com/numinosumworks/tinctura/releases/latest/download/install.sh | sudo sh -s -- --listen 192.168.1.5:5000
+```
+
+Run the same command again to change the address. Images are in `/var/lib/tinctura`, or in the folder you choose with `--data` at the first installation. Your agent must run as a user without `sudo`, who is in the group `tinctura`.
+
 ## Try it
 
 Build it with [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), then start it:

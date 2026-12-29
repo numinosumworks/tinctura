@@ -69,3 +69,22 @@ The log line `cleanup stopped` means that something in the store cannot be read,
 A machine that pulls or pushes receives two codes. `code` is one from the [registry standard](https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#error-codes), such as `NAME_UNKNOWN`, so that Docker and k3s understand it. `detail.code` is one from the tables above.
 
 `BLOB_UNKNOWN`, `BLOB_UPLOAD_INVALID`, `BLOB_UPLOAD_UNKNOWN`, `DIGEST_INVALID`, `MANIFEST_BLOB_UNKNOWN`, `MANIFEST_INVALID`, `MANIFEST_UNKNOWN`, `NAME_INVALID` and `NAME_UNKNOWN` belong to the standard.
+
+## When installing
+
+The script `install.sh` and `sudo tinctura install` give these. Except for `INSTALL_STOPPED` and `SERVICE_NOT_STARTED`, nothing was changed.
+
+| Code | Cause | Repair |
+|---|---|---|
+| `ALREADY_THERE` | A user, group, folder, command or service with the name of Tinctura exists, and Tinctura did not make it | Look at what `cause` names. Rename or remove it only when nobody needs it, or choose another folder with `--data` |
+| `DOWNLOAD_CHANGED` | The downloaded program is not the one in the signed list | Run the script again. If it happens again, tell the owner of Tinctura |
+| `DOWNLOAD_FAILED` | GitHub cannot be reached, or this version does not exist | Check the internet connection and the version |
+| `INSTALL_DAMAGED` | `/opt/tinctura/installed.json` cannot be read, so nobody can say what was installed | Restore that file from a backup |
+| `INSTALL_STOPPED` | A step failed, for example because the disk is full. `cause` names it | Solve it and install again. That continues where it stopped |
+| `NO_SYSTEMD` | The system does not use systemd | Use Debian 12 or 13, or Ubuntu 24.04 or 26.04 |
+| `NOT_ADMINISTRATOR` | The command ran without `sudo` | The owner runs it with `sudo`. An agent never does |
+| `OTHER_VERSION_INSTALLED` | Another version is installed, or its installation was interrupted | Upgrade, or finish it with the `--version` that `next` names |
+| `RELEASE_NOT_SIGNED` | The list of checksums has no right signature of the owner | Do not install this release, and tell the owner of Tinctura |
+| `SERVICE_NOT_STARTED` | Everything is in place, but the service does not answer within 30 seconds | Read `journalctl -u tinctura`, solve it and install again |
+| `SYSTEM_NOT_SUPPORTED` | The system is not Linux on x86-64 or arm64 | Use another server |
+| `TOOL_MISSING` | A program that every supported system has is missing, such as `ssh-keygen` | Install it, for example with `sudo apt install openssh-client` |
