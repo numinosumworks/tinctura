@@ -1,0 +1,62 @@
+namespace tinctura
+
+/// Which old and new files are where, in a folder that both have, one that only the old and one that only
+/// the new data has.
+fn old_and_new(root: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for folder in ["both", "old-only"] {
+        std.sys.Fs.make_dir_all("$root/$folder")?
+        std.sys.write_text("$root/$folder/x", "old")?
+    }
+    std.sys.write_text("$root/.store.lock", "")?
+    for folder in ["both", "new-only"] {
+        std.sys.Fs.make_dir_all("$root/$FROM_BACKUP/$folder")?
+        std.sys.write_text("$root/$FROM_BACKUP/$folder/x", "new")?
+    }
+    std.sys.Fs.make_dir_all("$root/$REPLACED")?
+}
+
+fn is_all_old(root: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = moving_entries(root)?
+    names.sort()
+    names == ["both", "old-only"] && (std.sys.Fs.read_text("$root/both/x") ?? "") == "old" && (std.sys.Fs.read_text("$root/old-only/x") ?? "") == "old" && std.sys.Fs.exists("$root/.store.lock")?
+}
+
+test "replaced data comes back after a stop at any place" {
+    // Moved away: nothing, one of the two, or both.
+    for away in [0u64, 1, 2] {
+        provide { std.sys.MemFs } {
+            old_and_new("/data")?
+            for name in ["both", "old-only"][0..away] { std.sys.Fs.rename("/data/$name", "/data/$REPLACED/$name")? }
+            move_back("/data")?
+            assert is_all_old("/data")?
+        }
+    }
+    // Moved in: nothing, one of the two, or both. Then also a stop after each part of the way back.
+    for moved in [0u64, 1, 2] { for back in [0u64, 1, 2] {
+        provide { std.sys.MemFs } {
+            old_and_new("/data")?
+            move_away("/data")?
+            for name in ["both", "new-only"][0..moved] { std.sys.Fs.rename("/data/$FROM_BACKUP/$name", "/data/$name")? }
+            remove_new("/data")?
+            for name in ["both", "old-only"][0..back] { std.sys.Fs.rename("/data/$REPLACED/$name", "/data/$name")? }
+            move_back("/data")?
+            assert is_all_old("/data")?
+            // Once more changes nothing.
+            move_back("/data")?
+            assert is_all_old("/data")?
+        }
+    } }
+}
+
+test "the data of the backup replaces everything" {
+    provide { std.sys.MemFs } {
+        old_and_new("/data")?
+        move_away("/data")?
+        move_in("/data")?
+        let names = moving_entries("/data")?
+        names.sort()
+        assert names == ["both", "new-only"] && (std.sys.Fs.read_text("/data/both/x") ?? "") == "new"
+    }
+}
+
+test "the length of the mark" { assert BACKUP_MARK.len() + 65 == MARK_LENGTH }

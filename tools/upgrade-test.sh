@@ -1,6 +1,6 @@
 #!/bin/bash
-# Tests `tinctura upgrade` and `tinctura rollback`: `tools/upgrade-test.sh FOLDER`, with the programs of
-# tools/upgrade-builds.sh. Changes the whole system, so it only runs as an administrator on a machine
+# Tests `tinctura upgrade`, `rollback`, `backup` and `restore`: `tools/upgrade-test.sh FOLDER`, with the
+# programs of tools/upgrade-builds.sh. Changes the whole system, so it only runs as an administrator on a machine
 # that is thrown away. tools/install-test-in.sh starts such a machine.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -174,8 +174,8 @@ tinctura upgrade --file $work/file/tinctura-1.1.0-$kind.tar.gz > /dev/null || fa
 is_running 1.1.0 || failed 'the version from the file does not run'
 passed 'from a file'
 
-# Killed before or after each program that the upgrade runs: the old or the new version runs, never none.
-for tool in systemctl cp sync curl; do
+# Killed before or after each program that the service runs: the old or the new version runs, never none.
+for tool in systemctl cp sync curl tar find chown chmod; do
     real=$(command -v $tool)
     cat > $place/kill/$tool <<S
 #!/bin/sh
@@ -187,14 +187,17 @@ exit \$code
 S
     chmod +x $place/kill/$tool
 done
+can_be_killed() {
+    mkdir -p /etc/systemd/system/tinctura-upgrade.service.d
+    printf '[Service]\nEnvironment=PATH=%s/kill:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nRestartSec=100ms\n' $place > /etc/systemd/system/tinctura-upgrade.service.d/kill.conf
+    systemctl daemon-reload
+}
 # kills FIRST_BROKEN: over the whole way of a good (0) or a broken (1) version.
 kills() {
     local at when points=0 old=0 new=0
     if [ "$1" = 1 ]; then broken "mv $data/tags $data/labels; exec \$new \"\$@\""; else release 1.1.0 $place/new; fi
     start $place/quick
-    mkdir -p /etc/systemd/system/tinctura-upgrade.service.d
-    printf '[Service]\nEnvironment=PATH=%s/kill:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\nRestartSec=100ms\n' $place > /etc/systemd/system/tinctura-upgrade.service.d/kill.conf
-    systemctl daemon-reload
+    can_be_killed
     for at in $(seq 1 80); do
         # Every second is watched, so there are many points that are the same.
         for when in before after; do
@@ -235,6 +238,139 @@ unfinished 1.1.0 1.0.0 trial "$boot" true
 [ ! -e /opt/tinctura/upgrade.json ] && is_running 1.0.0 || failed 'a rollback that was killed at its end'
 refused NOTHING_BEFORE 'a rollback after that' tinctura rollback
 passed 'killed at the very end'
+
+# Backup: one file that also opens without Tinctura, and the service runs again.
+start $place/quick
+cd $work
+said=$(tinctura backup --to backup.tar) || failed "the backup: $said"
+cd - > /dev/null
+echo "$said"
+[ "$(stat -c '%a %U' $work/backup.tar)" = '600 root' ] || failed 'others can read the backup'
+is_running 1.0.0 || failed 'does not run after the backup'
+same 'the backup'
+[ "$(tar -tf $work/backup.tar | grep -c '^blobs/sha256/../.')" = "$(find $data/blobs -type f | wc -l)" ] || failed 'data is missing in the backup'
+refused ALREADY_THERE 'a backup over a file' tinctura backup --to $work/backup.tar
+refused WRONG_USE 'a backup inside the data folder' tinctura backup --to $data/backup.tar
+refused NOT_ADMINISTRATOR 'a backup, not an administrator' setpriv --reuid=65534 --regid=65534 --clear-groups tinctura backup --to /tmp/backup.tar
+mkdir $work/small; mount -t tmpfs -o size=20k tmpfs $work/small
+code=0; said=$(tinctura backup --to $work/small/backup.tar) || code=$?
+[ $code = 2 ] && [[ $said == *'"code":"BACKUP_FAILED"'* ]] || failed "a full disk gave $code: $said"
+[ -z "$(command ls -A $work/small)" ] || failed 'a part of the backup is left'
+umount $work/small
+is_running 1.0.0 || failed 'does not run after a failed backup'
+systemctl stop tinctura
+[[ $(tinctura backup --to $work/off.tar --json) == '{"v":1,"ok":true,'* ]] || failed 'a backup with --json'
+[ "$(systemctl is-active tinctura || true)" = inactive ] || failed 'the backup started a Tinctura that was off'
+passed 'backup'
+
+# Another machine: another user number, another data folder, and images of its own.
+first=$data
+clean; useradd --system filler
+data=/srv/tinctura; rm -rf $data
+$place/quick install --data $data > /dev/null || failed 'cannot install on the other machine'
+push own/late 1
+refused WRONG_USE 'a restore without a file' tinctura restore --from $work/none.tar
+before=$(find $data -type f | sort)
+said=$(tinctura restore --from $work/backup.tar)
+code=$(printf '%s' "$said" | sed -n 's/.*--confirm \([0-9a-f]*\)$/\1/p')
+[ -n "$code" ] && [ "$before" = "$(find $data -type f | sort)" ] || failed "the preview: $said"
+refused PREVIEW_OUTDATED 'a wrong value' tinctura restore --from $work/backup.tar --confirm 0123456789abcdef
+damaged() { refused BACKUP_DAMAGED "$1" tinctura restore --from $work/damaged.tar --confirm "$code"; same_files "$1"; }
+same_files() { [ "$before" = "$(find $data -type f | sort)" ] || failed "$1 changed the data"; }
+size=$(stat -c %s $work/backup.tar)
+cp $work/backup.tar $work/damaged.tar; printf X | dd of=$work/damaged.tar bs=1 seek=$((size / 2)) conv=notrunc 2> /dev/null
+damaged 'one wrong byte'
+head -c $((size - 1000)) $work/backup.tar > $work/damaged.tar; damaged 'a backup that was cut'
+: > $work/damaged.tar; damaged 'an empty file'
+tar -C $data -cf $work/damaged.tar tags; damaged 'another tar file'
+tinctura pause > /dev/null
+refused CHANGES_PAUSED 'a restore during the emergency stop' tinctura restore --from $work/backup.tar --confirm "$code"
+tinctura resume > /dev/null
+tinctura restore --from $work/backup.tar --confirm "$code" || failed 'the restore'
+is_running 1.0.0 || failed 'does not run after the restore'
+same 'the restore'
+! curl -fs -o /dev/null "http://$address/v2/own/late/manifests/1" || failed 'an image of the other machine is left'
+[ -z "$(find $data ! -user tinctura -print -quit)" ] && [ "$(stat -c %a $data)" = 700 ] || failed 'the data has another owner'
+[ -z "$(find $data -maxdepth 1 \( -name .replaced -o -name .from-backup \))" ] || failed 'the old data is left'
+count=0
+while read -r file; do
+    name=${file#$data/tags/}; name=${name#docker.io/}
+    curl -fsS -o $work/manifest "http://$address/v2/${name%/_tags/*}/manifests/${name##*/}" || failed "cannot pull $name"
+    for digest in $(grep -oE 'sha256:[0-9a-f]{64}' $work/manifest | sort -u); do
+        curl -fsS "http://$address/v2/${name%/_tags/*}/blobs/$digest" | sha256sum | grep -q "^${digest#sha256:} " || failed "cannot pull $digest of $name"
+    done
+    count=$((count + 1))
+done < <(find $data/tags -type f)
+[ $count -ge 20 ] || failed "only $count images were pulled"
+passed "restored on another machine, and $count images pulled"
+
+# A backup that is whole, but cannot be used: the data from before comes back.
+marked() { printf '\ntinctura-backup 1 sha256:%s\n' "$(sha256sum "$1" | cut -d ' ' -f 1)" >> "$1"; }
+confirm_of() { tinctura restore --from "$1" --json | sed -n 's/.*"confirm":"\([0-9a-f]*\)".*/\1/p'; }
+unusable() {
+    local code=0 said
+    marked $work/bad.tar
+    said=$(tinctura restore --from $work/bad.tar --confirm "$(confirm_of $work/bad.tar)") || code=$?
+    [ $code = 2 ] && [[ $said == *'"code":"RESTORE_UNDONE"'* ]] || failed "$1 gave $code: $said"
+    is_running 1.0.0 || failed "$1: does not run"
+    same "$1"
+    passed "$1: the data from before is back"
+}
+mkdir $work/bad; ln -s /etc/shadow $work/bad/keep.json; tar -C $work/bad -cf $work/bad.tar keep.json
+unusable 'a link in the backup'
+rm $work/bad/keep.json; echo x > $work/bad/uploads; tar -C $work/bad -cf $work/bad.tar uploads
+unusable 'data that Tinctura cannot start with'
+
+# Killed during a backup and a restore: all data from before or all from the backup, and Tinctura runs.
+push own/late 1
+contents > $work/late
+systemctl stop tinctura; rm -rf $work/state; cp -a $data $work/state; systemctl start tinctura
+can_be_killed
+points=0; old=0; new=0
+for job in backup restore; do
+    for at in $(seq 1 60); do for when in before after; do
+        rm -f $work/killed.tar; echo 0 > $work/count; echo "$at" > $work/at; echo $when > $work/when; rm -f $work/killed
+        code=0
+        if [ $job = backup ]; then tinctura backup --to $work/killed.tar > $work/said 2>&1 || code=$?; else tinctura restore --from $work/backup.tar --confirm "$(confirm_of $work/backup.tar)" > $work/said 2>&1 || code=$?; fi
+        [ -e $work/killed ] || break 2
+        echo 0 > $work/at; what="$job killed $(cat $work/killed)"
+        [ ! -e /opt/tinctura/job.json ] && [ ! -e /opt/tinctura/swapping ] || failed "$what: no end: $(cat $work/said)"
+        for _ in $(seq 100); do ! is_running 1.0.0 2> /dev/null || break; sleep 0.1; done
+        is_running 1.0.0 || failed "$what: nothing runs"
+        [ -z "$(find $data -maxdepth 1 \( -name .replaced -o -name .from-backup \))" ] && [ ! -e $work/killed.tar.part ] || failed "$what: something is left"
+        contents > $work/after
+        if cmp -s $work/late $work/after; then old=$((old + 1)); [ $job = backup ] || [ $code = 2 ] || failed "$what: says that it worked"
+        elif [ $job = restore ] && cmp -s $work/before $work/after; then
+            new=$((new + 1)); [ $code = 0 ] || failed "$what: says that it did not work"
+            systemctl stop tinctura; rm -rf $data; cp -a $work/state $data; systemctl start tinctura
+            for _ in $(seq 100); do ! answers 2> /dev/null || break; sleep 0.1; done
+        else failed "$what: $(diff $work/late $work/after)"; fi
+        if [ $job = backup ]; then [ $code = 0 ] && [ -e $work/killed.tar ] || { [ $code = 2 ] && [ ! -e $work/killed.tar ]; } || failed "$what: $code, $(cat $work/said)"; fi
+        points=$((points + 1))
+    done; done
+done
+rm -r /etc/systemd/system/tinctura-upgrade.service.d; systemctl daemon-reload
+[ $points -ge 20 ] || failed "only $points points"
+passed "killed at $points points of a backup and a restore: $old times the data from before, $new times the backup"
+
+# The power goes while the data is in pieces. Tinctura must not start with half of it.
+contents > $work/late
+systemctl stop tinctura
+mkdir $data/.replaced; mv $data/blobs $data/tags $data/.replaced/; touch /opt/tinctura/swapping
+printf '{"v":1,"job":"restore","file":"%s","step":"out","boot":"another-start","was_on":true}' $work/backup.tar > /opt/tinctura/job.json
+systemctl start tinctura
+[ "$(systemctl is-active tinctura || true)" = inactive ] || failed 'starts with half of the data'
+systemctl start tinctura-upgrade
+is_running 1.0.0 || failed 'does not run after half a restore'
+contents > $work/after; diff $work/late $work/after || failed 'something is missing after half a restore'
+passed 'half a restore is undone after a power cut'
+mkdir -p $data/.replaced/tags; touch $data/.replaced/tags/old
+printf '{"v":1,"job":"restore","file":"%s","step":"kept","boot":"another-start","was_on":true}' $work/backup.tar > /opt/tinctura/job.json
+systemctl start tinctura-upgrade
+contents > $work/after; diff $work/late $work/after || failed 'a finished restore was undone'
+[ ! -e $data/.replaced ] && [ ! -e /opt/tinctura/job.json ] && grep -q '"ok":true' /opt/tinctura/job-result.json || failed 'a finished restore has no end'
+passed 'a restore that was done stays after a power cut'
+clean; userdel filler; data=$first
 
 # An upgrade that is in the middle when the whole system stops. The caller starts the system again.
 if [ "${LEAVE_INSTALLED:-}" = yes ]; then

@@ -12,4 +12,5 @@ The first release. It is not published yet.
 - Finds damaged data and repairs it
 - One command installs it as a service on Debian 12 and 13 and Ubuntu 24.04 and 26.04, on x86-64 and arm64. Older processors, such as in a Raspberry Pi 4, get their own program
 - One command upgrades it. A version that does not work goes back by itself, and `sudo tinctura rollback` goes back later
+- One command makes a backup, and one restores it, also on another machine
 - Tools for agents over MCP, with a preview for each change and 7 days to undo a delete

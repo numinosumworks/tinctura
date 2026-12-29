@@ -58,6 +58,19 @@ It checks the signature, replaces the program, and watches the new version for a
 - `sudo tinctura rollback` goes back to the version before, once. Images that came later stay.
 - Without internet: put the archive, `SHA256SUMS` and `SHA256SUMS.sig` in one folder, and run `sudo tinctura upgrade --file /path/to/the/archive`.
 
+### Backup
+
+```sh
+sudo tinctura backup --to /mnt/other-disk/tinctura.tar
+sudo tinctura restore --from /mnt/other-disk/tinctura.tar
+```
+
+**Tinctura is off while it makes or restores a backup.** That takes as long as reading or writing all images. Machines that can also reach the original registry pull from there meanwhile.
+
+- **The backup** has all images, tags, settings and logs, but no unfinished uploads and no data that was found damaged. It is an ordinary tar file with a checksum at its end, so `tar -xf` also opens it. It is not encrypted, and only an administrator can read it.
+- **A restore** first shows what it replaces, and needs the value it gives you. It also works on another machine, after you installed Tinctura there. The disk needs room for the old and the new data at the same time. If something goes wrong, the old data comes back.
+- **To make one each night,** run the first command from a timer with a new file name each time. It never replaces a file.
+
 ## Try it
 
 Build it with [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), then start it:

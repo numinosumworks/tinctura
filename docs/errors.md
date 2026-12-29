@@ -45,7 +45,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `REPORT_NOT_SAVED` | `tinctura report` cannot make its file in the current folder. Or a file with the same name is there already, and it was not changed | Run it again, in a folder where you can write |
 | `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time. | Start `tinctura serve`, or give the path of its socket with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder | Stop the other one first |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `undo`, `pause`, `resume`, `limit`, `install`, `upgrade`, `rollback`, `mcp` or `serve` |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `undo`, `pause`, `resume`, `limit`, `install`, `upgrade`, `rollback`, `backup`, `restore`, `mcp` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
 
 ## From `tinctura doctor`
@@ -102,3 +102,13 @@ The script `install.sh` and `sudo tinctura install` give these. Except for `INST
 | `UPGRADE_REFUSED` | The program of the new version does not run on this server | Tell the owner of Tinctura |
 | `UPGRADE_RUNNING` | Another command is changing Tinctura now, or an upgrade does not come to its end | Wait until it is done. After 10 minutes, read `journalctl -u tinctura-upgrade` |
 | `UPGRADE_UNDONE` | The new version did not work. `cause` says why. The old version runs again, with its data from before the upgrade | Send `tinctura report` to the owner of Tinctura, and wait for the next version |
+
+## When making or restoring a backup
+
+`sudo tinctura backup` and `sudo tinctura restore` give these, and also `ALREADY_THERE`, `NOT_ADMINISTRATOR`, `NOT_INSTALLED`, `UPGRADE_RUNNING`, `CHANGES_PAUSED` and `PREVIEW_OUTDATED`. The data is as it was before.
+
+| Code | Cause | Repair |
+|---|---|---|
+| `BACKUP_DAMAGED` | The file is not a whole backup of Tinctura, for example because it was cut while it was copied | Copy it again, or use another backup |
+| `BACKUP_FAILED` | There is no backup. `cause` says why, for example because the disk is full. Tinctura runs again, if it ran before | Solve it and make the backup again |
+| `RESTORE_UNDONE` | The backup could not be used, or the restore was interrupted. `cause` says why. The data from before is there again | Solve it and restore again. The disk needs room for the old and the new data at the same time |
