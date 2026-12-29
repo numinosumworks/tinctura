@@ -19,5 +19,5 @@ The important choices in this project, and why they were made. How and when to w
 | [0013](0013-screens-for-people.md) | A screen in the terminal, not in the browser | Accepted |
 | [0014](0014-scan-images-in-a-separate-service.md) | Scan images in a separate service, and wait for a safe way to hand them over | Accepted |
 | [0015](0015-undo-and-restore.md) | `undo` brings a deleted image back, `restore` is only for backups | Accepted |
-| [0016](0016-own-registry-file-for-k3s.md) | A registry file of our own for k3s | Proposed |
-| [0017](0017-keep-choices-with-the-data.md) | Keep the owner's choices with the data | Proposed |
+| [0016](0016-own-registry-file-for-k3s.md) | A registry file of our own for k3s | Accepted |
+| [0017](0017-keep-choices-with-the-data.md) | Keep the owner's choices with the data | Accepted |

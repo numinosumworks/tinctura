@@ -181,6 +181,10 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
         backup(args[1..args.len()])
     } else if args.len() > 0 && args[0] == "restore" {
         restore(args[1..args.len()])
+    } else if args.len() > 0 && args[0] == "connect" {
+        connect(args[1..args.len()])
+    } else if args.len() > 0 && args[0] == "uninstall" {
+        uninstall(args[1..args.len()])
     } else if args.len() == 1 && args[0] == "service-file" {
         service_file()
     } else if args.len() > 0 {

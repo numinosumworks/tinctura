@@ -226,7 +226,7 @@ fn answer(mut conn: Conn, mut incoming: Incoming, rx: [u8], head: http.RequestHe
     }
     let req = try { read_request(rx, head)? } catch { std.Malformed { .. } | InvalidName { .. } => return bad_request() }
     if req.path == "/v2/" || req.path == "/v2" { return json_reply(200, "{}") }
-    if !is_push { return Site.answer(req) }
+    if !is_push { return check_reply(req.path) ?? Site.answer(req) }
     Site.receive(req) { => try next_piece(mut conn, mut incoming, limits.request_ms * 1_000_000) }
 }
 

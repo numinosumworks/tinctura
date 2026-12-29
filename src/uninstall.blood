@@ -1,0 +1,99 @@
+namespace tinctura
+
+/// It is there while the last files are removed, so that an interrupted removal can be finished.
+const REMOVING_FILE: str = "/opt/tinctura/removing"
+
+/// `tinctura uninstall [--delete-data FOLDER] [--confirm VALUE]`
+fn start_uninstall(args: [str]) -> (u8, str, Option<ChangeAnswer>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let folder = ""
+    let confirm = ""
+    let at: u64 = 0
+    while at < args.len() {
+        let has_value = at + 1 < args.len() && args[at + 1] != ""
+        if args[at] == "--delete-data" && has_value && folder == "" { folder = args[at + 1].clone() } else if args[at] == "--confirm" && has_value && confirm == "" { confirm = args[at + 1].clone() } else { fail stopped("WRONG_USE", "Use: tinctura uninstall [--delete-data FOLDER] [--confirm VALUE] [--json]", "sudo tinctura uninstall") }
+        at += 2
+    }
+    if std.sys.Fs.exists(REMOVING_FILE)? {
+        remove_programs()?
+        return (0, "Tinctura is removed. This finished an earlier removal that was interrupted", .None)
+    }
+    finish_running_job()?
+    let installed = read_installed()?
+    let connected = read_connected()?
+    if installed.is_none() && connected == (Connected { v: 1 }) { return (0, "Tinctura is not installed here. Nothing was changed", .None) }
+
+    let lines: Vec<str> = []
+    let stamp = ""
+    for target in ["docker", "k3s"] {
+        let .Some(c) = connection_of(connected, target) else { continue }
+        if changed_since(c)? is .Some(path) { lines.push("$path stays as it is, because somebody changed it after it was connected. Remove ${c.server} from it yourself") } else { lines.push("${title(target)} no longer asks Tinctura at ${c.server}, and has its settings from before${if target == "k3s" { " after its next restart" } else { "" }}") }
+        for f in c.files { stamp.push("${f.path} ${sum_of_file(f.path)?}\n") }
+    }
+    let data = ""
+    if installed is .Some(i) {
+        data = i.data.clone()
+        if folder != "" && folder != data { fail stopped("WRONG_USE", "The data is in $data, not in $folder. Nothing was changed", "sudo tinctura uninstall --delete-data $data") }
+        if std.sys.Fs.exists("$data/paused.json")? { fail stopped("CHANGES_PAUSED", "The emergency stop is on. Nothing was changed", "sudo tinctura resume") }
+        lines.push("Tinctura stops, and its program, services, user and group are removed")
+        lines.push(if folder != "" { "This is destructive. Everything in $data is deleted for good: images, tags, settings and logs" } else { "Your images and settings stay in $data. A new installation uses them again" })
+    } else if folder != "" {
+        fail stopped("WRONG_USE", "Tinctura has no data on this machine", "sudo tinctura uninstall")
+    }
+    let command = if folder == "" { "sudo tinctura uninstall" } else { "sudo tinctura uninstall --delete-data $folder" }
+    if preview(confirm, Effects { action: "uninstall", target: if folder == "" { "tinctura" } else { folder.clone() }, lines }, stamp, command)? is .Some(shown) { return shown }
+
+    let said: Vec<str> = []
+    for target in ["docker", "k3s"] {
+        let .Some(c) = connection_of(connected, target) else { continue }
+        if changed_since(c)? is .Some(path) {
+            said.push("$path still has ${c.server}, because somebody changed that file. Remove it yourself")
+        } else {
+            undo_files(target, c)?
+            if target == "k3s" { said.push("k3s asks Tinctura until it restarts, and then the original registries: sudo systemctl restart ${service_of("k3s") ?? "k3s"}") }
+        }
+        if installed.is_none() { forget(target)? } else { save_connection(target, .None)? }
+    }
+    if installed.is_some() {
+        remove_service(data, folder != "")?
+        said.push(if folder == "" { "Your images are still in $data" } else { "$data was deleted" })
+    }
+    (0, "Tinctura is removed${if said.is_empty() { "" } else { "\n- ${std.text.join(said, "\n- ")}" }}", .None)
+}
+
+/// Each step can run again, so a run that was killed is finished by the next one.
+fn remove_service(data: str, with_data: bool) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    for (service, file) in [(SERVICE, SERVICE_FILE), (UPGRADE_SERVICE, UPGRADE_SERVICE_FILE)] {
+        if !is_there(file)? { continue }
+        run_step("systemctl", ["disable", "--now", service.clone()])?
+        std.sys.Fs.remove(file)?
+        // It fails when there is nothing to reset.
+        let _ = answer_of("systemctl", ["reset-failed", service.clone()])?
+    }
+    run_step("systemctl", ["daemon-reload"])?
+    if is_there(data)? {
+        if with_data {
+            for entry in std.sys.Fs.list(data)? { if entry.name != "lost+found" { std.sys.Fs.remove_tree("$data/${entry.name}")? } }
+            // Not when it is a disk of its own.
+            let _ = answer_of("rmdir", [data.clone()])?
+        } else {
+            // Otherwise the next new user could get the number of the old one, and with it the images.
+            run_long("chown", ["-R", "-h", "--", "root:root", data.clone()])?
+        }
+    }
+    if answer_of("getent", ["passwd", "tinctura"])?.is_some() { run_step("userdel", ["tinctura"])? }
+    // The group stays after that when your agent is in it.
+    if answer_of("getent", ["group", "tinctura"])?.is_some() { run_step("groupdel", ["tinctura"])? }
+    put_file(REMOVING_FILE, [], 0o644)?
+    remove_programs()?
+}
+
+/// The last step. An installation finishes it too, because the command itself is gone then.
+fn remove_programs() needs { std.sys.Fs } fails { std.sys.IoError } {
+    if is_link_to(COMMAND, "$PROGRAMS/current/tinctura")? {
+        std.sys.Fs.remove(COMMAND)?
+        flush_folder("/usr/local/bin")?
+    }
+    for entry in std.sys.Fs.list(PROGRAMS)? { if entry.name != "removing" { std.sys.Fs.remove_tree("$PROGRAMS/${entry.name}")? } }
+    flush_folder(PROGRAMS)?
+    std.sys.Fs.remove_tree(PROGRAMS)?
+}

@@ -1,0 +1,81 @@
+namespace tinctura
+
+/// The settings as other programs read them: one line, in the same order.
+fn compact(text: Option<str>) -> str {
+    let .Some(one) = text else { return "refused" }
+    let .Ok(value) = try std.json.Value.parse(one) else { return "not JSON" }
+    value.encode()
+}
+
+test "other settings stay" {
+    let home = "192.168.1.5:5000"
+    let local = "\"127.0.0.0/8\",\"::1/128\""
+    for (before, after) in [
+        ("", "{\"registry-mirrors\":[\"http://$home\"],\"insecure-registries\":[\"$home\",$local]}"),
+        (" \n", "{\"registry-mirrors\":[\"http://$home\"],\"insecure-registries\":[\"$home\",$local]}"),
+        ("{\"debug\":true,\"big\":12345678901234567890123,\"small\":1.50,\"log-opts\":{\"b\":\"\\u00e9 $\",\"a\":null},\"dns\":[]}",
+            "{\"debug\":true,\"big\":12345678901234567890123,\"small\":1.50,\"log-opts\":{\"b\":\"é $\",\"a\":null},\"dns\":[],\"registry-mirrors\":[\"http://$home\"],\"insecure-registries\":[\"$home\",$local]}"),
+        ("{\"registry-mirrors\":[\"https://other\"],\"x\":1,\"insecure-registries\":[\"nas:1\",\"127.0.0.0/8\"]}",
+            "{\"registry-mirrors\":[\"http://$home\",\"https://other\"],\"x\":1,\"insecure-registries\":[\"nas:1\",\"127.0.0.0/8\",\"$home\",\"::1/128\"]}"),
+    ] {
+        let once = docker_with(before, home)
+        assert compact(once) == after
+        // The second time changes nothing, not even a space.
+        assert docker_with(once ?? "", home) == once
+    }
+    // Docker needs no exception for this machine, but forgets it when there is another one.
+    assert compact(docker_with("{}", "127.0.0.1:5000")) == "{\"registry-mirrors\":[\"http://127.0.0.1:5000\"]}"
+    assert compact(docker_with("{\"insecure-registries\":[\"nas:1\"]}", "127.0.0.1:5000")) == "{\"insecure-registries\":[\"nas:1\",$local],\"registry-mirrors\":[\"http://127.0.0.1:5000\"]}"
+    assert docker_with("{ \"registry-mirrors\": [\"http://127.0.0.1:5000/\"] }", "127.0.0.1:5000") == .Some("{ \"registry-mirrors\": [\"http://127.0.0.1:5000/\"] }")
+    // Docker only forgets a list that is written as empty.
+    assert compact(docker_without("{\"debug\":true}")) == "{\"debug\":true,\"registry-mirrors\":[],\"insecure-registries\":[$local]}"
+    assert compact(docker_without("{\"registry-mirrors\":[\"https://other\"]}")) == "{\"registry-mirrors\":[\"https://other\"],\"insecure-registries\":[$local]}"
+}
+
+test "a file that cannot be understood" {
+    for text in ["{", "[]", "null", "\"x\"", "not text", "{\"debug\":true,}", "{} {}", "{\"registry-mirrors\":\"http://x\"}", "{\"registry-mirrors\":[1]}", "{\"insecure-registries\":{}}", "{\"registry-mirrors\":[],\"registry-mirrors\":[]}"] {
+        assert docker_with(text, "127.0.0.1:5000").is_none()
+    }
+}
+
+test "the server is an address with a port" {
+    for good in ["127.0.0.1:5000", "192.168.1.5:5000", "[::1]:5000", "[fd00::1]:5000", "nas:5000", "nas.home.arpa:5000", "Server-1:80", "3d.local:5000"] { assert is_server(good) }
+    for bad in ["", "nas", "nas:", ":5000", "nas:0", "nas:65536", "nas:99999999999999999999", "nas:5000/x", "http://nas:5000", "0.0.0.0:5000", "[::]:5000", "1.2.3:5000", "1.2.3.400:5000", "a b:5000", "a\":5000", "a\n:5000", "-a:5000", "a..b:5000", "a_b:5000", "[fe80::1%eth0]:5000"] { assert !is_server(bad) }
+}
+
+test "options of connect" {
+    let o = connect_options(["k3s", "--server", "nas:5000", "--restart", "--confirm", "abc"])?
+    assert o.target == "k3s" && o.server == .Some("nas:5000") && o.restart && o.confirm == "abc"
+    for text in ["", "podman", "docker --restart", "docker --server", "docker --server x", "docker --server a:1 --server b:1", "docker --undo --server a:1", "docker --undo --check", "k3s --check --restart", "docker --check --confirm x", "docker --what"] {
+        let args = if text == "" { [] } else { text.split(" ") }
+        let .Err(refused) = try connect_options(args) else { fail NotFound {} }
+        assert refused.code == "WRONG_USE"
+    }
+}
+
+fn sum_of_text(text: str) -> str { Digest.of(std.bytes.of_str(text)).hex().clone() }
+
+test "only what Tinctura wrote is undone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/etc")?
+        let c = Connection { server: "nas:5000", files: [ChangedFile { path: "/etc/a", before: sum_of_text("old"), after: sum_of_text("new"), leaving: sum_of_text("leaving") }, ChangedFile { path: "/etc/b", before: "", after: sum_of_text("b") }], folders: [] }
+        for (a, b, changed) in [("old", "", ""), ("new", "b", ""), ("leaving", "b", ""), ("new", "x", "/etc/b"), ("mine", "b", "/etc/a"), ("", "b", "/etc/a")] {
+            for (path, text) in [("/etc/a", a.clone()), ("/etc/b", b.clone())] { if text == "" { std.sys.Fs.remove(path) ?? () } else { std.sys.write_text(path, text)? } }
+            assert (changed_since(c)? ?? "") == changed
+        }
+    }
+}
+
+test "the test image is whole" {
+    let parts = check_image()
+    let index = check_reply("/v2/own/tinctura-check/manifests/${check_digest()}")
+    assert index.is_some()
+    let sums: Vec<str> = parts.map { p => Digest.of(p.1).to_text() }
+    for (kind, data) in parts {
+        if !kind.ends_with("json") { continue }
+        // Everything that it names is there, with the right size.
+        let found = references(data)?
+        for one in found.parts { assert sums.contains(one.digest.to_text()) }
+    }
+    for path in ["/v2/own/tinctura-check/manifests/1", "/v2/own/tinctura-check/blobs/${check_digest()}", "/v2/own/tinctura-check/manifests/${Digest.of("x").to_text()}", "/v2/own/app/manifests/${check_digest()}"] { assert check_reply(path).is_none() }
+}

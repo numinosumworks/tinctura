@@ -118,6 +118,7 @@ pub fn install(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, st
         let .Some(lock) = std.sys.Fs.try_lock_path("/run/tinctura-administrator")? else { fail stopped("UPGRADE_RUNNING", "Another command is changing Tinctura now", "wait until it is done") }
         defer lock.release()
         if is_upgrading()? { fail stopped("UPGRADE_RUNNING", "An upgrade, a backup or a restore is not done yet", "sudo tinctura upgrade --check, which waits for it") }
+        if std.sys.Fs.exists(REMOVING_FILE)? { remove_programs()? }
         let before = read_installed()?
         let wanted = wanted_install(before, options)?
         check_places(before, wanted)?
@@ -163,7 +164,7 @@ fn check_places(before: Option<Installed>, wanted: Installed) needs { std.sys.Fs
     // A run that was killed can leave an empty folder, or a file that it did not finish.
     if is_there(PROGRAMS)? {
         if std.sys.Fs.lstat(PROGRAMS)?.kind != .Dir { fail in_the_way(PROGRAMS) }
-        for entry in std.sys.Fs.list(PROGRAMS)? { if entry.name != "installed.json.new" { fail in_the_way(PROGRAMS) } }
+        for entry in std.sys.Fs.list(PROGRAMS)? { if entry.name != "installed.json.new" && entry.name != "connected.json" { fail in_the_way(PROGRAMS) } }
     }
     for file in [SERVICE_FILE, UPGRADE_SERVICE_FILE] { if is_there(file)? { fail in_the_way(file) } }
     if answer_of("getent", ["passwd", "tinctura"])?.is_some() { fail in_the_way("the user tinctura") }
