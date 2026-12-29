@@ -131,7 +131,7 @@ S7 says: "Secrets must never appear in output, logs or command arguments." No ex
 - **The lasting link breaks it**, because its key stays valid. Whoever sees the output can read the page until the program stops.
 - **For the once-only link, it is an open question for the owner:** does a key that works once count as a secret? For yes: until somebody opens the link, the output holds a key that lets anyone in, and the rule names no exception. For no: after the first visit, the key in the output is worth nothing.
 
-The leak of the cookie is a separate problem. It stays, whatever the answer is.
+The leak of the cookie is a separate problem. It stays, whatever the answer is. On 2026-12-29 the owner dropped the web page, so the question was not answered.
 
 ### Other problems
 
