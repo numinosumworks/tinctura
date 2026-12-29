@@ -45,7 +45,7 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `REPORT_NOT_SAVED` | `tinctura report` cannot make its file in the current folder. Or a file with the same name is there already, and it was not changed | Run it again, in a folder where you can write |
 | `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time. | Start `tinctura serve`, or give the path of its socket with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder | Stop the other one first |
-| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `undo`, `pause`, `resume`, `limit`, `install`, `upgrade`, `rollback`, `backup`, `restore`, `mcp` or `serve` |
+| `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `undo`, `pause`, `resume`, `limit`, `install`, `upgrade`, `rollback`, `backup`, `restore`, `connect`, `uninstall`, `mcp` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
 
 ## From `tinctura doctor`
@@ -112,3 +112,13 @@ The script `install.sh` and `sudo tinctura install` give these. Except for `INST
 | `BACKUP_DAMAGED` | The file is not a whole backup of Tinctura, for example because it was cut while it was copied | Copy it again, or use another backup |
 | `BACKUP_FAILED` | There is no backup. `cause` says why, for example because the disk is full. Tinctura runs again, if it ran before | Solve it and make the backup again |
 | `RESTORE_UNDONE` | The backup could not be used, or the restore was interrupted. `cause` says why. The data from before is there again | Solve it and restore again. The disk needs room for the old and the new data at the same time |
+
+## When connecting or uninstalling
+
+`sudo tinctura connect` and `sudo tinctura uninstall` give these, and also `ALREADY_THERE`, `CHANGES_PAUSED`, `NOT_ADMINISTRATOR`, `PREVIEW_OUTDATED`, `SERVER_NOT_RUNNING` and `TOOL_MISSING`.
+
+| Code | Cause | Repair |
+|---|---|---|
+| `NOT_CONNECTED` | Docker or k3s did not get a test image that only Tinctura has. After `connect`, the settings from before are back | Do what `next` says. Is there a proxy in the settings of Docker, or did k3s not restart yet? |
+| `SETTINGS_CHANGED` | Somebody changed the file after it was connected, so Tinctura leaves it alone | Remove the address of Tinctura from the file yourself |
+| `SETTINGS_NOT_CHANGED` | The settings cannot be changed safely: the file is damaged, a link or not the administrator's, or the setting is already somewhere else | Add the lines that `next` shows yourself |

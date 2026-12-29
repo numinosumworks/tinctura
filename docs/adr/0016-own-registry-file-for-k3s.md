@@ -1,6 +1,6 @@
 # 0016. A registry file of our own for k3s
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 
 ## Context
@@ -27,4 +27,4 @@ When the owner has a `registries.yaml` or sets `private-registry`, k3s would ign
 ## Consequences
 
 - The agreement needs one more sentence: a work may have a second file with its own name when k3s cannot read something from the first.
-- `config.yaml.d` with this option is not tested yet. Task 5 of build plan 5 tests it with a real k3s, before the owner relies on it.
+- `config.yaml.d` with this option works. `tools/connect-real-test.sh` tests it with a real k3s.

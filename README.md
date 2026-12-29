@@ -58,6 +58,31 @@ It checks the signature, replaces the program, and watches the new version for a
 - `sudo tinctura rollback` goes back to the version before, once. Images that came later stay.
 - Without internet: put the archive, `SHA256SUMS` and `SHA256SUMS.sig` in one folder, and run `sudo tinctura upgrade --file /path/to/the/archive`.
 
+### Connect Docker and k3s
+
+Run this on each machine that pulls. A machine without Tinctura needs only the program there, no service:
+
+```sh
+sudo tinctura connect docker --server 192.168.1.5:5000
+sudo tinctura connect k3s --server 192.168.1.5:5000 --restart
+```
+
+Each command first shows what it changes, and needs the value it gives you. Then it pulls a test image that only Tinctura has. If that fails, the old settings come back. On the server itself you can leave out `--server`.
+
+- **Nothing stops.** Docker loads its settings again, and containers keep running while k3s restarts.
+- **When Tinctura is off,** Docker and k3s pull from the original registry.
+- **Docker** can do this only for Docker Hub. For GitHub, write the address in front: `192.168.1.5:5000/ghcr.io/astral-sh/uv`.
+- **Your own settings stay.** If a file cannot be changed safely, Tinctura prints the lines to add.
+- **To test or undo it,** add `--check` or `--undo`.
+
+### Uninstall
+
+```sh
+sudo tinctura uninstall
+```
+
+This undoes the connections of this machine and removes the program, the service and its user. Your images stay, unless you add `--delete-data /var/lib/tinctura`. On other machines, run `connect` with `--undo` first.
+
 ### Backup
 
 ```sh

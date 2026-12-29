@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runs tools/install-test.sh in a container with systemd: `tools/install-test-in.sh IMAGE PROGRAM BUILDS`,
+# Runs tools/connect-test.sh and tools/install-test.sh in a container with systemd: `tools/install-test-in.sh IMAGE PROGRAM BUILDS`,
 # such as debian:13, and tools/upgrade-test.sh with the folder BUILDS from tools/upgrade-builds.sh.
 set -eu
 cd "$(dirname "$0")/.."
@@ -17,6 +17,7 @@ ready() {
     until docker exec "$name" systemctl is-system-running 2> /dev/null | grep -Eq 'running|degraded'; do i=$((i + 1)); [ $i -lt 60 ] || { echo 'systemd did not start' >&2; docker logs "$name" >&2; exit 1; }; sleep 1; done
 }
 ready
+docker exec -e THROWAWAY_MACHINE=yes "$name" /src/tools/connect-test.sh "/src/$program"
 docker exec -e THROWAWAY_MACHINE=yes -e LEAVE_INSTALLED=yes "$name" /src/tools/install-test.sh "/src/$program"
 # The whole system starts again.
 docker restart "$name" > /dev/null

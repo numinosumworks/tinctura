@@ -13,4 +13,6 @@ The first release. It is not published yet.
 - One command installs it as a service on Debian 12 and 13 and Ubuntu 24.04 and 26.04, on x86-64 and arm64. Older processors, such as in a Raspberry Pi 4, get their own program
 - One command upgrades it. A version that does not work goes back by itself, and `sudo tinctura rollback` goes back later
 - One command makes a backup, and one restores it, also on another machine
+- `sudo tinctura connect` points Docker or k3s to Tinctura, tests it and can undo it
+- `sudo tinctura uninstall` puts the machine back as it was, and keeps the images
 - Tools for agents over MCP, with a preview for each change and 7 days to undo a delete

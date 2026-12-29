@@ -1,0 +1,42 @@
+namespace tinctura
+
+/// The name of a tiny image that every Tinctura has, for `connect --check`. Docker Hub cannot give a name
+/// under `own` to anyone, so whoever gets this image got it from Tinctura.
+const CHECK_NAME: str = "own/tinctura-check"
+const INDEX_TYPE: str = "application/vnd.oci.image.index.v1+json"
+const MANIFEST_TYPE: str = "application/vnd.oci.image.manifest.v1+json"
+
+/// The parts of the image, each with its type. The list for all processors comes last.
+fn check_image() -> Vec<(str, Vec<u8>)> {
+    // An empty tar file.
+    let layer = Vec.filled(1024, 0u8)
+    let layer_sum = Digest.of(layer).to_text()
+    let parts: Vec<(str, Vec<u8>)> = []
+    let images: Vec<str> = []
+    for processor in ["amd64", "arm64"] {
+        let config = std.bytes.of_str("{\"architecture\":\"$processor\",\"os\":\"linux\",\"config\":{},\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[\"$layer_sum\"]}}")
+        let manifest = std.bytes.of_str("{\"schemaVersion\":2,\"mediaType\":\"$MANIFEST_TYPE\",\"config\":{\"mediaType\":\"application/vnd.oci.image.config.v1+json\",\"digest\":\"${Digest.of(config).to_text()}\",\"size\":${config.len()}},\"layers\":[{\"mediaType\":\"application/vnd.oci.image.layer.v1.tar\",\"digest\":\"$layer_sum\",\"size\":${layer.len()}}]}")
+        images.push("{\"mediaType\":\"$MANIFEST_TYPE\",\"digest\":\"${Digest.of(manifest).to_text()}\",\"size\":${manifest.len()},\"platform\":{\"architecture\":\"$processor\",\"os\":\"linux\"}}")
+        parts.push(("application/octet-stream", config))
+        parts.push((MANIFEST_TYPE, manifest))
+    }
+    parts.push(("application/octet-stream", layer))
+    parts.push((INDEX_TYPE, std.bytes.of_str("{\"schemaVersion\":2,\"mediaType\":\"$INDEX_TYPE\",\"manifests\":[${std.text.join(images, ",")}]}")))
+    parts
+}
+
+fn check_digest() -> str {
+    let parts = check_image()
+    Digest.of(parts[parts.len() - 1].1).to_text()
+}
+
+/// Answers a pull of the image. Only checksums are known, so it never hides an image of the owner.
+fn check_reply(path: str) -> Option<Reply> {
+    if !path.contains("$CHECK_NAME/") { return .None }
+    for (kind, data) in check_image() {
+        let sum = Digest.of(data).to_text()
+        let place = if kind == INDEX_TYPE || kind == MANIFEST_TYPE { "manifests" } else { "blobs" }
+        if path == "/v2/$CHECK_NAME/$place/$sum" { return .Some(Reply { status: 200, headers: "Content-Type: $kind\r\nDocker-Content-Digest: $sum\r\n", body: .Bytes { data: data.clone() } }) }
+    }
+    .None
+}

@@ -131,6 +131,12 @@ pub fn backup(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std
 /// Runs `tinctura restore` in the same way. The first answer only shows what is replaced.
 pub fn restore(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer("restore", args) }
 
+/// Runs `tinctura connect`, which points Docker or k3s on this machine to Tinctura.
+pub fn connect(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer("connect", args) }
+
+/// Runs `tinctura uninstall`.
+pub fn uninstall(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer("uninstall", args) }
+
 /// Only an administrator can change the system, and only one at a time.
 fn administer(command: str, all: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     try {
@@ -140,9 +146,9 @@ fn administer(command: str, all: [str]) -> (u8, str) needs { std.sys.Fs, std.sys
         let args: Vec<str> = []
         let json = false
         for one in all { if one == "--json" { json = true } else { args.push(one.clone()) } }
-        if command == "restore" {
-            let (code, text, preview) = start_restore(args)?
-            if json && preview is .Some(shown) { return (code, std.json.encode(shown)) }
+        if command == "restore" || command == "connect" || command == "uninstall" {
+            let (code, text, shown) = match command { "restore" => start_restore(args)?, "connect" => start_connect(args)?, _ => start_uninstall(args)? }
+            if json && shown is .Some(answer) { return (code, std.json.encode(answer)) }
             return (code, if code == 0 && json { std.json.encode(Said { v: 1, ok: true, text }) } else { text })
         }
         let (code, text) = match command { "backup" => start_backup(args)?, "rollback" => go_back(args)?, _ => go_forward(args)? }
@@ -176,12 +182,16 @@ fn go_back(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sy
     run_upgrade(installed, installed.before, true)?
 }
 
+/// Lets an upgrade, a backup or a restore that was interrupted come to its end.
+fn finish_running_job() needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    if !is_upgrading()? { return }
+    let _ = answer_of("systemctl", ["start", "--no-block", UPGRADE_SERVICE])?
+    wait_for_upgrade(UPGRADE_NS)?
+}
+
 /// What is installed, after an earlier upgrade came to its end.
 fn ready_for_change(changes: bool) -> Installed needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
-    if is_upgrading()? {
-        let _ = answer_of("systemctl", ["start", "--no-block", UPGRADE_SERVICE])?
-        wait_for_upgrade(UPGRADE_NS)?
-    }
+    finish_running_job()?
     let .Some(installed) = read_installed()? else { fail stopped("NOT_INSTALLED", "Tinctura is not installed as a service here", "install it with install.sh") }
     if !installed.finished { fail stopped("NOT_INSTALLED", "The installation was interrupted", "run install.sh again") }
     if changes && std.sys.Fs.exists("${installed.data}/paused.json")? { fail stopped("CHANGES_PAUSED", "The emergency stop is on. Nothing was changed", "sudo tinctura resume") }

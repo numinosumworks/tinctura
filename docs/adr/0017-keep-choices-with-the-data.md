@@ -1,6 +1,6 @@
 # 0017. Keep the owner's choices with the data
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 
 ## Context

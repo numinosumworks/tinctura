@@ -85,7 +85,7 @@ All of them are for administrators. None is an agent's tool, and none is offered
 | `sudo tinctura rollback` | Goes back to the version before |
 | `sudo tinctura backup --to FILE` and `restore --from FILE` | One file with the whole data folder, checked after writing and before restoring |
 | `sudo tinctura connect k3s\|docker --server ADDRESS [--restart] [--check] [--undo]` | Points one machine to Tinctura. Shows the change first and needs `--confirm`, as in plan 4 |
-| `sudo tinctura uninstall [--delete-data]` | Undoes `connect` on this machine and removes the program and service |
+| `sudo tinctura uninstall [--delete-data FOLDER]` | Undoes `connect` on this machine and removes the program and service |
 
 ## Review focus
 
@@ -201,7 +201,7 @@ Built in two pull requests, both tested by `tools/upgrade-test.sh`. These things
 
 For Docker it adds one entry to `registry-mirrors`, and to `insecure-registries` if needed, keeps every other setting, and asks Docker to load its settings again. For k3s it writes only files with its own name, see [decision 0016](../adr/0016-own-registry-file-for-k3s.md). The file before the change is kept beside it, with its owner and permissions.
 
-- [ ] **Step 1: Write the failing tests.**
+- [x] **Step 1: Write the failing tests.**
 
 | Test or check | Must be true |
 |---|---|
@@ -213,7 +213,15 @@ For Docker it adds one entry to `registry-mirrors`, and to `insecure-registries`
 | `connect --check` | Fails with a code when the machine pulls from somewhere else |
 | Uninstall | The list of all files and settings of the machine is the same as before the install, except for the data folder |
 
-- [ ] **Step 2: Write the code and commit** as `feat: connect Docker and k3s, and undo it`.
+- [x] **Step 2: Write the code and commit** as `feat: connect Docker and k3s, and undo it`.
+
+These things are different from the text above, or were found while building:
+
+- **The test image is built into Tinctura,** as `own/tinctura-check`. Docker Hub cannot have that name, so a machine that gets the image got it from Tinctura. It needs no internet.
+- **Docker keeps a mirror when its key is gone** from the file, until it restarts. So undo loads empty lists first, and then puts the old file back.
+- **Docker 29 forgets that `127.0.0.1` needs no encryption** when it loads any `insecure-registries` again. So `connect` adds the addresses of the machine itself to that list.
+- **What was changed is in `/opt/tinctura/connected.json`,** not in `installed.json`, because a machine that only pulls has no installation.
+- **The images that stay after `uninstall` belong to `root`.** Otherwise the next new user could get the number of the old one, and read them.
 
 ## Task 6: What remains of the agent's side
 
