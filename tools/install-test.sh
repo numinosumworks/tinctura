@@ -202,6 +202,96 @@ answers "$home:5001" || failed 'the chosen address does not answer'
 case $(install) in *'already installed'*"$home:5001"*) ;; *) failed 'the address was forgotten' ;; esac
 passed 'only at home'
 
+# An address that the server gets late, as with DHCP. Before that, a stop works at once.
+ip address add 10.77.0.1/32 dev lo
+install --listen 10.77.0.1:5002 > /dev/null || failed 'an address on this machine'
+ip address del 10.77.0.1/32 dev lo
+systemctl restart tinctura
+sleep 20
+[ "$(systemctl show -p NRestarts --value tinctura)" = 0 ] && systemctl is-active --quiet tinctura || failed 'does not wait for its address'
+SECONDS=0; systemctl stop tinctura; [ "$SECONDS" -le 2 ] || failed "stopping while it waits took $SECONDS seconds"
+[ "$(systemctl show -p Result --value tinctura)" = success ] || failed 'a stop while it waits is a fault'
+systemctl start tinctura
+ip address add 10.77.0.1/32 dev lo
+for _ in $(seq 50); do ! answers 10.77.0.1:5002 2> /dev/null || break; sleep 0.1; done
+answers 10.77.0.1:5002 || failed 'the late address does not answer'
+ip address del 10.77.0.1/32 dev lo
+passed 'an address that comes late'
+
+# A stop in the middle of a pull, a push and a cleanup leaves no fault.
+clean
+mkdir -p "$work/store"
+python3 tools/many-images.py make "$work/store" 1000 > /dev/null
+head -c 40000000 /dev/urandom > "$work/layer"
+layer=$(sha256sum "$work/layer" | cut -d ' ' -f 1)
+mkdir -p "$work/store/blobs/sha256/${layer:0:2}"; cp "$work/layer" "$work/store/blobs/sha256/${layer:0:2}/$layer"
+echo '{"limit":10000000000,"images":[]}' > "$work/store/keep.json"
+touch "$work/store/.store.lock"
+mkdir -p /var/lib/tinctura && cp -a "$work/store/." /var/lib/tinctura/
+install > /dev/null || failed 'with 1,000 images'
+doctor() { systemctl stop tinctura; setpriv --reuid=tinctura --regid=tinctura --clear-groups tinctura doctor --data /var/lib/tinctura; }
+busy() { [ "$(systemctl show -p ActiveState --value tinctura)" = active ] || failed "$1: Tinctura does not run"; }
+clean_stop() {
+    busy "$1"
+    systemctl stop tinctura
+    [ "$(systemctl show -p Result --value tinctura)" = success ] || failed "$1: the stop is a fault"
+    doctor > "$work/doctor" || failed "$1: $(cat "$work/doctor")"
+    systemctl start tinctura
+    for _ in $(seq 50); do ! answers $address 2> /dev/null || break; sleep 0.1; done
+}
+curl -s --limit-rate 2M -o "$work/pulled" "http://$address/v2/library/app/blobs/sha256:$layer" & other=$!
+sleep 2; kill -0 $other 2> /dev/null || failed 'the pull is over already'
+clean_stop 'a stop during a pull'
+wait $other 2> /dev/null || true
+head -c 40000000 /dev/urandom > "$work/pushed"
+place=$(curl -fsS -D - -o /dev/null -X POST "http://$address/v2/own/new/blobs/uploads/" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
+case $place in http*) ;; *) place=http://$address$place ;; esac
+curl -s --limit-rate 2M -o /dev/null -X PATCH -H 'Content-Type: application/octet-stream' -T "$work/pushed" "$place" & other=$!
+sleep 2; kill -0 $other 2> /dev/null || failed 'the push is over already'
+clean_stop 'a stop during a push'
+wait $other 2> /dev/null || true
+images() { find /var/lib/tinctura/images -path '*_images/*' -type f | wc -l; }
+before=$(images)
+systemctl stop tinctura
+sed -i 's/"limit":[0-9]*/"limit":1000000/' /var/lib/tinctura/keep.json
+systemctl start tinctura
+for _ in $(seq 300); do [ "$(images)" = "$before" ] || break; sleep 0.02; done
+during=$(images)
+clean_stop 'a stop during a cleanup'
+[ "$during" -lt "$before" ] && [ "$during" -gt 200 ] || failed "the cleanup was not in the middle: $during of $before images"
+passed "a clean stop during a pull, a push and a cleanup, with $during of $before images left"
+
+# Ready within 2 seconds with 1,000 images.
+systemctl stop tinctura
+rm -rf /var/lib/tinctura; mkdir -p /var/lib/tinctura; cp -a "$work/store/." /var/lib/tinctura/; chown -R tinctura:tinctura /var/lib/tinctura; chmod 700 /var/lib/tinctura
+sync; echo 3 > /proc/sys/vm/drop_caches 2> /dev/null || true
+began=$(date +%s%N)
+systemctl start tinctura
+until curl -fs --max-time 5 "http://$address/v2/library/app/manifests/v999" > /dev/null; do sleep 0.01; done
+took=$((($(date +%s%N) - began) / 1000000))
+[ "$took" -le 2000 ] || failed "the start took $took ms"
+passed "answers $took ms after the start, with $(images) images"
+
+# Only crashes count, not what the owner does.
+clean
+install > /dev/null
+for _ in 1 2 3 4 5; do systemctl restart tinctura || failed 'the owner cannot restart it often'; sleep 0.5; done
+passed 'the owner can restart it often'
+
+# Off after the third crash in an hour, and the system says why.
+for crash in 1 2 3; do
+    pid=$(systemctl show -p MainPID --value tinctura)
+    kill -SEGV "$pid"
+    [ $crash = 3 ] || { for _ in $(seq 200); do ! answers $address 2> /dev/null || [ "$(systemctl show -p MainPID --value tinctura)" = "$pid" ] || break; sleep 0.1; done; answers $address || failed "does not come back after crash $crash"; }
+done
+sleep 12
+[ "$(systemctl is-active tinctura || true)" = failed ] || failed "after three crashes: $(systemctl is-active tinctura)"
+said=$(systemctl status tinctura --no-pager || true)
+case $said in *'Start request repeated too quickly'*) ;; *) failed "the status does not say why: $said" ;; esac
+install > /dev/null || failed 'an administrator cannot start it again'
+answers $address || failed 'does not answer again'
+passed 'off after three crashes'
+
 # Interrupted: killed before or after each program that it runs.
 clean
 install > /dev/null; wanted=$(state)
@@ -243,4 +333,5 @@ install > /dev/null || failed 'with the data of an earlier installation'
 userdel filler
 passed 'old data is used again'
 clean
+if [ "${LEAVE_INSTALLED:-}" = yes ]; then install > /dev/null; fi
 echo "ok: install on $(. /etc/os-release; echo "$PRETTY_NAME") $(uname -m)"

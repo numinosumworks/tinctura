@@ -40,6 +40,12 @@ curl -fsSL https://github.com/numinosumworks/tinctura/releases/latest/download/i
 
 Run the same command again to change the address. Images are in `/var/lib/tinctura`, or in the folder you choose with `--data` at the first installation. Your agent must run as a user without `sudo`, who is in the group `tinctura`.
 
+Tinctura starts with the server and comes back after a crash. After the third crash in an hour it stays off, and `systemctl status tinctura` says why. Then solve the cause, and start it again:
+
+```sh
+sudo systemctl reset-failed tinctura && sudo systemctl start tinctura
+```
+
 ## Try it
 
 Build it with [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), then start it:

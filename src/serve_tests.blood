@@ -234,3 +234,20 @@ test "serve reads the path of the socket" {
     assert serve_options(["--data", "/d", "--socket", "/run/t.sock"])?.socket == .Some("/run/t.sock")
     for args in ["--data /d --socket", "--data /d --socket /a --socket /b"] { assert (try serve_options(args.split(" "))).is_err() }
 }
+
+test "an address that comes late" {
+    assert serve_options(["--data", "/d"])?.wait == 0 && serve_options(["--data", "/d", "--wait", "120"])?.wait == 120
+    for args in ["--data /d --wait", "--data /d --wait x", "--data /d --wait -1", "--data /d --wait 3601", "--data /d --wait 1 --wait 1"] { assert (try serve_options(args.split(" "))).is_err() }
+    provide { std.sys.Host, Log.Nowhere } {
+        // No computer has this address. An address that is there, or in use, is not waited for.
+        let start = std.sys.Clock.now()
+        wait_for_address(std.sys.SocketAddr.parse("203.0.113.7:5000")?, 1)
+        let waited = std.sys.Clock.now()
+        assert waited >= start + 1_000_000_000
+        wait_for_address(std.sys.SocketAddr.localhost(0), 20)
+        let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 1 })?
+        defer std.sys.Net.close_quiet(move fd)
+        wait_for_address(std.sys.SocketAddr.localhost(std.sys.Net.local_port(fd)?), 20)
+        assert std.sys.Clock.now() < waited + 5_000_000_000
+    }
+}

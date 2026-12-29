@@ -7,6 +7,8 @@ pub struct ServeOptions {
     listen: std.sys.SocketAddr,
     /// Where commands and agents connect. `.None` means `tinctura.sock` in the data folder.
     socket: Option<str> = .None,
+    /// How many seconds to wait for an address that this computer does not have yet.
+    wait: u64 = 0,
 }
 
 /// The options are not as `tinctura serve` expects them.
@@ -15,13 +17,15 @@ pub struct WrongUse {}
 
 /// How long running requests may take after a stop signal.
 const STOP_NS: u64 = 5_000_000_000
+const MAX_WAIT: u64 = 3600
 
-/// Reads `--data DIR [--listen ADDRESS:PORT] [--socket PATH]`. Without `--listen`, only this computer
+/// Reads `--data DIR [--listen ADDRESS:PORT] [--socket PATH] [--wait SECONDS]`. Without `--listen`, only this computer
 /// can connect.
 pub fn serve_options(args: [str]) -> ServeOptions fails { WrongUse } {
     let data = ""
     let listen = ""
     let socket: Option<str> = .None
+    let wait: Option<u64> = .None
     let at: u64 = 0
     while at < args.len() {
         if at + 1 == args.len() || args[at + 1] == "" { fail WrongUse {} }
@@ -31,6 +35,9 @@ pub fn serve_options(args: [str]) -> ServeOptions fails { WrongUse } {
             listen = args[at + 1].clone()
         } else if args[at] == "--socket" && socket.is_none() {
             socket = .Some(args[at + 1].clone())
+        } else if args[at] == "--wait" && wait.is_none() {
+            wait = .Some(std.num.parse_u64(args[at + 1]) ?? fail WrongUse {})
+            if wait.unwrap_or(0) > MAX_WAIT { fail WrongUse {} }
         } else {
             fail WrongUse {}
         }
@@ -38,7 +45,7 @@ pub fn serve_options(args: [str]) -> ServeOptions fails { WrongUse } {
     }
     if data == "" { fail WrongUse {} }
     if listen == "" { listen = "127.0.0.1:5000" }
-    try { ServeOptions { data, listen: std.sys.SocketAddr.parse(listen)?, socket } } catch { std.Malformed { .. } => fail WrongUse {} }
+    try { ServeOptions { data, listen: std.sys.SocketAddr.parse(listen)?, socket, wait: wait ?? 0 } } catch { std.Malformed { .. } => fail WrongUse {} }
 }
 
 /// Makes the data folder, if there is none, so that only the user of Tinctura can open it. The log has
@@ -49,6 +56,22 @@ fn make_data_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let above = std.path.parent(folder) ?? ""
     if above != "" { std.sys.Fs.make_dir_all(above)? }
     std.sys.Fs.create_dir_mode(folder, 0o700)?
+}
+
+/// Waits until this computer has the address. After a restart it can come late from the router. Every
+/// other problem with it shows when the server listens.
+fn wait_for_address(listen: std.sys.SocketAddr, seconds: u64) needs { Log, std.sys.Net, std.sys.Clock } {
+    for second in 0..seconds {
+        match try std.sys.Net.listen(listen, std.sys.ListenOptions { backlog: 1 }) {
+            .Ok(fd) => {
+                std.sys.Net.close_quiet(move fd)
+                return
+            }
+            .Err(e) => if e.kind != (std.sys.IoKind.Other { code: std.os.EADDRNOTAVAIL }) { return },
+        }
+        if second == 0 { log_event(Event { event: "waiting for the address", about: listen.text() }) }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
 }
 
 /// Runs the registry until the program is asked to stop, and returns the exit status and what to
@@ -62,6 +85,8 @@ pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalo
         defer lock.release()
         remove_unfinished(options.data)?
         Catalog.load()
+        // Before the signals are caught, so that a stop ends this at once.
+        wait_for_address(options.listen, options.wait)
         let path = options.socket ?? "${options.data}/tinctura.sock"
         let socket = open_socket(path)?
         defer {
@@ -69,9 +94,10 @@ pub fn serve(options: ServeOptions) -> (u8, str) needs { Site, Downloads, Catalo
             std.sys.Fs.remove(path) ?? ()
             std.sys.Net.close_quiet(move socket)
         }
-        provide { Manage.Server(options.data, std.sys.Clock.now()) } {
-            serve_until_stopped(options, socket)
-        }
+        let ended = provide { Manage.Server(options.data, std.sys.Clock.now()) } { serve_until_stopped(options, socket) }
+        // No push continues after a restart, so a stop leaves nothing for `doctor`.
+        remove_unfinished(options.data) ?? ()
+        ended
     } catch {
         NoSocket { path } => (2, failure("CANNOT_LISTEN", "Cannot listen on $path. Another program uses it, something else is there, or its name is too long", Step { action: "choose another path with --socket", needs: "operate" })),
         std.sys.IoError { path, .. } => (2, failure("DATA_UNREADABLE", "Cannot read or change $path", Step { action: "check the data folder", needs: "owner" })),

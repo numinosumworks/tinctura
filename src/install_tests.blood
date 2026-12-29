@@ -33,7 +33,7 @@ test "an earlier choice stays" {
 
 test "the service file" {
     let text = service_text(Installed { v: 1, version: "1.2.3", listen: "192.168.1.5:5000", data: "/srv/t", finished: true })
-    for line in ["ExecStart=/opt/tinctura/current/tinctura serve --data /srv/t --listen 192.168.1.5:5000 --socket /run/tinctura/tinctura.sock", "ReadWritePaths=/srv/t", "User=tinctura", "ProtectSystem=strict", "ProtectHome=yes", "NoNewPrivileges=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "MemoryMax=256M", "StartLimitBurst=3"] {
+    for line in ["ExecStart=/opt/tinctura/current/tinctura serve --data /srv/t --listen 192.168.1.5:5000 --socket /run/tinctura/tinctura.sock --wait 120", "ReadWritePaths=/srv/t", "User=tinctura", "ExecStopPost=+/bin/sh -c 'if [ \"$$$$SERVICE_RESULT\" = success ]; then systemctl reset-failed tinctura.service; fi'", "ProtectSystem=strict", "ProtectHome=yes", "NoNewPrivileges=yes", "PrivateTmp=yes", "CapabilityBoundingSet=", "MemoryMax=256M", "StartLimitBurst=3"] {
         assert text.lines().contains(line)
     }
 }
