@@ -395,12 +395,21 @@ os.kill(pid, signal.SIGKILL)
 print(round(wait * 1000), peak)' "$1" "$DATA/changes.log" "$2"
 }
 # Prints how many lines of this round have no result. Fails when a line of the log is lost or damaged.
+# With "killed", the last line may be cut off, because the kill can hit while it is written. Tinctura keeps
+# such a line apart. "$WORK/cut" remembers exactly these, and every other line must be whole.
 unfinished() {
     sudo cat "$DATA/changes.log" > "$WORK/log-after"
     head -c "$(wc -c < "$WORK/log-before")" "$WORK/log-after" | cmp - "$WORK/log-before" >&2 || return 1
+    if [ "${1:-}" = killed ] && [ -n "$(tail -c 1 "$WORK/log-after")" ] && [ -n "$(new_lines)" ]; then
+        tail -n 1 "$WORK/log-after" >> "$WORK/cut"
+        echo >> "$WORK/cut"
+        echo >> "$WORK/log-after"
+    fi
     # shellcheck disable=SC2016
-    jq -Rse --argjson from "$(wc -l < "$WORK/log-before")" '
-        split("\n") | if .[-1] != "" then error("the last line is cut off") else .[:-1] end | map(fromjson)
+    jq -Rse --argjson from "$(wc -l < "$WORK/log-before")" --rawfile cut "$WORK/cut" '
+        ($cut | split("\n")) as $cut
+        | split("\n") | if .[-1] != "" then error("the last line is cut off") else .[:-1] end
+        | map(. as $text | if any($cut[]; . == $text and . != "") then {time: "cut", user: "cut", action: "cut", target: "cut", result: "cut"} else fromjson end)
         | if all(.time and .user and .action and .target) then .[$from:] else error("a field is missing") end
         | . as $lines | [range(length) as $i | $lines[$i] | select(.result == null) | . as $line
             | select($lines[$i + 1:] | any(.action == $line.action and .target == $line.target and .result != null) | not)] | length' "$WORK/log-after"
@@ -429,6 +438,7 @@ doctor_agrees() {
 
 # Rounds 0 to 2 are not killed, to learn how long each kind takes.
 TOOK=()
+: > "$WORK/cut"
 for round in 0 1 2; do
     stop_tinctura
     prepare "$round"
@@ -440,7 +450,11 @@ for round in 0 1 2; do
 done
 stop_tinctura
 MIDDLE=(0 0 0)
-for round in $(seq 3 22); do
+ROUNDS=0
+# 20 rounds, and then more for each kind that was hit in the middle less than twice, because the moments are random.
+for round in $(seq 3 52); do
+    if [ "$round" -gt 22 ] && [ "${MIDDLE[round % 3]}" -ge 2 ]; then continue; fi
+    ROUNDS=$((ROUNDS + 1))
     prepare "$round"
     exec 3< <(kill_during "$(tinctura_pid)" "${TOOK[KIND]}")
     read -r _ <&3 || fail "round $round: nothing waits for the change"
@@ -449,7 +463,7 @@ for round in $(seq 3 22); do
     exec 3<&-
     note_peak "$PEAK"
     retry 10 stopped || fail "round $round: Tinctura still runs"
-    OPEN=$(unfinished) || fail "round $round: a line of changes.log is lost or damaged: $(tail -n 5 "$WORK/log-after")"
+    OPEN=$(unfinished killed) || fail "round $round: a line of changes.log is lost or damaged: $(tail -n 5 "$WORK/log-after")"
     # A repair has a line for itself and one for the data.
     [ "$OPEN" -le $((KIND / 2 + 1)) ] || fail "round $round: lines without a result: expected at most $((KIND / 2 + 1)), got $OPEN"
     if [ "$OPEN" -gt 0 ]; then MIDDLE[KIND]=$((MIDDLE[KIND] + 1)); fi
@@ -482,7 +496,7 @@ for round in $(seq 3 22); do
 done
 [ "${MIDDLE[0]}" -ge 2 ] && [ "${MIDDLE[1]}" -ge 2 ] && [ "${MIDDLE[2]}" -ge 2 ] || fail "kills in the middle: expected at least 2 of each kind, got ${MIDDLE[0]} deletes, ${MIDDLE[1]} restores and ${MIDDLE[2]} repairs"
 start_tinctura
-passed "20 kills, in the middle of ${MIDDLE[0]} deletes, ${MIDDLE[1]} restores and ${MIDDLE[2]} repairs"
+passed "$ROUNDS kills, $(grep -c . "$WORK/cut" || true) cut lines, in the middle of ${MIDDLE[0]} deletes, ${MIDDLE[1]} restores and ${MIDDLE[2]} repairs"
 
 echo "== Size and memory"
 SIZE=$(wc -c < target/tinctura | tr -d ' ')
