@@ -430,8 +430,8 @@ This task was built before Task 6, with seven tools. The list is `agent_tools` i
 Plan 5 can be written when all of these are true:
 
 - [x] All five scripts pass on x86-64 and arm64
-- [ ] A second agent, which did not write the code, has written at least twenty hidden tests, most of them attempts to go around the owner, and they pass (B3)
-- [ ] The owner has connected their own agent through MCP, asked it to delete a test image, was asked for a yes in the chat, and got the image back with `restore`
+- [x] A second agent, which did not write the code, has written at least twenty hidden tests, most of them attempts to go around the owner, and they pass (B3)
+- [x] The owner has connected their own agent through MCP, asked it to delete a test image, was asked for a yes in the chat, and got the image back with `restore`
 - [x] The program size and memory use are recorded in the README, with their limits
 - [x] The G1 exception was looked at again
 
