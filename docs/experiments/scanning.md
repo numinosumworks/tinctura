@@ -2,7 +2,7 @@
 
 2026-12-28, folder test added on 2026-12-29 · Throwaway test for an optional part. Tinctura itself was not changed
 
-Can Tinctura tell its owner which images have known security problems? **Yes, but not safely yet.** Grype finds the problems and never reported success with an old or missing database. But it needs 4.2 GB of disk for its database. When it reads images from the registry, every scan counts as a use of the image, and on the same server a hijacked scanner could replace images that the owner pushed. Both faults are gone when the scanner gets the image as a folder instead. [Decision 0014](../adr/0014-scan-images-in-a-separate-service.md) proposes to wait until Tinctura can hand over an image in that way.
+Can Tinctura tell its owner which images have known security problems? **Yes, but not safely yet.** Grype finds the problems and never reported success with an old or missing database. But it needs 4.2 GB of disk for its database. When it reads images from the registry, every scan counts as a use of the image, and on the same server a hijacked scanner could replace images that the owner pushed. Both faults are gone when the scanner gets the image as a folder instead. [Decision 0014](../adr/0014-scan-images-in-a-separate-service.md) is to wait until Tinctura can hand over an image in that way.
 
 - **Grype** checks an image against a list of known security problems, its database.
 - **Syft** lists the packages in an image. Such a list is called an SBOM. SPDX and CycloneDX are two standard formats for it.
