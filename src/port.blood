@@ -1,0 +1,44 @@
+namespace tinctura
+
+/// Why nothing can listen on `address`, after trying it failed with `kind`.
+fn listen_refusal(address: std.sys.SocketAddr, kind: std.sys.IoKind) -> Refused needs { std.sys.Fs } {
+    if kind != (std.sys.IoKind.Other { code: std.os.EADDRINUSE }) {
+        return Refused { code: "CANNOT_LISTEN", cause: "Cannot listen on ${address.text()}. The address does not belong to this server, or this port needs an administrator", next: [Step { action: "choose another address with --listen", needs: "owner" }] }
+    }
+    let port = address.port()
+    if program_on(port) is .Some(name) {
+        return Refused { code: "PORT_IN_USE", cause: "The program ${quoted(name)} uses port $port already", next: [Step { action: "stop that program, or choose another port with --listen", needs: "owner" }] }
+    }
+    Refused { code: "PORT_IN_USE", cause: "Another program uses port $port already. Only an administrator can see which one", next: [Step { action: "sudo ss -ltnp 'sport = :$port'", needs: "owner" }] }
+}
+
+/// The name of the program that listens on the port, as far as this user may see it.
+fn program_on(port: u16) -> Option<str> needs { std.sys.Fs } {
+    let wanted: Vec<str> = []
+    for table in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        for line in (std.sys.Fs.read_text(table) ?? "").lines() {
+            if listening_socket(line, port) is .Some(inode) { wanted.push("socket:[$inode]") }
+        }
+    }
+    if wanted.is_empty() { return .None }
+    for process in std.sys.Fs.list("/proc") ?? [] {
+        let number: Option<u64> = try std.num.parse_u64(process.name)
+        if number.is_none() { continue }
+        let folder = "/proc/${process.name}"
+        for file in std.sys.Fs.list("$folder/fd") ?? [] {
+            if !wanted.contains(std.sys.Fs.read_link("$folder/fd/${file.name}") ?? "") { continue }
+            return .Some((std.sys.Fs.read_text("$folder/comm") ?? "").trim())
+        }
+    }
+    .None
+}
+
+/// The number of the socket, when this line of /proc/net/tcp is one that listens on the port.
+priv fn listening_socket(line: str, port: u16) -> Option<str> {
+    let fields = line.split(" ").filter { f => f != "" }
+    if fields.len() < 10 || fields[3] != "0A" { return .None }
+    let at = fields[1].find(":") ?? return .None
+    let found: Option<u64> = try std.num.parse_u64_radix(fields[1][at + 1..fields[1].len()], 16)
+    if found != .Some(port.to_u64()) { return .None }
+    .Some(fields[9].clone())
+}

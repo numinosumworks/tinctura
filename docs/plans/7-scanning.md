@@ -284,7 +284,7 @@ fn copy_image(to: str, image: OpenImage) needs { std.sys.Fs } fails { std.sys.Io
 | `an image that is not whole` | Any missing part gives `Incomplete` and an empty folder |
 | `damaged data is not handed over` | One changed bit gives `DigestMismatch` and an empty folder. The stored file stays for `doctor` |
 | `cleanup during a copy` | Between any two parts. The copy ends, all parts are closed before the bytes count as freed, and cleanup chose the same image as without it |
-| `a delete and a repair during a copy` | No data is lost, nothing stays open, and `restore` still works |
+| `a delete and a repair during a copy` | No data is lost, nothing stays open, and `undo` still works |
 | `a copy never removes an image` | With 1 byte too little room, nothing is copied and no image goes |
 | `a pull takes the space back` | Also during the scan: the copy goes, the connection closes, and no image goes that would have stayed without it |
 | `another disk` | If it would have less than 1 GB left, nothing is copied |
@@ -419,7 +419,7 @@ The SBOM goes to disk while it arrives. In memory, Tinctura keeps only dates, co
 | `a failure is no result` | Every `code`, a closed connection and a killed scanner: no `result.json`, and at most three tries in 24 hours. A busy scanner and a scan that Tinctura ended are no tries |
 | `saving never removes an image` | With 1 byte too little room: `SCAN_NO_ROOM`, and all images are there |
 | `results count` | `used` in `status` grows by exactly the size of the three files |
-| `the SBOM goes with the data` | After cleanup, and 7 days after a delete, it is gone. Before that `restore` finds it |
+| `the SBOM goes with the data` | After cleanup, and 7 days after a delete, it is gone. Before that `undo` finds it |
 | `a shared image keeps its SBOM` | It goes only with the last name |
 | `power loss while saving` | At every step there is a whole result or none, and the image is whole |
 | `power loss while removing` | At every step, no image has lost its data, and the rest goes with the leftovers |

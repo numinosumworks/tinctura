@@ -50,7 +50,7 @@ struct StatusReport {
     upgrade_undone: Option<Stopped>,
 }
 
-/// The deleted images that can be restored, and how many bytes only they need. `next_removal` is when the
+/// The deleted images that can be brought back, and how many bytes only they need. `next_removal` is when the
 /// next one is removed for good.
 @derive(std.Json, std.JsonSchema)
 struct DeletedCount {
@@ -120,7 +120,7 @@ fn status_text(r: StatusReport) -> str {
     }
     lines.push(if r.changes_left is .Some(left) { "Changes left this hour: $left of ${r.change_limit}" } else { "No changes are possible, because changes.log cannot be read" })
     if r.change_limit_damaged is .Some(d) { lines.push("Change limit: ${d.code} ${quoted(d.about)}, so it is ${r.change_limit}. Next: ${d.next[0].action}") }
-    if r.deleted.count > 0 { lines.push("Deleted images that can be restored: ${r.deleted.count}, ${size_text(r.deleted.size)}. The next one is removed for good at ${quoted(r.deleted.next_removal)}. Next: restore") }
+    if r.deleted.count > 0 { lines.push("Deleted images that can be brought back: ${r.deleted.count}, ${size_text(r.deleted.size)}. The next one is removed for good at ${quoted(r.deleted.next_removal)}. Next: undo") }
     std.text.join(lines, "\n")
 }
 
@@ -227,7 +227,7 @@ fn run_command(name: str, args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.
         "report" => collect(args),
         "keep" => keep(args),
         "delete" => delete(args),
-        "restore" => restore(args),
+        "undo" => bring_back(args),
         "pause" => stop_changes(args),
         "resume" => resume(args),
         "limit" => limit(args),
@@ -291,7 +291,7 @@ pub fn ask_doctor(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, s
         if call.args != "" { return run_tool(options, call) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } } }
         let (code, answer) = ask_tool(options.socket, call)
         if code != 0 { return (code, answer) }
-        let .Ok(report) = try std.json.decode<HealthReport>(answer) else { return (1, answer) }
+        let .Ok(report) = try std.json.decode<HealthReport>(answer) else { return (2, answer) }
         (if report.checked == "" || !report.faults.is_empty() { 1 } else { 0 }, if options.json { answer } else { health_text(report) })
     } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura doctor [--repair [--confirm VALUE]] [--socket PATH] [--json], or tinctura doctor --data DIR [--repair] [--json] when the server is stopped", Step { action: "doctor", needs: "read" })) }
 }
@@ -350,18 +350,18 @@ pub fn delete(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.s
     } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura delete NAME:TAG | NAME@CHECKSUM [--confirm VALUE] [--socket PATH] [--json]", Step { action: "images", needs: "read" })) }
 }
 
-/// Runs `tinctura restore` in the same way. Without a number, it shows what can be restored.
-pub fn restore(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// Runs `tinctura undo` in the same way. Without a number, it shows what can be brought back.
+pub fn bring_back(args: [str]) -> (u8, str) needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
     try {
         let options = tool_options(args)?
-        if options.rest.is_empty() { return run_tool(options, ToolCall { tool: RESTORE }) { answer => (try std.json.decode<RestoreList>(answer)).ok().map { move l => restore_text(l) } } }
+        if options.rest.is_empty() { return run_tool(options, ToolCall { tool: UNDO }) { answer => (try std.json.decode<UndoList>(answer)).ok().map { move l => undo_text(l) } } }
         // The number also works as the option that it is for agents.
         let rest = if options.rest[0] == "--number" { options.rest.slice(1, options.rest.len()) } else { options.rest.clone() }
         let (text, confirm) = one_value(rest)?
         let read: Option<u64> = try std.num.parse_u64(text)
         let .Some(number) = read else { fail WrongUse {} }
-        run_tool(options, ToolCall { tool: RESTORE, args: std.json.encode(RestoreArgs { number: .Some(number) }), confirm }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
-    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura restore [NUMBER] [--confirm VALUE] [--socket PATH] [--json]", Step { action: RESTORE, needs: "read" })) }
+        run_tool(options, ToolCall { tool: UNDO, args: std.json.encode(UndoArgs { number: .Some(number) }), confirm }) { answer => (try std.json.decode<ChangeAnswer>(answer)).ok().map { move a => change_text(a, options.socket) } }
+    } catch { WrongUse { .. } => (2, failure("WRONG_USE", "Use: tinctura undo [NUMBER] [--confirm VALUE] [--socket PATH] [--json]", Step { action: UNDO, needs: "read" })) }
 }
 
 /// Reads `VALUE [--confirm VALUE]`.

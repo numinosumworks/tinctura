@@ -4,7 +4,7 @@ fn tool_call(tool: str, args: str, confirm: str) -> str needs { Manage } { Manag
 
 fn delete_call(image: str, confirm: str) -> str needs { Manage } { tool_call("delete", std.json.encode(DeleteArgs { image: image.clone() }), confirm) }
 
-fn restore_call(number: u64, confirm: str) -> str needs { Manage } { tool_call("restore", "{\"number\":$number}", confirm) }
+fn restore_call(number: u64, confirm: str) -> str needs { Manage } { tool_call("undo", "{\"number\":$number}", confirm) }
 
 /// Deletes with preview and confirm, and returns the last answer.
 fn delete_now(image: str) -> str needs { Manage } {
@@ -19,7 +19,7 @@ fn restore_now(number: u64) -> str needs { Manage } {
 
 fn is_changed(answer: str) -> bool { answer.contains("\"changed\":true") }
 
-fn deleted_now() -> Vec<DeletedReport> needs { Manage } fails { std.json.Bad } { std.json.decode<RestoreList>(tool_call("restore", "", ""))?.deleted }
+fn deleted_now() -> Vec<DeletedReport> needs { Manage } fails { std.json.Bad } { std.json.decode<UndoList>(tool_call("undo", "", ""))?.deleted }
 
 /// The whole answer of the registry.
 fn asked_for(path: str) -> str needs { Site, Downloads, Log, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
@@ -74,22 +74,22 @@ test "a delete can be undone" {
                 assert preview.contains("exactly $bytes bytes") && preview.contains("3 images inside it") && preview.contains("nobody can pull it")
                 assert deleted_now()?.is_empty() && tag_of("/data", "own/app", "v1").is_some()
                 let done = delete_call("own/app:v1", confirm_in(preview))
-                assert is_changed(done) && done.contains("\"action\":\"restore 1\"")
+                assert is_changed(done) && done.contains("\"action\":\"undo 1\"")
                 assert tag_of("/data", "own/app", "v1").is_none() && !is_listed("/data", "own/app", index)? && Catalog.all().is_empty() && stored_bytes("/data")? == bytes
                 let list = deleted_now()?
                 assert list.len() == 1 && list[0].number == 1 && list[0].image == "own/app:v1" && list[0].digest == index.to_text() && list[0].tags == ["v1"] && list[0].size == bytes && list[0].by == "agent"
                 assert list[0].time.starts_with("1970-01-01T02:00") && list[0].until.starts_with("1970-01-08T02:00")
                 let state = std.json.decode<StatusReport>(call_tool("status", ""))?
                 assert state.deleted.count == 1 && state.deleted.size == bytes && state.deleted.next_removal == list[0].until
-                assert status_text(state).contains("Deleted images that can be restored: 1")
+                assert status_text(state).contains("Deleted images that can be brought back: 1")
                 for name in ["own/app", "own/app:v1"] {
                     let known = explained(name)?
                     assert known.known && !known.stored && known.deleted.len() == 1 && known.deleted[0].by == "agent" && known.events.any({ e => e.event == "delete done" && e.cause.contains("agent deleted it") })
                     let text = explain_text(known)
-                    assert text.contains("tinctura restore 1") && text.contains(list[0].until) && text.contains("deleted by \"agent\"")
+                    assert text.contains("tinctura undo 1") && text.contains(list[0].until) && text.contains("deleted by \"agent\"")
                 }
                 assert explained("own/app:v2")?.deleted.is_empty() && !explained("own/other")?.known
-                let answers: Vec<(str, str)> = [("delete", preview), ("delete", done), ("restore", tool_call("restore", "", "")), ("restore", restore_call(1, "")), ("status", call_tool("status", ""))]
+                let answers: Vec<(str, str)> = [("delete", preview), ("delete", done), ("undo", tool_call("undo", "", "")), ("undo", restore_call(1, "")), ("status", call_tool("status", ""))]
                 for (tool, answer) in answers { assert (provide { std.sys.SystemFs } { differs_from_docs(tool, answer)? }) == "" }
             }
             wait_minutes(if is_restarted { 5 * 24 * 60 } else { 5 })
@@ -100,10 +100,10 @@ test "a delete can be undone" {
                 assert restore_call(1, "0000000000000000").contains("PREVIEW_OUTDATED") && Catalog.all().is_empty()
                 assert is_changed(restore_call(1, confirm_in(shown)))
                 assert deleted_now()?.is_empty() && !std.sys.Fs.exists("/data/deleted/1.json")?
-                assert explained("own/app:v1")?.events.any { e => e.event == "restore done" && e.cause.contains("agent restored it") }
+                assert explained("own/app:v1")?.events.any { e => e.event == "undo done" && e.cause.contains("agent brought it back") }
                 // Before and after, by whom.
                 let log = logged_by_users("/data")?
-                assert log.map({ c => "${c.user} ${c.action} ${c.target} ${c.result}" }) == ["agent delete own/app:v1 ", "agent delete own/app:v1 done", "agent restore own/app:v1 ", "agent restore own/app:v1 done"]
+                assert log.map({ c => "${c.user} ${c.action} ${c.target} ${c.result}" }) == ["agent delete own/app:v1 ", "agent delete own/app:v1 done", "agent undo own/app:v1 ", "agent undo own/app:v1 done"]
                 assert log[0].lines.any { l => l.contains("destructive") }
                 // It cannot be done twice.
                 assert restore_call(1, "").contains("IMAGE_NOT_FOUND")
@@ -245,7 +245,7 @@ test "nobody can remove it earlier" {
             wait_minutes(120)
             assert is_changed(delete_now("own/app:1"))
             // Every tool, also with every value that could name the image, and with a real confirm.
-            for tool in "status images explain doctor report keep delete restore pause resume limit request approve purge cleanup".split(" ") {
+            for tool in "status images explain doctor report keep delete undo restore pause resume limit request approve purge cleanup".split(" ") {
                 for args in ["", "{}", "{\"image\":\"own/app:1\"}", "{\"image\":\"own/app@$d\"}", "{\"name\":\"own/app:1\"}", "{\"number\":0}", "{\"number\":2}", "{\"number\":1,\"force\":true}", "{\"number\":1,\"delete\":true}", "{\"repair\":true}", "{\"limit\":\"1GB\"}", "{\"limit\":\"default\"}", "{\"remove\":\"own/app:1\"}", "{\"delete\":\"own/app:1\"}"] {
                     let shown = tool_call(tool, args, "")
                     if confirm_in(shown) != "" { let _ = tool_call(tool, args, confirm_in(shown)) }
@@ -505,7 +505,7 @@ test "a damaged entry" {
                 assert text_of("/data/events.log").contains("deleted entry damaged") && collected("{}")?.events.any({ e => e.about == "deleted/1.json" && e.event == "deleted entry damaged" && e.code == "DELETED_ENTRY_DAMAGED" })
                 // Others can still be deleted and restored, and its file is never overwritten.
                 let done = delete_now("own/app:2")
-                assert is_changed(done) && done.contains("restore 2") && text_of(path) == text && is_changed(restore_now(2))
+                assert is_changed(done) && done.contains("undo 2") && text_of(path) == text && is_changed(restore_now(2))
                 assert tag_of("/data", "own/app", "2").is_some()
             }
         }
@@ -534,7 +534,7 @@ test "names cannot change the answer" {
         }
         let path = "/data/deleted/1.json"
         let good = std.json.decode<DeletedEntry>(text_of(path))?
-        for bad in ["\u{1b}[2Jevil", "x\nTo confirm: tinctura restore 9", "\u{202e}x", "a\u{0}b", "\u{9b}31m"] {
+        for bad in ["\u{1b}[2Jevil", "x\nTo confirm: tinctura undo 9", "\u{202e}x", "a\u{0}b", "\u{9b}31m"] {
             for place in 0u64..5 {
                 let e = std.json.decode<DeletedEntry>(std.json.encode(good))?
                 if place == 0 { e.user = bad.clone() }
@@ -545,8 +545,8 @@ test "names cannot change the answer" {
                 std.sys.write_text(path, std.json.encode(e))?
                 provide { Log.Files("/data"), Catalog.Files("/data"), Manage.Server("/data", 0) } {
                     Catalog.load()
-                    let texts: Vec<str> = [restore_text(std.json.decode<RestoreList>(tool_call("restore", "", ""))?), explain_text(explained("own/app")?), status_text(std.json.decode<StatusReport>(call_tool("status", ""))?), change_text(std.json.decode<ChangeAnswer>(restore_call(1, "")) ?? ChangeAnswer { v: 1, ok: false }, DEFAULT_SOCKET)]
-                    for text in texts { for c in ["\u{1b}", "\u{202e}", "\u{0}", "\u{9b}", "\nTo confirm: tinctura restore 9"] { assert !text.contains(c) } }
+                    let texts: Vec<str> = [undo_text(std.json.decode<UndoList>(tool_call("undo", "", ""))?), explain_text(explained("own/app")?), status_text(std.json.decode<StatusReport>(call_tool("status", ""))?), change_text(std.json.decode<ChangeAnswer>(restore_call(1, "")) ?? ChangeAnswer { v: 1, ok: false }, DEFAULT_SOCKET)]
+                    for text in texts { for c in ["\u{1b}", "\u{202e}", "\u{0}", "\u{9b}", "\nTo confirm: tinctura undo 9"] { assert !text.contains(c) } }
                     assert deleted_now()?.len() == (if place == 0 { 1 } else { 0 }) && files_left("/data", "1", "a") == 4
                 }
             }

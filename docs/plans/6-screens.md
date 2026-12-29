@@ -6,7 +6,7 @@
 
 **For agentic workers:** required sub-skill is superpowers:subagent-driven-development or superpowers:executing-plans. Work through the tasks in order and tick each step.
 
-**Goal:** the owner sees the state of Tinctura in a terminal, and can keep, delete, restore and pause from there, without a new way into the store.
+**Goal:** the owner sees the state of Tinctura in a terminal, and can keep, delete, bring back and pause from there, without a new way into the store.
 
 **Architecture:** `tinctura ui` is a thin program, like the commands. It asks the running server through the socket and shows the answers. The server decides everything: what is allowed, what a change does, the limit and the log. The screen has two parts. One holds what is shown and what a key does, and is tested without a terminal. The other starts the terminal and asks the server. Before that, `images` learns to say what is kept and pushed, and to list everything.
 
@@ -23,7 +23,7 @@ Decided on 2026-12-29. [Decision 0013](../adr/0013-screens-for-people.md) says t
 | Build `tinctura ui`? | Yes, later: after the first release |
 | Build `tinctura web`? | No |
 | In which order? | First what the tools do not offer yet, then a screen that reads, then changes |
-| Which changes? | `keep`, `delete`, `restore` and `pause`. The preview is always shown, and its value is sent with `confirm` |
+| Which changes? | `keep`, `delete`, `undo` and `pause`. The preview is always shown, and its value is sent with `confirm` |
 | What about `resume` and `limit`? | They need `sudo`. The screen shows the exact command and never asks for a password |
 
 ## What the owner must still approve
@@ -140,11 +140,11 @@ A third line appears only when something is wrong, with the most important first
 | `1` | Images: name, tags, size, last use, and `kept` or `pushed` | `images`, 500 at a time |
 | `Enter` on an image | What is known about it | `explain` |
 | `2` | Faults of the last check, with the next step | `doctor`. The page says that this also starts a new check |
-| `3` | Deleted images, and until when each can be restored | `restore` without a number |
+| `3` | Deleted images, and until when each can be brought back | `undo` without a number |
 | `4` | Kept images | `keep` without a change |
 | `5` | The whole status, and the commands for the owner | `status` |
 | `d` on an image | Delete | `delete` |
-| `b` on a deleted image | Bring back | `restore` with its number |
+| `b` on a deleted image | Bring back | `undo` with its number |
 | `k` on page 1, `u` on page 4 | Keep, and do not keep any more. Page 1 does not know which tag is kept, so `u` only says there to press `4` | `keep` |
 | `p` | The emergency stop | `pause` |
 | `y` | Yes, to the preview on the screen | The same call with `confirm` |
@@ -339,7 +339,7 @@ So a text with the letters `\u000a` looks like a line break. Neither can control
 | Hostile server | A false server puts control characters into every text. None of them is in the recording |
 | Limits | The table “How the limits are checked” |
 
-- [ ] **Step 4: Write the code,** and add one sentence to decision 0013: “On 2026-12-29, the owner also asked for `keep`, `delete`, `restore` and `pause` from the screen, always with a preview or a question first.”
+- [ ] **Step 4: Write the code,** and add one sentence to decision 0013: “On 2026-12-29, the owner also asked for `keep`, `delete`, `undo` and `pause` from the screen, always with a preview or a question first.”
 - [ ] **Step 5: Commit** as `feat: show the status on a screen`.
 
 **To show:** the status on the screen, on both processors, and the four numbers.
@@ -382,7 +382,7 @@ Pages 2, 3 and 4.
 | `faults are asked for once` | Opening page 2 calls `doctor` once, and `r` once more. 10 minutes on any page never call it |
 | `faults with their next step` | Each line has the code, the cause and the step. A repair is shown as the command `tinctura doctor --repair` |
 | `before the first check` | The page says that no check has ended yet, and not that there are no faults |
-| `deleted images` | Each has its number, name, size, who deleted it, and until when it can be restored |
+| `deleted images` | Each has its number, name, size, who deleted it, and until when it can be brought back |
 | `kept images` | Those that are not stored yet are marked. The page shows the commands for the disk limit and for other names |
 | `pages that are asked for again` | Pages 3 and 4 follow the table under “When it asks”, and `explain` is asked for only by opening it and with `r` |
 | `what was left out` | When `more` is not 0, each page says how many are missing |
@@ -390,7 +390,7 @@ Pages 2, 3 and 4.
 - [ ] **Step 2: Write the code and commit** as `feat: show faults, deleted and kept images on the screen`.
 - [ ] **Step 3: Stop.** The owner uses the screen on a real server, also over `ssh -t`, in the terminal windows they use. What they miss is written down before Task 5.
 
-## Task 5: Delete and restore from the screen
+## Task 5: Delete and bring back from the screen
 
 **Changes:** `src/screen.blood`, `src/ui.blood`, `tools/screen-test.py`, `docs/errors.md` and their tests
 
@@ -403,7 +403,7 @@ struct Preview { call: ToolCall, answer: ChangeAnswer, is_read: bool, is_sent: b
 fn ask_preview(mut s: Screen, call: ToolCall) -> Question
 ```
 
-`d` on an image with one tag asks for `NAME:TAG`. With several tags, the owner first chooses one of them, or the whole version, `NAME@CHECKSUM`. Without a tag, it is the version. `b` asks for `restore` with the number.
+`d` on an image with one tag asks for `NAME:TAG`. With several tags, the owner first chooses one of them, or the whole version, `NAME@CHECKSUM`. Without a tag, it is the version. `b` asks for `undo` with the number.
 
 The preview shows every line of `effects.lines` and every warning, filtered but never shortened. A long one scrolls. `y` sends the same call with `confirm`. The answer, with the way to undo it, is shown on whatever page is open, until a key is pressed after the quiet second.
 
@@ -433,7 +433,7 @@ The preview shows every line of `effects.lines` and every warning, filtered but 
 | `one tag or the whole version` | With three tags, each choice sends the right name. Tags that are not in the list are named by their number |
 
 - [ ] **Step 2: Add to `tools/screen-test.py`:** delete a pushed image and bring it back, only with keys. Afterwards it can be pulled, and `changes.log` has both lines with the user who ran the screen. The eleventh change in an hour is refused. With a false server that is silent after `y`: `q` prints `RESULT_NOT_KNOWN` within 7 seconds, after the terminal is restored, and SIGTERM ends the program within 2 seconds with the terminal restored.
-- [ ] **Step 3: Write the code and commit** as `feat: delete and restore images from the screen`.
+- [ ] **Step 3: Write the code and commit** as `feat: delete and bring back images from the screen`.
 
 **To show:** a delete, its undo, and the lines in the log.
 

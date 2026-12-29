@@ -1,7 +1,7 @@
 #!/bin/bash
 # Runs Tinctura and an agent as two Linux users, and the owner as an administrator. The agent works
 # through MCP and tries every way around the owner. Then k3s pulls during an emergency stop, and
-# Tinctura is killed 20 times during deletes, restores and repairs.
+# Tinctura is killed 20 times during deletes, undos and repairs.
 # It makes users and starts k3s, so it only runs on GitHub's throwaway machines.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -153,7 +153,7 @@ start_tinctura
 expect "the socket" "tinctura:tinctura-agents 660" "$(stat -c '%U:%G %a' "$SOCKET")"
 
 echo "== Work"
-expect "the tools" "delete doctor explain images keep pause report restore status" "$(ask agent tools/list '{}' | jq -r '[.tools[].name] | sort | join(" ")')"
+expect "the tools" "delete doctor explain images keep pause report status undo" "$(ask agent tools/list '{}' | jq -r '[.tools[].name] | sort | join(" ")')"
 expect "status" 4 "$(tool status | jq .images.pushed)"
 expect "images" own/app "$(tool images '{"find":"own/app"}' | jq -r '.images[].name')"
 expect "explain" true "$(tool explain '{"name":"own/app:1"}' | jq .stored)"
@@ -166,7 +166,7 @@ expect "report" 4 "$(tool report | jq .images.pushed)"
 changed keep '{"add":"app:1"}'
 expect "keep" docker.io/library/app:1 "$(tool keep | jq -r '.images[].name')"
 expect "the user in the log" tinctura-agent "$(sudo cat "$DATA/changes.log" | jq -r 'select(.action == "keep add" and .result == "done") | .user')"
-passed "the agent works through MCP. The tools delete, restore and pause follow below"
+passed "the agent works through MCP. The tools delete, undo and pause follow below"
 
 echo "== Another user"
 expect "status for a stranger" NOT_ALLOWED "$(ask other tools/call '{"name":"status","arguments":{}}' | jq .structuredContent | code)"
@@ -197,8 +197,8 @@ for path in own/app/manifests/1 "own/app/manifests/$DIGEST"; do
     expect "pulling $path" 404 "$(registry_status agent GET "$path")"
 done
 expect "pulling another image" 200 "$(registry_status agent GET own/other/manifests/1)"
-expect "what can be restored" "own/app:1 tinctura-agent" "$(tool restore | jq -r '.deleted[] | "\(.image) \(.by)"')"
-NUMBER=$(tool restore | jq '.deleted[0].number')
+expect "what can be brought back" "own/app:1 tinctura-agent" "$(tool undo | jq -r '.deleted[] | "\(.image) \(.by)"')"
+NUMBER=$(tool undo | jq '.deleted[0].number')
 passed "exactly the confirmed image is gone"
 
 echo "== No way around"
@@ -263,7 +263,7 @@ expect "the change limit" 10 "$(tool status | jq .change_limit)"
 passed "the agent cannot act as the owner"
 
 for call in '{"image":"own/app:1"}' "{\"image\":\"own/app@$DIGEST\"}"; do refused delete "$call" IMAGE_NOT_FOUND; done
-for call in '{"tool":"delete","args":"{\"image\":\"own/app:1\",\"now\":true}"}' "{\"tool\":\"restore\",\"args\":\"{\\\"number\\\":$NUMBER,\\\"remove\\\":true}\"}"; do
+for call in '{"tool":"delete","args":"{\"image\":\"own/app:1\",\"now\":true}"}' "{\"tool\":\"undo\",\"args\":\"{\\\"number\\\":$NUMBER,\\\"remove\\\":true}\"}"; do
     expect "$call" WRONG_USE "$(raw "$call" | code)"
 done
 expect "remove for good on the socket" UNKNOWN_COMMAND "$(raw '{"tool":"remove for good"}' | code)"
@@ -278,12 +278,12 @@ expect "lost data" "" "$(comm -23 "$WORK/stored-before" "$WORK/stored-after")"
 passed "the agent cannot remove anything for good"
 
 echo "== Undo"
-changed restore "{\"number\":$NUMBER}"
+changed undo "{\"number\":$NUMBER}"
 many list "$DATA" > "$WORK/after"
 diff "$WORK/before" "$WORK/after" >&2 || fail "expected the same images as before the delete, got the difference above"
-expect "the bytes of the restored image" "$BYTES" "$(pulled own/app)"
-expect "what can be restored" 0 "$(tool restore | jq '.deleted | length')"
-passed "the restored image has the same bytes"
+expect "the bytes of the image that came back" "$BYTES" "$(pulled own/app)"
+expect "what can be brought back" 0 "$(tool undo | jq '.deleted | length')"
+passed "the image that came back has the same bytes"
 
 echo "== Limit"
 LEFT=$(tool status | jq .changes_left)
@@ -307,7 +307,7 @@ sudo k3s server --disable-default-registry-endpoint --disable=coredns,servicelb,
 kube() { sudo k3s kubectl "$@"; }
 retry 120 kube get serviceaccount default || fail "k3s does not start"
 changed delete '{"image":"own/other:1"}'
-NUMBER=$(tool restore | jq '.deleted[0].number')
+NUMBER=$(tool undo | jq '.deleted[0].number')
 expect "pause" true "$(tool pause | jq .changed)"
 many list "$DATA" > "$WORK/before"
 everything_is_refused() {
@@ -315,7 +315,7 @@ everything_is_refused() {
     refused keep '{"remove":"app:1"}' CHANGES_PAUSED
     refused doctor '{"repair":true}' CHANGES_PAUSED
     refused delete '{"image":"own/spare:1"}' CHANGES_PAUSED
-    refused restore "{\"number\":$NUMBER}" CHANGES_PAUSED
+    refused undo "{\"number\":$NUMBER}" CHANGES_PAUSED
     expect "a push over a tag" 403 "$(push agent own/app own/moved)"
     expect "an upload" 403 "$(registry_status agent POST own/moved/blobs/uploads/)"
 }
@@ -334,17 +334,17 @@ expect "the stop" null "$(tool status | jq .paused)"
 expect "the user who lifted it" root "$(sudo cat "$DATA/changes.log" | jq -r 'select(.action == "resume" and .result == "done") | .user')"
 expect "the same push after the stop" 201 "$(push agent own/app own/moved)"
 changed keep '{"limit":"40GB"}'
-changed restore "{\"number\":$NUMBER}"
+changed undo "{\"number\":$NUMBER}"
 passed "k3s starts a new image while every change is refused"
 # Otherwise k3s pulls its own images during the rounds below, and they look like a change by Tinctura.
 sudo pkill -TERM -x k3s-server || fail "k3s cannot be stopped"
 k3s_stopped() { ! pgrep -x k3s-server; }
 retry 60 k3s_stopped || fail "k3s does not stop"
 
-echo "== Kill during deletes, restores and repairs"
-KINDS=(delete restore repair)
+echo "== Kill during deletes, undos and repairs"
+KINDS=(delete undo repair)
 # prepare ROUND: makes a new image, and starts Tinctura. KIND is what happens to it: 0 for a delete, 1 for
-# a restore and 2 for a repair. Afterwards CALL is the change, which only has to be confirmed.
+# an undo and 2 for a repair. Afterwards CALL is the change, which only has to be confirmed.
 prepare() {
     KIND=$(($1 % 3))
     : > "$WORK/damaged"
@@ -372,8 +372,8 @@ prepare() {
 }
 tool_name() { if [ "$KIND" = 2 ]; then echo doctor; else echo "${KINDS[KIND]}"; fi; }
 work() { tool "$(tool_name)" "$CALL"; }
-# The number to restore the image of this round with, or nothing.
-number() { tool restore | jq --arg name "$NAME@" '.deleted[] | select(.image | startswith($name)) | .number'; }
+# The number to bring back the image of this round with, or nothing.
+number() { tool undo | jq --arg name "$NAME@" '.deleted[] | select(.image | startswith($name)) | .number'; }
 new_lines() { tail -c "+$(($(wc -c < "$WORK/log-before") + 1))" "$WORK/log-after"; }
 # How many milliseconds passed between the first and the last line of this round.
 took_ms() { new_lines | jq -s 'def ms: ((.[:19] + "Z" | fromdate) + ("0" + .[19:-1] | tonumber)) * 1000; ((.[-1].time | ms) - (.[0].time | ms)) | ceil'; }
@@ -427,7 +427,7 @@ others_are_whole() {
     fi
     expect "$1: lost data" "" "$({ many stored "$DATA"; sudo ls "$DATA/quarantine"; } | sort -u | comm -23 "$WORK/stored-before" -)"
 }
-# Only the damage that this round made may be found, and the tag that a restore was just saving.
+# Only the damage that this round made may be found, and the tag that an undo was just saving.
 doctor_agrees() {
     server "$TINCTURA" doctor --data "$DATA" --json > "$WORK/doctor" || true
     jq -r '.faults[] | "\(.code) \(.digest)"' "$WORK/doctor" > "$WORK/faults" || fail "$1: expected the faults, got $(cat "$WORK/doctor")"
@@ -480,10 +480,10 @@ for round in $(seq 3 52); do
         if [ -z "$NUMBER" ]; then
             RESULT="$LEFT were left, and the image is whole"
         else
-            RESULT="$LEFT were left, and the image is deleted and can be restored"
+            RESULT="$LEFT were left, and the image is deleted and can be brought back"
             expect "round $round: names of a deleted image" "" "$(grep "^${NAME}[:@]" "$WORK/after" || true)"
             expect "round $round: pulling a deleted image" 404 "$(registry_status agent GET "$NAME/manifests/1")"
-            changed restore "{\"number\":$NUMBER}"
+            changed undo "{\"number\":$NUMBER}"
             many list "$DATA" > "$WORK/after"
         fi
         diff "$WORK/before" "$WORK/after" >&2 || fail "round $round: expected the whole image, got the difference above"
@@ -494,9 +494,9 @@ for round in $(seq 3 52); do
     others_are_whole "round $round, after repairing the rest"
     echo "round $round: ${KINDS[KIND]} killed after $WAIT ms, $OPEN lines without a result, $RESULT"
 done
-[ "${MIDDLE[0]}" -ge 2 ] && [ "${MIDDLE[1]}" -ge 2 ] && [ "${MIDDLE[2]}" -ge 2 ] || fail "kills in the middle: expected at least 2 of each kind, got ${MIDDLE[0]} deletes, ${MIDDLE[1]} restores and ${MIDDLE[2]} repairs"
+[ "${MIDDLE[0]}" -ge 2 ] && [ "${MIDDLE[1]}" -ge 2 ] && [ "${MIDDLE[2]}" -ge 2 ] || fail "kills in the middle: expected at least 2 of each kind, got ${MIDDLE[0]} deletes, ${MIDDLE[1]} undos and ${MIDDLE[2]} repairs"
 start_tinctura
-passed "$ROUNDS kills, $(grep -c . "$WORK/cut" || true) cut lines, in the middle of ${MIDDLE[0]} deletes, ${MIDDLE[1]} restores and ${MIDDLE[2]} repairs"
+passed "$ROUNDS kills, $(grep -c . "$WORK/cut" || true) cut lines, in the middle of ${MIDDLE[0]} deletes, ${MIDDLE[1]} undos and ${MIDDLE[2]} repairs"
 
 echo "== Size and memory"
 SIZE=$(wc -c < target/tinctura | tr -d ' ')

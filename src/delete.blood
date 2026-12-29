@@ -218,7 +218,7 @@ fn set_step(root: str, mut s: CatalogState, number: u64, step: DeleteStep) needs
     }
 }
 
-/// Deletes exactly what `shown` says, for `user`, and returns the number to restore it with. When
+/// Deletes exactly what `shown` says, for `user`, and returns the number to bring it back with. When
 /// anything differs by now, nothing goes. No data is removed. Call this only while the list is locked.
 fn remove_image(root: str, mut s: CatalogState, shown: Removal, user: str) -> u64 needs { Log, std.sys.Fs, std.sys.Clock } fails { Refused } {
     let d = try { Digest.parse(shown.digest)? } catch { InvalidDigest { .. } => fail not_deletable() }
@@ -239,7 +239,7 @@ fn remove_image(root: str, mut s: CatalogState, shown: Removal, user: str) -> u6
     number
 }
 
-fn not_finished() -> Refused { Refused { code: "STORE_FAILED", cause: "A delete or a restore could not be finished, because the store cannot be written. No data is lost. Tinctura tries it again before the next push, delete or restore, and at its next start", next: [Step { action: "check the free space and the data folder", needs: "owner" }] } }
+fn not_finished() -> Refused { Refused { code: "STORE_FAILED", cause: "A delete or an undo could not be finished, because the store cannot be written. No data is lost. Tinctura tries it again before the next push, delete or undo, and at its next start", next: [Step { action: "check the free space and the data folder", needs: "owner" }] } }
 
 fn store_changed(command: str) -> Refused { Refused { code: "PREVIEW_OUTDATED", cause: "The store changed after the preview, such as by a push, so nothing was changed", next: [Step { action: command.clone(), needs: "operate" }] } }
 
@@ -248,11 +248,11 @@ fn finish_all(root: str, mut s: CatalogState) needs { Log, std.sys.Fs, std.sys.C
     let open = s.deleted.filter { i => i.entry.step != .Deleted }
     for one in open {
         finish_entry(root, mut s, one.entry)?
-        let _ = log_change(Change { user: SELF, via: SELF, action: if one.entry.step == .Deleting { DELETE } else { RESTORE }, target: delete_target(one.entry.name, one.entry.tag, one.entry.digest), result: "done, after it was interrupted" })
+        let _ = log_change(Change { user: SELF, via: SELF, action: if one.entry.step == .Deleting { DELETE } else { UNDO }, target: delete_target(one.entry.name, one.entry.tag, one.entry.digest), result: "done, after it was interrupted" })
     }
 }
 
-/// Does all steps of a delete or a restore. Each one survives power loss before the next one starts, and
+/// Does all steps of a delete or an undo. Each one survives power loss before the next one starts, and
 /// all of them can be done again.
 fn finish_entry(root: str, mut s: CatalogState, e: DeletedEntry) needs { Log, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
     try {
@@ -274,7 +274,7 @@ fn finish_entry(root: str, mut s: CatalogState, e: DeletedEntry) needs { Log, st
         std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
         // The names were checked, so its data was lost in between. The entry stays, and the owner sees it.
         InvalidDigest { .. } | InvalidName { .. } | NotStored { .. } => {
-            log_event(Event { event: "restore not finished", about: entry_file(e.number), code: "BLOB_MISSING" })
+            log_event(Event { event: "undo not finished", about: entry_file(e.number), code: "BLOB_MISSING" })
             set_step(root, mut s, e.number, .Deleted)?
         }
     }
@@ -314,7 +314,7 @@ pub struct Return {
 }
 
 fn plan_return(root: str, mut s: CatalogState, number: u64) -> Return needs { std.sys.Fs } fails { Refused } {
-    let .Some(found) = find_entry(s, number) else { fail Refused { code: "IMAGE_NOT_FOUND", cause: "No deleted image has the number $number. It was restored already, or its 7 days are over", next: [Step { action: RESTORE, needs: "read" }] } }
+    let .Some(found) = find_entry(s, number) else { fail Refused { code: "IMAGE_NOT_FOUND", cause: "No deleted image has the number $number. It was brought back already, or its 7 days are over", next: [Step { action: UNDO, needs: "read" }] } }
     let e = found.entry
     let plan = Return { number, name: e.name.clone(), tag: e.tag.clone(), digest: e.digest.clone(), tags: [], taken: [], images: [] }
     try {
@@ -329,7 +329,7 @@ fn plan_return(root: str, mut s: CatalogState, number: u64) -> Return needs { st
         }
         plan
     } catch {
-        NotStored { .. } | InDoubt { .. } | InvalidDigest { .. } => fail Refused { code: "IMAGE_INCOMPLETE", cause: "A part of the deleted image was lost, so it cannot be restored", next: [Step { action: "push it again", needs: "operate" }] },
+        NotStored { .. } | InDoubt { .. } | InvalidDigest { .. } => fail Refused { code: "IMAGE_INCOMPLETE", cause: "A part of the deleted image was lost, so it cannot be brought back", next: [Step { action: "push it again", needs: "operate" }] },
         std.sys.IoError { path, .. } => fail cannot_change(path),
     }
 }
@@ -337,7 +337,7 @@ fn plan_return(root: str, mut s: CatalogState, number: u64) -> Return needs { st
 /// Undoes a delete, exactly as `shown` says. Call this only while the list is locked.
 fn return_image(root: str, mut s: CatalogState, shown: Return) needs { Log, std.sys.Fs, std.sys.Clock } fails { Refused } {
     if (try finish_all(root, mut s)).is_err() { fail not_finished() }
-    if plan_return(root, mut s, shown.number)? != shown { fail store_changed("restore ${shown.number}") }
+    if plan_return(root, mut s, shown.number)? != shown { fail store_changed("undo ${shown.number}") }
     if (try set_step(root, mut s, shown.number, .Restoring)).is_err() {
         // The new file can be there although saving it failed.
         if (try set_step(root, mut s, shown.number, .Deleted)).is_err() { fail not_finished() }
@@ -363,7 +363,7 @@ fn remove_expired(root: str, mut s: CatalogState) needs { Log, std.sys.Fs, std.s
         // Without a log, it stays. Nothing depends on this space.
         if !log_change(line.clone()) { return }
         drop_entry(root, mut s, e.number)?
-        line.result = "it can not be restored any more, because its 7 days are over"
+        line.result = "it can not be brought back any more, because its 7 days are over"
         let _ = log_change(line)
     }
 }
@@ -396,7 +396,7 @@ fn is_deleted(s: CatalogState, d: Digest) -> bool {
 /// A deleted image as others see it. `size` counts all of its data, also what other images share.
 pub struct Restorable { number: u64, name: str, tag: str, digest: Digest, tags: Vec<str>, size: u64, user: str, time: str, until: std.time.Timestamp }
 
-/// The images that can be restored, the last deleted first, and how many bytes only they need.
+/// The images that can be brought back, the last deleted first, and how many bytes only they need.
 fn restorable(root: str, mut s: CatalogState) -> (Vec<Restorable>, u64) needs { std.sys.Fs } {
     let all = s.deleted.clone()
     let used: Set<str> = Set.new()
@@ -421,7 +421,7 @@ fn restorable(root: str, mut s: CatalogState) -> (Vec<Restorable>, u64) needs { 
 /// later on the same day.
 fn delete_lines(r: Removal, now: std.time.Timestamp) -> Vec<str> {
     let last = std.time.format_rfc3339(std.time.Timestamp { ns: now.ns + UNDO_NS })
-    let lines: Vec<str> = ["This is destructive. It can be undone with restore for 7 days, until the same time on ${last[0..10]} (UTC). After that, it is gone for good"]
+    let lines: Vec<str> = ["This is destructive. It can be undone with undo for 7 days, until the same time on ${last[0..10]} (UTC). After that, it is gone for good"]
     if r.tag != "" { lines.push("The tag ${r.name}:${r.tag} is removed. It points to ${r.digest}") } else if !r.tags.is_empty() { lines.push("These tags are removed: ${short_list(r.tags.map { t => "${r.name}:$t" })}") }
     if !r.other_tags.is_empty() {
         lines.push("The image stays, because other tags point to it: ${short_list(r.other_tags.map { t => "${r.name}:$t" })}")
@@ -446,7 +446,7 @@ fn short_list(names: [str]) -> str {
 
 /// Deleting an image, undoing that, and the end of the 7 days, as the log calls them.
 const DELETE: str = "delete"
-const RESTORE: str = "restore"
+const UNDO: str = "undo"
 const EXPIRE: str = "remove for good"
 
 /// What `delete` takes.
@@ -489,15 +489,15 @@ fn delete_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>,
         .Err(why) => .Err(why.clone()),
     } }, { => try { if planned is .Ok(r) { let _ = Catalog.remove(r, who.user)? } } })
     if result is .Done { effects, is_logged } {
-        if planned is .Ok(r) { for one in Catalog.deleted().0 { if one.name == r.name && one.tag == r.tag && one.digest.to_text() == r.digest { return done_answer(effects, is_logged, [Step { action: "restore ${one.number}", needs: "operate" }]) } } }
+        if planned is .Ok(r) { for one in Catalog.deleted().0 { if one.name == r.name && one.tag == r.tag && one.digest.to_text() == r.digest { return done_answer(effects, is_logged, [Step { action: "undo ${one.number}", needs: "operate" }]) } } }
     }
     change_answer(result, "delete $image")
 }
 
-/// What `restore` takes. Without a number, it only shows what can be restored.
+/// What `undo` takes. Without a number, it only shows what can be brought back.
 @derive(std.Json, Copy)
 @std.Json(deny_unknown_fields)
-struct RestoreArgs {
+struct UndoArgs {
     @std.Json(omit_empty)
     number: Option<u64> = .None,
 }
@@ -533,40 +533,40 @@ fn DeletedReport.of(r: Restorable) -> DeletedReport {
     }
 }
 
-/// The answer to `restore` without a number, the last deleted first.
+/// The answer to `undo` without a number, the last deleted first.
 @derive(std.Json, std.JsonSchema)
-struct RestoreList { v: u64, ok: bool, deleted: Vec<DeletedReport>, more: u64 }
+struct UndoList { v: u64, ok: bool, deleted: Vec<DeletedReport>, more: u64 }
 
-fn restore_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, call: ToolCall) -> str needs { Catalog, Log, std.sys.Fs, std.sys.Clock } {
-    let args = try { std.json.decode<RestoreArgs>(if call.args == "" { "{}" } else { call.args.clone() })? } catch { std.json.Bad { .. } => return wrong_call("restore takes number, from the list that restore shows without it") }
+fn undo_answer(root: str, state: std.sync.Shared<std.sync.Mutex<ManageState>>, who: Caller, call: ToolCall) -> str needs { Catalog, Log, std.sys.Fs, std.sys.Clock } {
+    let args = try { std.json.decode<UndoArgs>(if call.args == "" { "{}" } else { call.args.clone() })? } catch { std.json.Bad { .. } => return wrong_call("undo takes number, from the list that undo shows without it") }
     let .Some(number) = args.number else {
         let all = Catalog.deleted().0
         let shown = std.num.min(all.len(), LISTED)
-        return std.json.encode(RestoreList { v: 1, ok: true, deleted: all.slice(0, shown).map { r => DeletedReport.of(r) }, more: all.len() - shown })
+        return std.json.encode(UndoList { v: 1, ok: true, deleted: all.slice(0, shown).map { r => DeletedReport.of(r) }, more: all.len() - shown })
     }
     let planned: Result<Return, Refused> = try Catalog.returning(number)
     let result = change(root, state, who, call.confirm, { => match planned {
-        .Ok(r) => .Ok(Effects { action: RESTORE, target: delete_target(r.name, r.tag, r.digest), lines: restore_lines(r) }),
+        .Ok(r) => .Ok(Effects { action: UNDO, target: delete_target(r.name, r.tag, r.digest), lines: undo_lines(r) }),
         .Err(why) => .Err(why.clone()),
     } }, { => try { if planned is .Ok(r) { Catalog.bring_back(r)? } } })
-    change_answer(result, "restore $number")
+    change_answer(result, "undo $number")
 }
 
 /// What comes back, for the preview and the log.
-fn restore_lines(r: Return) -> Vec<str> {
+fn undo_lines(r: Return) -> Vec<str> {
     let lines: Vec<str> = ["This undoes the delete with the number ${r.number}"]
     if r.images.is_empty() { lines.push("The image ${r.name}@${r.digest} is stored already") } else { lines.push("The image ${r.name}@${r.digest} comes back, and can be pulled again") }
     if !r.tags.is_empty() { lines.push("These tags point to it again: ${short_list(r.tags.map { t => "${r.name}:$t" })}") }
-    if !r.taken.is_empty() { lines.push("These tags stay as they are, because they point to another image by now: ${short_list(r.taken.map { t => "${r.name}:$t" })}. The restored image can be pulled by its checksum") }
+    if !r.taken.is_empty() { lines.push("These tags stay as they are, because they point to another image by now: ${short_list(r.taken.map { t => "${r.name}:$t" })}. The image itself can be pulled by its checksum") }
     lines
 }
 
 /// The list for people. The file of an entry can say anything, so its texts are quoted.
-fn restore_text(list: RestoreList) -> str {
-    if list.deleted.is_empty() { return "No deleted images can be restored" }
+fn undo_text(list: UndoList) -> str {
+    if list.deleted.is_empty() { return "No deleted images can be brought back" }
     let lines: Vec<str> = list.deleted.map { d => deleted_line(d) }
     if list.more > 0 { lines.push("${list.more} more are not shown") }
-    lines.push("To see what restoring one does: tinctura restore NUMBER")
+    lines.push("To see what bringing one back does: tinctura undo NUMBER")
     std.text.join(lines, "\n")
 }
 
@@ -575,5 +575,5 @@ fn deleted_line(d: DeletedReport) -> str {
     let is_version = d.image.contains("@")
     let more = if d.more_tags is .Some(count) { " and $count more" } else { "" }
     let what = if !is_version { ", ${quoted(d.digest)}" } else if d.tags.is_empty() { "" } else { ", with the tags ${std.text.join(d.tags.map { t => quoted(t) }, ", ")}$more" }
-    "Number ${d.number}: ${quoted(d.image)}$what, ${size_text(d.size)}, deleted by ${quoted(d.by)} at ${quoted(d.time)}, can be restored until ${quoted(d.until)}"
+    "Number ${d.number}: ${quoted(d.image)}$what, ${size_text(d.size)}, deleted by ${quoted(d.by)} at ${quoted(d.time)}, can be brought back until ${quoted(d.until)}"
 }

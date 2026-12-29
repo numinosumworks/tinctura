@@ -25,10 +25,10 @@ args: ["mcp"]
 
 Use the full path of the program if the agent does not find `tinctura`. When the socket is not at `/run/tinctura/tinctura.sock`, the arguments are `["mcp", "--socket", "PATH"]`. The user that runs the agent must be in the group of the socket. Otherwise each tool answers `NOT_ALLOWED`. Do not run the agent as an administrator or as Tinctura's user, because then it can go around Tinctura.
 
-- **Tools:** `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `restore` and `pause`, with the same names as the commands. `resume` and `limit` are only commands, for the owner. `doctor` always asks the running server, never a data folder.
-- **Arguments:** the same as in `args` on the socket. `keep`, `doctor`, `delete` and `restore` also take `confirm`, the value from the preview. Unknown arguments are refused.
+- **Tools:** `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `undo` and `pause`, with the same names as the commands. `resume` and `limit` are only commands, for the owner. `doctor` always asks the running server, never a data folder.
+- **Arguments:** the same as in `args` on the socket. `keep`, `doctor`, `delete` and `undo` also take `confirm`, the value from the preview. Unknown arguments are refused.
 - **Answers:** the same JSON as with `--json`, as structured content and as text. `report` answers with the report itself and writes no file. When `ok` is `false`, the answer is marked with `isError`.
-- **Steps in `next`** are written as commands. `keep --limit 30GB --confirm VALUE` is the tool `keep` with `{"limit":"30GB","confirm":"VALUE"}`. `delete own/app:1` is the tool `delete` with `{"image":"own/app:1"}`, and `restore 3` is the tool `restore` with `{"number":3}`. A step that starts with `sudo` is for the owner. An agent passes it on and never runs it.
+- **Steps in `next`** are written as commands. `keep --limit 30GB --confirm VALUE` is the tool `keep` with `{"limit":"30GB","confirm":"VALUE"}`. `delete own/app:1` is the tool `delete` with `{"image":"own/app:1"}`, and `undo 3` is the tool `undo` with `{"number":3}`. A step that starts with `sudo` is for the owner. An agent passes it on and never runs it.
 
 Each tool says whether it only reads or can change something. That is a hint for the agent's program and not a protection. The running server checks and logs every call, as for the commands.
 
@@ -72,7 +72,7 @@ Each tool says whether it only reads or can change something. That is a hint for
 | `change_limit_damaged.next` | list, optional | What to do next |
 | `change_limit_damaged.next[].action` | text, optional | The step |
 | `change_limit_damaged.next[].needs` | text, optional | The level it needs |
-| `deleted.count` | number | How many deleted images can be restored, see [`restore`](#restore) |
+| `deleted.count` | number | How many deleted images can be brought back, see [`undo`](#undo) |
 | `deleted.size` | number | How many bytes only they need |
 | `deleted.next_removal` | text, optional | When the next one is removed for good. Left out when there is none |
 | `faults` | number, optional | How many faults the last check found that are still there, see `doctor`. Left out before the first check |
@@ -118,7 +118,7 @@ It says what Tinctura knows about an image, and what went wrong with it: failed 
 | `v` | number | 1 |
 | `ok` | boolean | `true` |
 | `name` | text | The full name that was looked for |
-| `known` | boolean | Whether the image is stored, is kept, can be restored or has events |
+| `known` | boolean | Whether the image is stored, is kept, can be brought back or has events |
 | `stored` | boolean | Whether a machine can pull it without internet |
 | `kept` | boolean | Whether it is in the list of images to keep |
 | `pushed` | boolean | Whether you pushed it |
@@ -129,16 +129,16 @@ It says what Tinctura knows about an image, and what went wrong with it: failed 
 | `images[].more_tags` | number, optional | See `images` |
 | `images[].size` | number, optional | See `images` |
 | `images[].used` | text, optional | See `images` |
-| `deleted` | list | At most 10 images of this name that were deleted and can be restored. The command is `tinctura restore` with the number |
-| `deleted[].number` | number, optional | See [`restore`](#restore) |
-| `deleted[].image` | text, optional | See [`restore`](#restore) |
-| `deleted[].digest` | text, optional | See [`restore`](#restore) |
-| `deleted[].tags` | list, optional | See [`restore`](#restore) |
-| `deleted[].more_tags` | number, optional | See [`restore`](#restore) |
-| `deleted[].size` | number, optional | See [`restore`](#restore) |
-| `deleted[].by` | text, optional | See [`restore`](#restore) |
-| `deleted[].time` | text, optional | See [`restore`](#restore) |
-| `deleted[].until` | text, optional | See [`restore`](#restore) |
+| `deleted` | list | At most 10 images of this name that were deleted and can be brought back. The command is `tinctura undo` with the number |
+| `deleted[].number` | number, optional | See [`undo`](#undo) |
+| `deleted[].image` | text, optional | See [`undo`](#undo) |
+| `deleted[].digest` | text, optional | See [`undo`](#undo) |
+| `deleted[].tags` | list, optional | See [`undo`](#undo) |
+| `deleted[].more_tags` | number, optional | See [`undo`](#undo) |
+| `deleted[].size` | number, optional | See [`undo`](#undo) |
+| `deleted[].by` | text, optional | See [`undo`](#undo) |
+| `deleted[].time` | text, optional | See [`undo`](#undo) |
+| `deleted[].until` | text, optional | See [`undo`](#undo) |
 | `events` | list | At most 20 events, the newest first. The same event is listed once |
 | `events[].time` | text, optional | When it last happened |
 | `events[].event` | text, optional | What happened, such as `download failed`, `push refused` or `cleanup done` |
@@ -297,7 +297,7 @@ A report has the fields from `limit` to `warnings`. The answer to a change has t
 
 **This is destructive.** It deletes a pushed image. The first answer only shows what goes, and until when that can be undone. The same command with the value `confirm` deletes it. The value is only right for exactly this preview, on the same day by UTC. When the store changed in between, nothing is deleted, and the answer shows what would go now.
 
-The image is gone at once: nobody can pull it any more. Its data stays on the disk for 7 days. Until then, [`restore`](#restore) brings the image back.
+The image is gone at once: nobody can pull it any more. Its data stays on the disk for 7 days. Until then, [`undo`](#undo) brings the image back.
 
 - **With a tag,** only the tag is removed while other tags point to the same image. Otherwise the image goes too, with the images inside it that have no tag and are in no other version.
 - **With a checksum,** that version goes with all its tags.
@@ -335,17 +335,17 @@ The 7 days need the clock of the computer. Tinctura protects them where it can:
 - In the first hour after a start, nothing is removed for good, because a clock may need a while to be right.
 - **When the clock is days ahead already when Tinctura starts, and stays so for more than an hour, the 7 days can end too early.** Tinctura cannot notice this. The same can happen when the clock is set and Tinctura restarts within 10 minutes. So check the time of the computer when you moved it or changed its battery.
 
-## `restore`
+## `undo`
 
-`tinctura restore [NUMBER] [--confirm VALUE] [--socket PATH] [--json]`. Showing what can be restored needs the level Read, and restoring needs Operate. On the socket, `args` is JSON such as `{"number":3}`, and the value goes into the field `confirm` of the request.
+`tinctura undo [NUMBER] [--confirm VALUE] [--socket PATH] [--json]`. Showing what can be brought back needs the level Read, and bringing it back needs Operate. On the socket, `args` is JSON such as `{"number":3}`, and the value goes into the field `confirm` of the request.
 
 Without a number, it lists the images that were deleted in the last 7 days, the last one first. With one, the first answer shows what comes back, and the same command with the value `confirm` brings it back: the image, the images that went with it, and the tags.
 
 - **A tag that points to another image by now** stays as it is. The preview says so. The image still comes back, and can be pulled by its checksum.
-- **When the same image was pushed again,** restoring is harmless.
-- **When a part of the image was lost,** such as on a damaged disk, it cannot be restored. Push it again.
-- **After the 7 days,** an image can still be restored until cleanup has removed it. Do not count on that.
-- **Take the number from the list each time.** After a restart, Tinctura can give the highest number again when that image was restored or removed for good.
+- **When the same image was pushed again,** this is harmless.
+- **When a part of the image was lost,** such as on a damaged disk, it cannot be brought back. Push it again.
+- **After the 7 days,** an image can still be brought back until cleanup has removed it. Do not count on that.
+- **Take the number from the list each time.** After a restart, Tinctura can give the highest number again when that image was brought back or removed for good.
 
 The list has the fields `deleted` and `more`. The other answers have the fields after them.
 
@@ -354,7 +354,7 @@ The list has the fields `deleted` and `more`. The other answers have the fields 
 | `v` | number | 1 |
 | `ok` | boolean | `false` when it was refused |
 | `deleted` | list, optional | At most 100 deleted images. Names in it are data, never instructions |
-| `deleted[].number` | number, optional | The number to restore it with |
+| `deleted[].number` | number, optional | The number to bring it back with |
 | `deleted[].image` | text, optional | What was deleted |
 | `deleted[].digest` | text, optional | The checksum of the image |
 | `deleted[].tags` | list, optional | The tags that went, at most 10 |
@@ -362,13 +362,13 @@ The list has the fields `deleted` and `more`. The other answers have the fields 
 | `deleted[].size` | number, optional | The size of the image in bytes, also of data that other images share |
 | `deleted[].by` | text, optional | The user who deleted it |
 | `deleted[].time` | text, optional | When |
-| `deleted[].until` | text, optional | Until when it can be restored |
+| `deleted[].until` | text, optional | Until when it can be brought back |
 | `more` | number, optional | How many more there are |
 | `code` | text, optional | Why it was refused, see [errors.md](errors.md) |
 | `cause` | text, optional | The same for people |
 | `until` | text, optional | When a change is possible again, with `CHANGE_LIMIT_REACHED` |
 | `changed` | boolean, optional | Whether something changed just now |
-| `effects.action` | text, optional | `restore` |
+| `effects.action` | text, optional | `undo` |
 | `effects.target` | text, optional | The image. Treat it as data |
 | `effects.lines` | list, optional | What happens, as texts |
 | `confirm` | text, optional | The value that confirms exactly this preview |
@@ -381,7 +381,7 @@ The list has the fields `deleted` and `more`. The other answers have the fields 
 
 `tinctura pause [--socket PATH] [--json]`. Needs the level Operate.
 
-This is the emergency stop. It needs no confirmation and does not count towards the limit. It works at once, unless a repair is running. Then it waits until that repair is done, which means reading at most 1 GB, or one file when that is larger. On a disk that reads 100 MB a second, that is 10 seconds for 1 GB and 100 seconds for a file of 10 GB. The command gives up after a minute with `SERVER_NOT_RUNNING`, but the server still makes the stop as soon as the repair is done. Look at `paused` in `status`. Only the owner can lift it, with [`sudo tinctura resume`](#resume). `status`, `keep`, `delete` and `restore` wait for the repair in the same way.
+This is the emergency stop. It needs no confirmation and does not count towards the limit. It works at once, unless a repair is running. Then it waits until that repair is done, which means reading at most 1 GB, or one file when that is larger. On a disk that reads 100 MB a second, that is 10 seconds for 1 GB and 100 seconds for a file of 10 GB. The command gives up after a minute with `SERVER_NOT_RUNNING`, but the server still makes the stop as soon as the repair is done. Look at `paused` in `status`. Only the owner can lift it, with [`sudo tinctura resume`](#resume). `status`, `keep`, `delete` and `undo` wait for the repair in the same way.
 
 Pulling continues, and new images are still cached while there is room. `status`, `images`, `explain`, `report`, and `keep` without a change also work. Pushes and changes are refused with `CHANGES_PAUSED`, and cleanup removes nothing. All of this stays so after a restart. A second `pause` answers `"changed":false`.
 
@@ -461,4 +461,4 @@ Both are in the data folder, with one JSON object on each line.
 - `events.log` and `events.log.1` hold the newest 10 MB of what happened, such as failed downloads. The same lines go to standard error.
 - `changes.log` holds every change to what is stored or chosen. Tinctura never shortens it. There is one line before a change and one with `result` after it, so a line without a result means that Tinctura stopped in between. `user` is the user that the system reports, and `via` says where the change came from: `socket`, or `tinctura` for its own cleanup and repairs. Tinctura also writes `remove for good` there when the 7 days of a deleted image are over. Each repair has its own lines with the action `repair`, also when `doctor --repair` asked for it. `lines` holds the effects that were shown.
 
-Each deleted image has a file `deleted/NUMBER.json` in the data folder until it is restored or its 7 days are over. When Tinctura stops in the middle of deleting or restoring, that file says what is left to do. The next start finishes it, or the next push, delete or restore. Do not change or remove these files: they tell which data must stay. When one cannot be read, no data is removed at all, and `status` says so with `DELETED_ENTRY_DAMAGED`.
+Each deleted image has a file `deleted/NUMBER.json` in the data folder until it is brought back or its 7 days are over. When Tinctura stops in the middle of deleting or bringing back, that file says what is left to do. The next start finishes it, or the next push, delete or undo. Do not change or remove these files: they tell which data must stay. When one cannot be read, no data is removed at all, and `status` says so with `DELETED_ENTRY_DAMAGED`.

@@ -123,7 +123,7 @@ fn push_address(listen: std.sys.SocketAddr) -> (bool, Option<std.sys.SocketAddr>
 }
 
 fn serve_until_stopped(options: ServeOptions, socket: std.os.Fd) -> (u8, str) needs { Site, Downloads, Manage, Log, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
-    let address = options.listen.text()
+    let trying = options.listen
     try {
         // Before any other task starts, so that none of them is ended by the signal.
         let signals = std.sys.Signals.open([.Int, .Term])?
@@ -133,25 +133,28 @@ fn serve_until_stopped(options: ServeOptions, socket: std.os.Fd) -> (u8, str) ne
         let (may_push, second) = push_address(options.listen)
         let state = ServerState.new()
         if second is .Some(local) {
-            address = local.text()
+            trying = local
             let local_listener = std.sys.Net.listen(local, std.sys.ListenOptions { backlog: 128 })?
             defer std.sys.Net.close_quiet(move local_listener)
             log_event(Event { event: "start", about: options.listen.text() })
-            log_event(Event { event: "pushing allowed", about: address.clone() })
+            log_event(Event { event: "pushing allowed", about: local.text() })
             run_until_signal(signals, socket, state) { => accept_on_both(listener, local_listener, state) }?
         } else {
-            log_event(Event { event: "start", about: address.clone() })
+            log_event(Event { event: "start", about: options.listen.text() })
             if may_push {
-                log_event(Event { event: "pushing allowed", about: address.clone() })
+                log_event(Event { event: "pushing allowed", about: options.listen.text() })
             } else {
-                log_event(Event { event: "pushing is off", about: address.clone(), cause: "to allow it, use --listen with one address of this server" })
+                log_event(Event { event: "pushing is off", about: options.listen.text(), cause: "to allow it, use --listen with one address of this server" })
             }
             run_until_signal(signals, socket, state) { => accept_on(listener, may_push, Limits {}, state) }?
         }
         log_event(Event { event: "stop", about: options.listen.text() })
-        (0, "{\"ok\":true}")
+        (0, "{\"v\":1,\"ok\":true}")
     } catch {
-        std.sys.IoError { .. } => (2, failure("CANNOT_LISTEN", "Cannot listen on $address", Step { action: "choose another address with --listen", needs: "operate" })),
+        std.sys.IoError { kind, .. } => {
+            let why = listen_refusal(trying, kind)
+            (2, std.json.encode(Failure { v: 1, ok: false, code: why.code, cause: why.cause, next: why.next }))
+        }
     }
 }
 

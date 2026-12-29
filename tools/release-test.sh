@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 folder=$(mktemp -d)
 trap 'rm -rf "$folder"' EXIT
 
-program() { printf '#!/bin/sh\necho '"'"'{"ok":true,"name":"tinctura","version":"%s"}'"'"'\n' "$1" > "$folder/program"; chmod +x "$folder/program"; }
+program() { printf '#!/bin/sh\necho '"'"'{"v":1,"ok":true,"name":"tinctura","version":"%s"}'"'"'\n' "$1" > "$folder/program"; chmod +x "$folder/program"; }
 changelog() { printf '# Changelog\n\n## %s\n\n- Text\n\n## 0.9.0\n' "$1" > "$folder/changelog"; }
 check() { tools/check-release.sh "$1" "$folder/program" "$folder/changelog" 2>&1; }
 accepted() { check "$1" > /dev/null || { echo "failed: $2"; exit 1; }; }

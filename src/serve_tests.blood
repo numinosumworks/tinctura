@@ -58,7 +58,7 @@ test "serve stops in an orderly way" {
             }
             let answer = stopped?
             assert body_of(answer) == layer
-            assert result == (0, "{\"ok\":true}")
+            assert result == (0, "{\"v\":1,\"ok\":true}")
             let log = log_of(fake)
             assert log.contains("\"event\":\"start\"") && log.contains("\"event\":\"downloaded\"") && log.contains("\"event\":\"stop\"")
             assert !is_locked(root)?

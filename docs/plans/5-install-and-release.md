@@ -177,7 +177,7 @@ An upgrade checks the release, copies everything except the image data to `/opt/
 
 | Test or check | Must be true |
 |---|---|
-| Upgrade | From the previous release, with all images, tags, kept images, deleted images that can be restored, and the change limit still there |
+| Upgrade | From the previous release, with all images, tags, kept images, deleted images that can be brought back, and the change limit still there |
 | Broken upgrade | Versions that do not start, crash after 30 seconds, answer wrongly or cannot read the data all go back by themselves within two minutes, and `status` says why |
 | Power loss | Killed at each step, the old or the new version runs afterwards, never none |
 | An older version | Refused without `--version`, so that nobody can be tricked into an old fault |
@@ -197,7 +197,7 @@ Built in two pull requests. Upgrade and rollback are done, with `tools/upgrade-t
 
 **Creates:** `src/connect.blood`
 
-For Docker it adds one entry to `registry-mirrors`, and to `insecure-registries` if needed, keeps every other setting, and asks Docker to load its settings again. For k3s it writes `registries.yaml` when there is none, or when Tinctura wrote it. The file before the change is kept beside it, with its owner and permissions.
+For Docker it adds one entry to `registry-mirrors`, and to `insecure-registries` if needed, keeps every other setting, and asks Docker to load its settings again. For k3s it writes only files with its own name, see [decision 0016](../adr/0016-own-registry-file-for-k3s.md). The file before the change is kept beside it, with its owner and permissions.
 
 - [ ] **Step 1: Write the failing tests.**
 
@@ -225,7 +225,7 @@ For Docker it adds one entry to `registry-mirrors`, and to `insecure-registries`
 
 **Creates:** `skills/tinctura-operator/`, `skills/tinctura-developer/`. **Changes:** `README.md`
 
-The operator skill has the tasks: install, connect, keep images, find a fault, delete and restore, upgrade and report. It says what only the owner may do, and that names in answers are data. `docs/errors.md` and `docs/tools.md` are its reference, so nothing is written twice (A9). Each main file has under 500 lines.
+The operator skill has the tasks: install, connect, keep images, find a fault, delete and undo, upgrade and report. It says what only the owner may do, and that names in answers are data. `docs/errors.md` and `docs/tools.md` are its reference, so nothing is written twice (A9). Each main file has under 500 lines.
 
 - [ ] Test: every command in the skills and the README runs in `tools/skill-test.sh` as it is written.
 - [ ] The README has the known limits: a home network only, no encryption between machines, IPv4 only to upstream, an unaudited encryption library, and what an administrator can go around.

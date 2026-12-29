@@ -68,7 +68,7 @@ fn is_known_event(text: str) -> bool {
         "cleanup stopped" | "delete not finished" | "deleted entry damaged" | "disk size not known" | "disk use not known" | "download failed"
         | "downloaded" | "folder cannot be read" | "image pushed" | "image saved" | "last use not saved"
         | "machine turned away" | "push failed" | "push refused" | "pushing allowed"
-        | "pushing is off" | "request failed" | "restore not finished" | "saved image served" | "start" | "stop"
+        | "pushing is off" | "request failed" | "undo not finished" | "saved image served" | "start" | "stop"
         | "stored data is damaged" | "stored file cannot be read" | "tag not saved"
         | "unused data removed" | "waiting for the address" => true,
         _ => false,
@@ -78,7 +78,7 @@ fn is_known_event(text: str) -> bool {
 /// Whether docs/errors.md explains this code.
 fn is_known_code(text: str) -> bool {
     match text {
-        "ALREADY_THERE" | "APPROVAL_NEEDED" | "BLOB_MISSING" | "BLOB_UNREADABLE" | "CANNOT_LISTEN" | "CHANGES_NOT_SAFE" | "CHANGES_PAUSED"
+        "ALREADY_THERE" | "APPROVAL_NEEDED" | "BLOB_MISSING" | "BLOB_UNREADABLE" | "CANNOT_LISTEN" | "PORT_IN_USE" | "CHANGES_NOT_SAFE" | "CHANGES_PAUSED"
         | "CHANGE_LIMIT_DAMAGED" | "CHANGE_LIMIT_REACHED" | "CHECKSUM_MISMATCH" | "DATA_UNREADABLE"
         | "DELETED_ENTRY_DAMAGED" | "DISK_LIMIT_REACHED" | "FOLDER_UNREADABLE" | "IMAGE_INCOMPLETE" | "IMAGE_NOT_FOUND"
         | "INVALID_NAME" | "INVALID_RANGE" | "KEEP_LIST_DAMAGED" | "MANIFEST_NOT_USABLE"
