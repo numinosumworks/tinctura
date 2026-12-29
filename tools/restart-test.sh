@@ -26,7 +26,8 @@ fail() {
 retry() { for _ in $(seq "$1"); do if "${@:2}" > /dev/null 2>&1; then return 0; fi; sleep 1; done; return 1; }
 kube() { sudo k3s kubectl "$@"; }
 pod_done() { [ "$(kube get pod "$1" -o 'jsonpath={.status.phase}')" = Succeeded ]; }
-pod_waits() { kube get pod "$1" -o 'jsonpath={.status.containerStatuses[0].state.waiting.reason}' | grep -Eq 'ErrImagePull|ImagePullBackOff'; }
+# Without Tinctura, not even the image that k3s needs for every pod can be pulled.
+pull_fails() { kube get events --field-selector "involvedObject.name=$1,type=Warning" -o 'jsonpath={.items[*].message}' | grep -q 'failed to pull image'; }
 run_pods() {
     kube run hub --image="$HUB_IMAGE" --image-pull-policy=Always --restart=Never --command -- true
     kube run github --image="$GITHUB_IMAGE" --image-pull-policy=Always --restart=Never --command -- /uv --version
@@ -70,7 +71,8 @@ sudo k3s ctr -n k8s.io images ls -q | xargs -r sudo k3s ctr -n k8s.io images rm 
 [ -z "$(sudo k3s ctr -n k8s.io images ls -q)" ] || fail "k3s still has images"
 sudo systemctl stop tinctura
 run_pods
-retry 60 pod_waits github || fail "k3s gets an image from somewhere else"
+retry 60 pull_fails github || fail "k3s does not try to pull while Tinctura is off"
+if pod_done github; then fail "k3s gets an image from somewhere else"; fi
 sudo systemctl stop k3s
 for table in iptables ip6tables; do sudo "$table" -I OUTPUT ! -o lo -m owner --uid-owner tinctura -j REJECT; done
 if can_reach_internet; then fail "Tinctura's internet is not cut"; fi
