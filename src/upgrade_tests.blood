@@ -1,0 +1,47 @@
+namespace tinctura
+
+test "options of upgrade" {
+    assert upgrade_options([])? == UpgradeOptions {}
+    assert upgrade_options(["--check"])? == UpgradeOptions { check: true }
+    assert upgrade_options(["--version", "1.2.3", "--file", "/tmp/a.tar.gz"])? == UpgradeOptions { version: .Some("1.2.3"), file: .Some("/tmp/a.tar.gz") }
+    for wrong in ["x", "--version", "--version 1.2", "--version ../1", "--version v1.2.3", "--file", "--file a.tar.gz", "--check --check", "--version 1.2.3 --version 1.2.3", "--apply --check"] { assert (try upgrade_options(wrong.split(" "))).is_err() }
+}
+
+test "which version is older" {
+    for (a, b) in [("0.1.0", "0.2.0"), ("0.9.0", "0.10.0"), ("1.2.3", "1.2.10"), ("1.9.9", "2.0.0")] { assert is_older(a, b) && !is_older(b, a) }
+    assert !is_older("1.2.3", "1.2.3")
+}
+
+test "the archive for a processor" {
+    let new_pc = "model name\t: x\nflags\t\t: fpu avx avx2 bmi1 bmi2 f16c fma abm movbe\n"
+    assert archive_kind("x86_64", new_pc) == .Some("linux-x86_64")
+    for one in ["avx2", "bmi1", "bmi2", "f16c", "fma", "abm", "movbe"] { assert archive_kind("x86_64", new_pc.replace(" $one", "")) == .Some("linux-x86_64-older") }
+    assert archive_kind("aarch64", "Features\t: fp asimd aes sha2 crc32 atomics asimddp\n") == .Some("linux-arm64")
+    assert archive_kind("aarch64", "Features\t: fp asimd evtstrm crc32 cpuid\n") == .Some("linux-arm64-older")
+    assert archive_kind("x86_64", "") == .Some("linux-x86_64-older") && archive_kind("riscv64", new_pc).is_none()
+}
+
+test "status says why an upgrade was undone" {
+    provide { std.sys.MemFs } {
+        assert upgrade_undone().is_none()
+        std.sys.Fs.make_dir_all("/opt/tinctura")?
+        std.sys.write_text(RESULT_FILE, "{\"v\":1,\"ok\":false,\"from\":\"$VERSION\",\"to\":\"9.0.0\",\"cause\":\"does not answer\"}")?
+        let found = upgrade_undone().map { move u => "${u.code} ${u.about}" }
+        assert found == .Some("UPGRADE_UNDONE Version 9.0.0 does not answer, so version $VERSION is running again")
+        // Another version runs now, so this is over.
+        std.sys.write_text(RESULT_FILE, "{\"v\":1,\"ok\":false,\"from\":\"0.0.1\",\"to\":\"9.0.0\",\"cause\":\"does not answer\"}")?
+        assert upgrade_undone().is_none()
+        std.sys.write_text(RESULT_FILE, "{\"v\":1")?
+        assert upgrade_undone().is_none()
+    }
+}
+
+test "what an upgrade copies" {
+    provide { std.sys.MemFs } {
+        for folder in ["blobs", "uploads", "quarantine", "tags", "images"] { std.sys.Fs.make_dir_all("/data/$folder")? }
+        for file in ["keep.json", "changes.log", ".store.lock", "something-new.json"] { std.sys.write_text("/data/$file", "x")? }
+        let names = kept_entries("/data")?
+        names.sort()
+        assert names == ["changes.log", "images", "keep.json", "something-new.json", "tags"]
+    }
+}

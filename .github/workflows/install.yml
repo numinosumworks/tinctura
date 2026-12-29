@@ -4,7 +4,7 @@ name: install
 on:
   workflow_dispatch:
   pull_request:
-    paths: [install.sh, src/**, tools/install-test.sh, tools/install-test-in.sh, tools/restart-test.sh, tools/many-images.py, .github/workflows/install.yml]
+    paths: [install.sh, src/**, tools/install-test.sh, tools/install-test-in.sh, tools/restart-test.sh, tools/upgrade-builds.sh, tools/upgrade-test.sh, tools/many-images.py, .github/workflows/install.yml]
 
 permissions:
   contents: read
@@ -13,7 +13,7 @@ jobs:
   install:
     name: install (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +50,7 @@ jobs:
       - name: On this machine, Ubuntu 24.04
         run: sudo THROWAWAY_MACHINE=yes tools/install-test.sh target/tinctura
       - run: tools/restart-test.sh
-      - run: tools/install-test-in.sh ubuntu:26.04 target/tinctura
-      - run: tools/install-test-in.sh debian:12 target/tinctura
-      - run: tools/install-test-in.sh debian:13 target/tinctura
+      - run: tools/upgrade-builds.sh target/upgrade-builds
+      - run: tools/install-test-in.sh ubuntu:26.04 target/tinctura target/upgrade-builds
+      - run: tools/install-test-in.sh debian:12 target/tinctura target/upgrade-builds
+      - run: tools/install-test-in.sh debian:13 target/tinctura target/upgrade-builds

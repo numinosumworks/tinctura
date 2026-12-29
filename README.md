@@ -46,6 +46,18 @@ Tinctura starts with the server and comes back after a crash. After the third cr
 sudo systemctl reset-failed tinctura && sudo systemctl start tinctura
 ```
 
+### Upgrade
+
+```sh
+sudo tinctura upgrade
+```
+
+It checks the signature, replaces the program, and watches the new version for a minute. If the new version does not work, the old one comes back by itself, also after a power cut. `tinctura status` then says why. Tags, the list of images to keep and the logs are then as they were before the upgrade, so an image that was pushed during that minute must be pushed again. Pulling from Tinctura fails for a few seconds while the program is replaced.
+
+- `sudo tinctura upgrade --check` only says whether there is a new version.
+- `sudo tinctura rollback` goes back to the version before, once. Images that came later stay.
+- Without internet: put the archive, `SHA256SUMS` and `SHA256SUMS.sig` in one folder, and run `sudo tinctura upgrade --file /path/to/the/archive`.
+
 ## Try it
 
 Build it with [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), then start it:
