@@ -70,7 +70,7 @@ fn is_known_event(text: str) -> bool {
         | "machine turned away" | "push failed" | "push refused" | "pushing allowed"
         | "pushing is off" | "request failed" | "restore not finished" | "saved image served" | "start" | "stop"
         | "stored data is damaged" | "stored file cannot be read" | "tag not saved"
-        | "unused data removed" => true,
+        | "unused data removed" | "waiting for the address" => true,
         _ => false,
     }
 }

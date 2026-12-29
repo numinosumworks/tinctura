@@ -7,10 +7,19 @@ name=tinctura-install-test-$$
 trap 'docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
 docker build -q --load -t "$name" - > /dev/null <<D
 FROM $image
-RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y systemd systemd-sysv curl ca-certificates openssh-client python3 procps passwd util-linux hostname > /dev/null
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y systemd systemd-sysv curl ca-certificates openssh-client python3 procps passwd util-linux hostname iproute2 > /dev/null
 CMD ["/sbin/init"]
 D
 docker run -d --name "$name" --memory=1g --cpus=2 --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v "$PWD:/src:ro" "$name" > /dev/null
-i=0
-until docker exec "$name" systemctl is-system-running 2> /dev/null | grep -Eq 'running|degraded'; do i=$((i + 1)); [ $i -lt 60 ] || { echo 'systemd did not start' >&2; docker logs "$name" >&2; exit 1; }; sleep 1; done
-docker exec -e THROWAWAY_MACHINE=yes "$name" /src/tools/install-test.sh "/src/$program"
+ready() {
+    i=0
+    until docker exec "$name" systemctl is-system-running 2> /dev/null | grep -Eq 'running|degraded'; do i=$((i + 1)); [ $i -lt 60 ] || { echo 'systemd did not start' >&2; docker logs "$name" >&2; exit 1; }; sleep 1; done
+}
+ready
+docker exec -e THROWAWAY_MACHINE=yes -e LEAVE_INSTALLED=yes "$name" /src/tools/install-test.sh "/src/$program"
+# The whole system starts again.
+docker restart "$name" > /dev/null
+ready
+docker exec "$name" curl -fsS --retry 10 --retry-connrefused --retry-delay 1 -o /dev/null http://127.0.0.1:5000/v2/ || { echo 'failed: does not answer after the system started again' >&2; exit 1; }
+docker exec "$name" tinctura status
+echo "ok: runs again after a restart of $image"

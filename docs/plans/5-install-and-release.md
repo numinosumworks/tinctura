@@ -150,7 +150,7 @@ The script finds the processor, downloads the list, signature and archive, check
 
 ## Task 3: A server that restarts
 
-- [ ] **Step 1: Write the failing tests** in `tools/install-test.sh`.
+- [x] **Step 1: Write the failing tests** in `tools/install-test.sh`, and with k3s in `tools/restart-test.sh`.
 
 | Check | Passes when |
 |---|---|
@@ -159,7 +159,13 @@ The script finds the processor, downloads the list, signature and archive, check
 | Clean stop | `systemctl stop` during a pull, a push and a cleanup leaves no fault for `doctor` |
 | Start time | With 1,000 images, it answers within 2 seconds |
 
-- [ ] **Step 2: Write the code and commit** as `feat: survive crashes and restarts as a service`.
+- [x] **Step 2: Write the code and commit** as `feat: survive crashes and restarts as a service`.
+
+Found while building, and solved in this task:
+
+- A server can get its address late, for example from the router. Tinctura then gave up after three tries in 11 seconds. `serve --wait SECONDS` waits for the address, and the service uses 120.
+- systemd counts every start, not only crashes. The service resets the counter after a clean stop, so the owner can restart it as often as needed.
+- A stop during a push left an unfinished upload, which `doctor` called a fault. A clean stop now removes it.
 
 ## Task 4: Upgrade, rollback, backup and restore
 
