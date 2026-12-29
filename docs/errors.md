@@ -88,3 +88,16 @@ The script `install.sh` and `sudo tinctura install` give these. Except for `INST
 | `SERVICE_NOT_STARTED` | Everything is in place, but the service does not answer within 30 seconds | Read `journalctl -u tinctura`, solve it and install again |
 | `SYSTEM_NOT_SUPPORTED` | The system is not Linux on x86-64 or arm64 | Use another server |
 | `TOOL_MISSING` | A program that every supported system has is missing, such as `ssh-keygen` | Install it, for example with `sudo apt install openssh-client` |
+
+## When upgrading
+
+`sudo tinctura upgrade` and `sudo tinctura rollback` give these, and also most codes from [When installing](#when-installing). Except for `UPGRADE_UNDONE`, nothing was changed.
+
+| Code | Cause | Repair |
+|---|---|---|
+| `NOTHING_BEFORE` | There is no version to go back to. Going back works once after each upgrade | Choose a version with `sudo tinctura upgrade --version` |
+| `NOT_INSTALLED` | Tinctura is not installed as a service, or the installation was interrupted | Install it with `install.sh` |
+| `OLDER_VERSION` | The release is older than the version that is installed. It may have faults that are solved now | Give `--version` with exactly this version, only if you want the older one |
+| `UPGRADE_REFUSED` | The program of the new version does not run on this server | Tell the owner of Tinctura |
+| `UPGRADE_RUNNING` | Another command is changing Tinctura now, or an upgrade does not come to its end | Wait until it is done. After 10 minutes, read `journalctl -u tinctura-upgrade` |
+| `UPGRADE_UNDONE` | The new version did not work. `cause` says why. The old version runs again, with its data from before the upgrade | Send `tinctura report` to the owner of Tinctura, and wait for the next version |

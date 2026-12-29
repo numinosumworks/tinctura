@@ -81,6 +81,11 @@ Each tool says whether it only reads or can change something. That is a hint for
 | `repair_stopped.next` | list, optional | What to do next |
 | `repair_stopped.next[].action` | text, optional | The step |
 | `repair_stopped.next[].needs` | text, optional | The level it needs |
+| `upgrade_undone.code` | text, optional | `UPGRADE_UNDONE`. The last upgrade did not work, and the version from before it runs again |
+| `upgrade_undone.about` | text, optional | Both versions, and what was wrong with the new one |
+| `upgrade_undone.next` | list, optional | What to do next |
+| `upgrade_undone.next[].action` | text, optional | The step |
+| `upgrade_undone.next[].needs` | text, optional | The level it needs |
 
 ## `images`
 

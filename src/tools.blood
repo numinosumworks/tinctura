@@ -45,6 +45,9 @@ struct StatusReport {
     faults: Option<u64>,
     @std.Json(omit_empty)
     repair_stopped: Option<Stopped>,
+    /// The last upgrade did not work, and the version from before it runs again.
+    @std.Json(omit_empty)
+    upgrade_undone: Option<Stopped>,
 }
 
 /// The deleted images that can be restored, and how many bytes only they need. `next_removal` is when the
@@ -91,6 +94,7 @@ fn status_answer(root: str, call: ToolCall, started: u64, left: Option<u64>, rep
         change_limit_damaged: if read_change_limit(root).is_some() { .None } else { .Some(Stopped { code: "CHANGE_LIMIT_DAMAGED", about: CHANGE_LIMIT_FILE, next: [Step { action: "sudo tinctura limit NUMBER", needs: "owner" }] }) },
         faults: repairs.0,
         repair_stopped: repairs.1.clone(),
+        upgrade_undone: upgrade_undone(),
     })
 }
 
@@ -108,6 +112,7 @@ fn status_text(r: StatusReport) -> str {
     if r.cleanup_stopped is .Some(stopped) { lines.push("Cleanup stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
     if r.faults is .Some(count) { if count > 0 { lines.push("Faults found: $count. Next: doctor") } }
     if r.repair_stopped is .Some(stopped) { lines.push("Repair stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
+    if r.upgrade_undone is .Some(u) { lines.push("Upgrade undone: ${quoted(u.about)}. Next: ${u.next[0].action}") }
     if r.log_stopped is .Some(stopped) { lines.push("Log stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
     if r.paused is .Some(p) {
         let who = if p.since == "" { "" } else { " since ${quoted(p.since)} by ${quoted(p.by)}" }

@@ -1,0 +1,450 @@
+namespace tinctura
+
+const RELEASES: str = "https://github.com/numinosumworks/tinctura/releases"
+const RELEASE_PROTOCOL: str = "=https"
+/// The upgrade that is running. It is removed as the last step, whichever way it ended.
+const UPGRADE_FILE: str = "/opt/tinctura/upgrade.json"
+/// How the last upgrade ended, for the command and for `status`.
+const RESULT_FILE: str = "/opt/tinctura/upgrade-result.json"
+/// Everything of the data folder except image data, from before the upgrade.
+const BEFORE: str = "/opt/tinctura/before"
+const DOWNLOAD: str = "/opt/tinctura/download"
+const UPGRADE_SERVICE: str = "tinctura-upgrade.service"
+const UPGRADE_SERVICE_FILE: str = "/etc/systemd/system/tinctura-upgrade.service"
+/// How long a new version must keep running before the upgrade counts.
+const WATCH_NS: u64 = 60_000_000_000
+/// Longer than an upgrade that is undone can take.
+const UPGRADE_NS: u64 = 600_000_000_000
+
+/// An upgrade or a rollback, written before each step.
+@derive(std.Json, std.Eq)
+struct Upgrade {
+    v: u64,
+    from: str,
+    to: str,
+    /// `ready`, `copying` while the service is off and nothing has changed yet, or `trial`.
+    step: str,
+    /// Since when the computer runs. One that never began is dropped after a restart.
+    boot: str,
+    /// A rollback, so there is nothing to go back to afterwards.
+    is_back: bool,
+}
+
+@derive(std.Json, std.Eq)
+struct UpgradeResult { v: u64, ok: bool, from: str, to: str, cause: str }
+
+@derive(std.Eq)
+struct UpgradeOptions { check: bool = false, version: Option<str> = .None, file: Option<str> = .None }
+
+/// The service that does an upgrade. It does not end with the command or its connection. After a crash
+/// or a power loss it runs again, and then goes back to the version before.
+priv fn upgrade_service_text() -> str {
+    std.text.join([
+        "# Written by `tinctura install`. It only does something while an upgrade runs.",
+        "[Unit]",
+        "Description=Upgrade of Tinctura",
+        "StartLimitIntervalSec=0",
+        "ConditionPathExists=$UPGRADE_FILE",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        "# Always the version from before the upgrade.",
+        "ExecStart=$PROGRAMS/upgrader/tinctura upgrade --apply",
+        "Restart=on-failure",
+        "RestartSec=2",
+        "TimeoutStartSec=15min",
+        "",
+        "[Install]",
+        "WantedBy=multi-user.target",
+        "",
+    ], "\n")
+}
+
+/// Reads `[--check] [--version V] [--file PATH]`.
+priv fn upgrade_options(args: [str]) -> UpgradeOptions fails { Refused } {
+    let options = UpgradeOptions {}
+    let wrong = stopped("WRONG_USE", "Use: tinctura upgrade [--check] [--version 1.2.3] [--file ARCHIVE]", "sudo tinctura upgrade")
+    let at: u64 = 0
+    while at < args.len() {
+        if args[at] == "--check" && !options.check {
+            options.check = true
+            at += 1
+            continue
+        }
+        if at + 1 == args.len() { fail wrong }
+        if args[at] == "--version" && options.version.is_none() && read_version(args[at + 1]).is_some() {
+            options.version = .Some(args[at + 1].clone())
+        } else if args[at] == "--file" && options.file.is_none() && args[at + 1].starts_with("/") {
+            options.file = .Some(args[at + 1].clone())
+        } else {
+            fail wrong
+        }
+        at += 2
+    }
+    options
+}
+
+/// The three numbers of a version such as `1.2.3`.
+priv fn read_version(text: str) -> Option<Vec<u64>> {
+    if version_of("tinctura-$text-x.tar.gz") != .Some(text.clone()) { return .None }
+    .Some(text.split(".").map { n => std.num.parse_u64(n) ?? 0 })
+}
+
+priv fn is_older(version: str, than: str) -> bool {
+    let a = read_version(version) ?? return true
+    let b = read_version(than) ?? return false
+    for i in 0..3 { if a[i] != b[i] { return a[i] < b[i] } }
+    false
+}
+
+/// The archive for a processor, chosen as in install.sh.
+priv fn archive_kind(machine: str, cpuinfo: str) -> Option<str> {
+    let (kind, field, needed): (str, str, str) = match machine {
+        "x86_64" => ("linux-x86_64", "flags", "avx avx2 bmi1 bmi2 f16c fma abm movbe"),
+        "aarch64" => ("linux-arm64", "Features", "asimd aes sha2 crc32 atomics asimddp"),
+        _ => return .None,
+    }
+    for line in cpuinfo.lines() {
+        if !line.starts_with(field) { continue }
+        let features = line.split(" ")
+        for one in needed.split(" ") { if !features.contains(one) { return .Some("$kind-older") } }
+        return .Some(kind)
+    }
+    .Some("$kind-older")
+}
+
+/// Runs `tinctura upgrade` and returns the exit status and what to print.
+pub fn upgrade(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } { if args.len() == 1 && args[0] == "--apply" { apply_upgrade() } else { administer(args, false) } }
+
+/// Runs `tinctura rollback` in the same way.
+pub fn rollback(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer(args, true) }
+
+/// Only an administrator can change the system, and only one at a time.
+fn administer(args: [str], is_back: bool) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try {
+        if std.os.current_euid() != .Some(0) { fail stopped("NOT_ADMINISTRATOR", "Only an administrator can do this", "run the command with sudo") }
+        let .Some(lock) = std.sys.Fs.try_lock_path("/run/tinctura-administrator")? else { fail stopped("UPGRADE_RUNNING", "Another command is changing Tinctura now", "wait until it is done") }
+        defer lock.release()
+        if is_back { go_back(args)? } else { go_forward(args)? }
+    } catch {
+        Refused { code, cause, next, .. } => (2, std.json.encode(Failure { v: 1, ok: false, code, cause, next })),
+        std.sys.IoError { path, .. } => (2, failure("INSTALL_STOPPED", "Cannot read or change $path", Step { action: "check the disk, then try again", needs: "owner" })),
+    }
+}
+
+fn go_forward(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let options = upgrade_options(args)?
+    let installed = ready_for_change(!options.check)?
+    let release = find_release(installed, options)?
+    if options.check {
+        std.sys.Fs.remove_tree(DOWNLOAD)?
+        return (0, if is_older(installed.version, release.version) { "Version ${release.version} is available, and ${installed.version} is installed. To upgrade: sudo tinctura upgrade" } else { "Tinctura ${installed.version} is the newest version" })
+    }
+    if release.version == installed.version { return (0, "Tinctura ${installed.version} is already installed") }
+    if is_older(release.version, installed.version) && options.version != .Some(release.version.clone()) {
+        fail stopped("OLDER_VERSION", "Version ${release.version} is older than ${installed.version}, which is installed. It may have faults that are solved now. Nothing was changed", "sudo tinctura upgrade --version ${release.version}, only if you want the older one")
+    }
+    unpack_release(installed, options, release)?
+    run_upgrade(installed, release.version, false)?
+}
+
+fn go_back(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    if !args.is_empty() { fail stopped("WRONG_USE", "Use: tinctura rollback", "sudo tinctura rollback") }
+    let installed = ready_for_change(true)?
+    if installed.before == "" { fail stopped("NOTHING_BEFORE", "There is no version to go back to", "sudo tinctura upgrade --version V, for a version that you choose") }
+    run_upgrade(installed, installed.before, true)?
+}
+
+/// What is installed, after an earlier upgrade came to its end.
+fn ready_for_change(changes: bool) -> Installed needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    if std.sys.Fs.exists(UPGRADE_FILE)? {
+        let _ = answer_of("systemctl", ["start", "--no-block", UPGRADE_SERVICE])?
+        wait_for_upgrade()?
+    }
+    let .Some(installed) = read_installed()? else { fail stopped("NOT_INSTALLED", "Tinctura is not installed as a service here", "install it with install.sh") }
+    if !installed.finished { fail stopped("NOT_INSTALLED", "The installation was interrupted", "run install.sh again") }
+    if changes && std.sys.Fs.exists("${installed.data}/paused.json")? { fail stopped("CHANGES_PAUSED", "The emergency stop is on. Nothing was changed", "sudo tinctura resume") }
+    installed
+}
+
+/// A release that the owner signed. Its archive is not there yet.
+struct FoundRelease { version: str, name: str, sums: Vec<u8>, signature: str }
+
+/// Downloads the list and the signature, or copies them from beside the file, and checks them.
+fn find_release(installed: Installed, options: UpgradeOptions) -> FoundRelease needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    std.sys.Fs.remove_tree(DOWNLOAD)?
+    std.sys.Fs.create_dir_mode(DOWNLOAD, 0o700)?
+    let version = options.version ?? ""
+    let name = ""
+    if options.file is .Some(file) {
+        let folder = std.path.parent(file) ?? "/"
+        name = file.split("/")[file.split("/").len() - 1].clone()
+        copy_in("$folder/SHA256SUMS", "SHA256SUMS")?
+        copy_in("$folder/SHA256SUMS.sig", "SHA256SUMS.sig")?
+    } else {
+        fetch(if version == "" { "latest/download" } else { "download/v$version" }, "SHA256SUMS")?
+    }
+    let sums = std.sys.Fs.read("$DOWNLOAD/SHA256SUMS")?
+    let text = std.text.from_utf8_lossy(sums)
+    if name == "" {
+        let machine = answer_of("uname", ["-m"])? ?? ""
+        let kind = archive_kind(machine.trim(), std.sys.Fs.read_text("/proc/cpuinfo") ?? "") ?? fail stopped("SYSTEM_NOT_SUPPORTED", "There is no release for this processor", "use another server")
+        for line in text.lines() { if line.len() > 66 && line.ends_with("-$kind.tar.gz") { name = line[66..line.len()].clone() } }
+    }
+    let changed = stopped("DOWNLOAD_CHANGED", "The signed list does not name the archive that is needed. Nothing was changed", "try again")
+    let found = version_of(name) ?? fail changed
+    if listed(text, name).is_none() || (version != "" && version != found) { fail changed }
+    // The version is known now, so a release that is published in this moment cannot mix two of them.
+    if options.file.is_none() { fetch("download/v$found", "SHA256SUMS.sig")? }
+    let signature = std.sys.Fs.read_text("$DOWNLOAD/SHA256SUMS.sig") ?? ""
+    if !is_signed(RELEASE_KEYS, sums, signature) { fail not_signed() }
+    FoundRelease { version: found, name, sums, signature }
+}
+
+fn not_signed() -> Refused { stopped("RELEASE_NOT_SIGNED", "The release has no right signature of the owner. Nothing was changed", "tell the owner of Tinctura") }
+
+fn fetch(from: str, name: str) needs { std.sys.Process } fails { Refused } {
+    let url = "$RELEASES/$from/$name"
+    let got = answer_of("curl", ["-fsSL", "--proto", RELEASE_PROTOCOL, "--retry", "2", "--connect-timeout", "20", "--max-time", "100", "--max-filesize", "50000000", "-o", "$DOWNLOAD/$name", url.clone()])?
+    if got.is_none() { fail stopped("DOWNLOAD_FAILED", "Cannot download $url. Nothing was changed", "check the internet connection and the version, then try again") }
+}
+
+/// Copies a file to where only administrators can change it, before it is checked.
+fn copy_in(from: str, name: str) needs { std.sys.Fs } fails { Refused } {
+    let .Ok(_) = try std.sys.Fs.copy_file(from, "$DOWNLOAD/$name") else { fail stopped("DOWNLOAD_FAILED", "Cannot read $from. Nothing was changed", "put the archive, SHA256SUMS and SHA256SUMS.sig in one folder") }
+}
+
+/// Checks the archive and puts its program beside the one in use.
+fn unpack_release(installed: Installed, options: UpgradeOptions, release: FoundRelease) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if options.file is .Some(file) { copy_in(file, release.name)? } else { fetch("download/v${release.version}", release.name)? }
+    let checked = try { check_release(release.sums, release.signature, "$DOWNLOAD/${release.name}", release.name)? } catch {
+        NotSigned { .. } => fail not_signed(),
+        WrongChecksum { name } => fail stopped("DOWNLOAD_CHANGED", "The checksum of $name is wrong. Nothing was changed", "try again"),
+        std.sys.IoError { kind, path } => fail std.sys.IoError { kind, path },
+    }
+    run_step("tar", ["-xzf", checked.program.clone(), "-C", DOWNLOAD, "tinctura"])?
+    make_folder("$PROGRAMS/versions/${checked.version}")?
+    put_file("$PROGRAMS/versions/${checked.version}/tinctura", std.sys.Fs.read("$DOWNLOAD/tinctura")?, 0o755)?
+    std.sys.Fs.remove_tree(DOWNLOAD)?
+}
+
+/// The service file as the program of that version wants it.
+fn service_file_of(version: str) -> str needs { std.sys.Process } fails { Refused } {
+    let program = "$PROGRAMS/versions/$version/tinctura"
+    let broken = stopped("UPGRADE_REFUSED", "The program of version $version does not run on this server. Nothing was changed", "tell the owner of Tinctura")
+    let said = answer_of(program, ["version"])? ?? fail broken
+    if !said.contains("\"version\":\"$version\"") { fail broken }
+    let text = answer_of(program, ["service-file"])? ?? fail broken
+    if !text.contains("\nExecStart=$PROGRAMS/current/tinctura ") { fail broken }
+    "${text.trim()}\n"
+}
+
+/// The answer to `tinctura service-file`, which only an upgrade uses.
+pub fn service_file() -> (u8, str) needs { std.sys.Fs } {
+    let installed: Option<Installed> = (try read_installed()).ok() ?? .None
+    if installed is .Some(i) { (0, service_text(i).trim()) } else { (2, failure("NOT_INSTALLED", "Tinctura is not installed as a service here", Step { action: "install it with install.sh", needs: "owner" })) }
+}
+
+/// Hands over to the service, waits for its end, and says how it went.
+fn run_upgrade(installed: Installed, to: str, is_back: bool) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    put_file("$PROGRAMS/versions/$to/tinctura.service", std.bytes.of_str(service_file_of(to)?), 0o644)?
+    put_file("$PROGRAMS/versions/${installed.version}/tinctura.service", std.sys.Fs.read(SERVICE_FILE)?, 0o644)?
+    put_link("$PROGRAMS/upgrader", "versions/${installed.version}")?
+    save_upgrade(Upgrade { v: 1, from: installed.version.clone(), to: to.clone(), step: "ready", boot: boot_id(), is_back })?
+    let _ = answer_of("systemctl", ["reset-failed", UPGRADE_SERVICE])?
+    run_step("systemctl", ["start", "--no-block", UPGRADE_SERVICE])?
+    wait_for_upgrade()?
+    let result = read_result() ?? fail stopped("INSTALL_STOPPED", "$RESULT_FILE cannot be read", "tinctura status")
+    if result.ok { return (0, "Tinctura $to is running now${if is_back { "" } else { ". To go back: sudo tinctura rollback" }}") }
+    (1, failure("UPGRADE_UNDONE", undone_text(result), Step { action: "tinctura report", needs: "read" }))
+}
+
+fn undone_text(r: UpgradeResult) -> str { "Version ${r.to} ${r.cause}, so version ${r.from} is running again" }
+
+fn wait_for_upgrade() needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let end = std.sys.Clock.now() + UPGRADE_NS
+    while std.sys.Fs.exists(UPGRADE_FILE)? {
+        if std.sys.Clock.now() > end { fail stopped("UPGRADE_RUNNING", "An upgrade does not come to its end", "read journalctl -u tinctura-upgrade") }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+}
+
+fn boot_id() -> str needs { std.sys.Fs } { (std.sys.Fs.read_text("/proc/sys/kernel/random/boot_id") ?? "").trim() }
+
+fn save_upgrade(u: Upgrade) needs { std.sys.Fs } fails { std.sys.IoError } { put_file(UPGRADE_FILE, std.bytes.of_str(std.json.encode(u)), 0o644)? }
+
+/// How the last upgrade ended. `.None` when there was none.
+fn read_result() -> Option<UpgradeResult> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(RESULT_FILE) ?? return .None
+    (try std.json.decode<UpgradeResult>(text)).ok()
+}
+
+/// For `status`: why the last upgrade was undone, while the version from before it runs.
+fn upgrade_undone() -> Option<Stopped> needs { std.sys.Fs } {
+    let r = read_result() ?? return .None
+    if r.ok || r.from != VERSION { return .None }
+    .Some(Stopped { code: "UPGRADE_UNDONE", about: undone_text(r), next: [Step { action: "sudo tinctura upgrade", needs: "owner" }] })
+}
+
+/// Does the upgrade, or ends one that was interrupted. Runs as a service, with the program from before.
+/// Status 1 lets systemd start it again.
+fn apply_upgrade() -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        if std.os.current_euid() != .Some(0) { fail stopped("NOT_ADMINISTRATOR", "Only an administrator can do this", "run the command with sudo") }
+        if !std.sys.Fs.exists(UPGRADE_FILE)? { return (0, "{\"ok\":true}") }
+        let .Ok(u) = try std.json.decode<Upgrade>(std.sys.Fs.read_text(UPGRADE_FILE) ?? "") else { fail stopped("INSTALL_DAMAGED", "$UPGRADE_FILE cannot be read", "restore it from a backup") }
+        let .Some(installed) = read_installed()? else { fail stopped("INSTALL_DAMAGED", "$PROGRAMS/installed.json is missing", "restore it from a backup") }
+        if installed.version == u.to {
+            finish_upgrade(u, installed)?
+        } else if u.step != "ready" {
+            undo_upgrade(u, installed, "was interrupted")?
+        } else if u.boot != boot_id() {
+            end_upgrade(UpgradeResult { v: 1, ok: false, from: u.from.clone(), to: u.to.clone(), cause: "was not tried, because the server restarted before" })?
+        } else {
+            let problem = try { try_version(u, installed)? } catch {
+                Refused { cause, .. } => .Some("could not be tried: $cause"),
+                std.sys.IoError { path, .. } => .Some("could not be tried: $path cannot be read or changed"),
+            }
+            if problem is .Some(cause) { undo_upgrade(u, installed, cause)? } else { finish_upgrade(u, installed)? }
+        }
+        (0, "{\"ok\":true}")
+    } catch {
+        Refused { code, cause, next, .. } => (1, std.json.encode(Failure { v: 1, ok: false, code, cause, next })),
+        std.sys.IoError { path, .. } => (1, failure("INSTALL_STOPPED", "Cannot read or change $path", Step { action: "check the disk", needs: "owner" })),
+    }
+}
+
+/// Switches to the new version and watches it. Returns what is wrong with it.
+fn try_version(u: Upgrade, installed: Installed) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    save_upgrade(Upgrade { step: "copying", ..u.clone() })?
+    let known = known_image()
+    // First the stop, so that the copy misses nothing.
+    run_step("systemctl", ["stop", SERVICE])?
+    std.sys.Fs.remove_tree(BEFORE)?
+    std.sys.Fs.create_dir_mode(BEFORE, 0o700)?
+    for name in kept_entries(installed.data)? { run_step("cp", ["-a", "--", "${installed.data}/$name", "$BEFORE/$name"])? }
+    run_step("sync", [])?
+    save_upgrade(Upgrade { step: "trial", ..u.clone() })?
+    use_version(u.to)?
+    let running = start_service()?
+    if !answers_soon(installed.listen) { return .Some("does not answer") }
+    if find_problem(u, installed, known)? is .Some(cause) { return .Some(cause) }
+    let end = std.sys.Clock.now() + WATCH_NS
+    while std.sys.Clock.now() < end {
+        std.sys.Clock.sleep(std.time.seconds(1))
+        if process_of()? != running { return .Some("stopped by itself") }
+    }
+    find_problem(u, installed, known)?
+}
+
+/// Everything in the data folder that an upgrade copies. Image data never changes, and the rest belongs
+/// to a running server.
+fn kept_entries(folder: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let left_out: Vec<str> = ["blobs", "uploads", "quarantine", ".store.lock", "tinctura.sock", "lost+found"]
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(folder)? {
+        if !left_out.contains(entry.name) { names.push(entry.name.clone()) }
+    }
+    names
+}
+
+/// Points everything to the program of `version`. The service must be off.
+fn use_version(version: str) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    put_file(SERVICE_FILE, std.sys.Fs.read("$PROGRAMS/versions/$version/tinctura.service")?, 0o644)?
+    put_link("$PROGRAMS/current", "versions/$version")?
+    run_step("systemctl", ["daemon-reload"])?
+}
+
+/// Starts the service and returns its process.
+fn start_service() -> str needs { std.sys.Process } fails { Refused } {
+    let _ = answer_of("systemctl", ["reset-failed", SERVICE])?
+    run_step("systemctl", ["start", SERVICE])?
+    process_of()?
+}
+
+/// Which process runs, and how often systemd had to start it again.
+fn process_of() -> str needs { std.sys.Process } fails { Refused } { answer_of("systemctl", ["show", "-p", "MainPID", "-p", "NRestarts", SERVICE])? ?? "" }
+
+/// Asks the running version for its state, a stored image and a small push.
+fn find_problem(u: Upgrade, installed: Installed, known: Option<KnownImage>) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let (code, text) = status(["--json"])
+    if code != 0 || !text.contains("\"version\":\"${u.to}\"") { return .Some("gives a wrong status") }
+    let .Ok(address) = try std.sys.SocketAddr.parse(installed.listen) else { return .Some("has no address") }
+    let (may_push, second) = push_address(address)
+    let local = second ?? address
+    // An address that means all of them is not one to connect to.
+    let base = if may_push || second.is_some() { "http://${local.text()}/v2" } else { "http://127.0.0.1:${address.port()}/v2" }
+    let folder = "$PROGRAMS/check"
+    std.sys.Fs.remove_tree(folder)?
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    defer std.sys.Fs.remove_tree(folder) ?? ()
+    if known is .Some(k) {
+        if !images(["--find", "${k.name}:${k.tag}", "--limit", "$MAX_SHOWN_IMAGES", "--json"]).1.contains(k.digest) { return .Some("does not know a stored image") }
+        let path = if k.name.starts_with("docker.io/") { k.name[10..k.name.len()].clone() } else { k.name.clone() }
+        let got = local_curl(["-o", "$folder/manifest", "$base/$path/manifests/${k.digest}"])?
+        if got.is_none() || Digest.of(std.sys.Fs.read("$folder/manifest")?).to_text() != k.digest { return .Some("does not give a stored image") }
+    }
+    if (!may_push && second.is_none()) || std.sys.Fs.exists("${installed.data}/paused.json")? { return .None }
+    // Only data and no image, so cleanup removes it. It is always the same, so there is never more than one.
+    let data = "upgrade check\n"
+    std.sys.write_text("$folder/data", data)?
+    let head = local_curl(["-D", "-", "-o", "/dev/null", "-X", "POST", "$base/own/upgrade-check/blobs/uploads/"])? ?? return .Some("refuses a push")
+    let place = ""
+    for line in head.lines() { if line.starts_with("Location: ") || line.starts_with("location: ") { place = line[10..line.len()].trim() } }
+    if place.starts_with("/") { place = "${base[0..base.len() - 3]}$place" }
+    let mark = if place.contains("?") { "&" } else { "?" }
+    let pushed = local_curl(["-o", "/dev/null", "-X", "PUT", "-H", "Content-Type: application/octet-stream", "--data-binary", "@$folder/data", "$place${mark}digest=${Digest.of(std.bytes.of_str(data)).to_text()}"])?
+    if pushed.is_none() { return .Some("refuses a push") }
+    .None
+}
+
+fn local_curl(args: [str]) -> Option<str> needs { std.sys.Process } fails { Refused } {
+    let all: Vec<str> = ["-fsS", "--noproxy", "*", "--max-time", "10"]
+    for one in args { all.push(one.clone()) }
+    answer_of("curl", all)?
+}
+
+/// An image that the version before the upgrade has: its name, tag and checksum.
+struct KnownImage { name: str, tag: str, digest: str }
+
+fn known_image() -> Option<KnownImage> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let .Ok(list) = try std.json.decode<ImageList>(images(["--limit", "$MAX_SHOWN_IMAGES", "--json"]).1) else { return .None }
+    for one in list.images { if !one.tags.is_empty() && one.size > 0 { return .Some(KnownImage { name: one.name.clone(), tag: one.tags[0].clone(), digest: one.digest.clone() }) } }
+    .None
+}
+
+/// Goes back to the version and the data from before. Ends the same when it runs twice.
+fn undo_upgrade(u: Upgrade, installed: Installed, cause: str) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    // The step on the disk counts, because `u` can be older. Without a whole copy, nothing changed yet.
+    let now = (try std.json.decode<Upgrade>(std.sys.Fs.read_text(UPGRADE_FILE) ?? "")).ok() ?? u.clone()
+    if now.step == "trial" {
+        run_step("systemctl", ["stop", SERVICE])?
+        use_version(u.from)?
+        // An emergency stop that was made meanwhile stays.
+        for name in kept_entries(installed.data)? { if name != "paused.json" { std.sys.Fs.remove_tree("${installed.data}/$name")? } }
+        for entry in std.sys.Fs.list(BEFORE)? { run_step("cp", ["-a", "--", "$BEFORE/${entry.name}", "${installed.data}/${entry.name}"])? }
+        run_step("sync", [])?
+    }
+    let _ = start_service()?
+    if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Version ${u.from} does not answer on ${installed.listen}", "read journalctl -u tinctura") }
+    end_upgrade(UpgradeResult { v: 1, ok: false, from: u.from.clone(), to: u.to.clone(), cause: cause.clone() })?
+}
+
+/// From here on the new version counts, also when this is interrupted.
+fn finish_upgrade(u: Upgrade, installed: Installed) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let before = if u.is_back { "" } else { u.from.clone() }
+    put_file("$PROGRAMS/installed.json", std.bytes.of_str(std.json.encode(Installed { version: u.to.clone(), before: before.clone(), ..installed.clone() })), 0o644)?
+    // The version that is removed can be the one that runs this, so from here on the new one ends it.
+    put_link("$PROGRAMS/upgrader", "versions/${u.to}")?
+    for entry in std.sys.Fs.list("$PROGRAMS/versions")? {
+        if entry.name != u.to && entry.name != before { std.sys.Fs.remove_tree("$PROGRAMS/versions/${entry.name}")? }
+    }
+    end_upgrade(UpgradeResult { v: 1, ok: true, from: u.from.clone(), to: u.to.clone(), cause: "" })?
+}
+
+fn end_upgrade(result: UpgradeResult) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_file(RESULT_FILE, std.bytes.of_str(std.json.encode(result)), 0o644)?
+    std.sys.Fs.remove_tree(BEFORE)?
+    std.sys.Fs.remove(UPGRADE_FILE)?
+    flush_folder(PROGRAMS)?
+}

@@ -45,16 +45,16 @@ install() { sh "$work/install.sh" "$@"; }
 # Everything that an installation can change.
 state() {
     find /opt/tinctura /usr/local/bin/tinctura /etc/systemd/system /etc/passwd /etc/group -printf '%p %M %u %g %l\n' 2> /dev/null | sort || true
-    find /opt/tinctura /etc/systemd/system/tinctura.service -type f -exec sha256sum {} + 2> /dev/null | sort || true
+    find /opt/tinctura /etc/systemd/system/tinctura.service /etc/systemd/system/tinctura-upgrade.service -type f -exec sha256sum {} + 2> /dev/null | sort || true
     [ ! -e /var/lib/tinctura ] || stat -c '%n %A %U %G' /var/lib/tinctura
     getent passwd tinctura | cut -d: -f1,5- || true
     getent group tinctura | cut -d: -f1,4 || true
-    systemctl is-enabled tinctura 2> /dev/null || true
+    systemctl is-enabled tinctura tinctura-upgrade 2> /dev/null || true
     systemctl is-active tinctura 2> /dev/null || true
 }
 clean() {
-    systemctl disable --now tinctura > /dev/null 2>&1 || true
-    rm -rf /opt/tinctura /usr/local/bin/tinctura /etc/systemd/system/tinctura.service /var/lib/tinctura
+    systemctl disable --now tinctura tinctura-upgrade > /dev/null 2>&1 || true
+    rm -rf /opt/tinctura /usr/local/bin/tinctura /etc/systemd/system/tinctura.service /etc/systemd/system/tinctura-upgrade.service /var/lib/tinctura
     systemctl daemon-reload
     systemctl reset-failed tinctura > /dev/null 2>&1 || true
     ! getent passwd tinctura > /dev/null || userdel tinctura
@@ -326,7 +326,7 @@ passed "interrupted at $points points"
 
 # The images of an earlier installation are found again.
 touch /var/lib/tinctura/mark
-systemctl disable --now tinctura > /dev/null 2>&1; rm -rf /opt/tinctura /usr/local/bin/tinctura /etc/systemd/system/tinctura.service; systemctl daemon-reload; userdel tinctura
+systemctl disable --now tinctura tinctura-upgrade > /dev/null 2>&1; rm -rf /opt/tinctura /usr/local/bin/tinctura /etc/systemd/system/tinctura.service /etc/systemd/system/tinctura-upgrade.service; systemctl daemon-reload; userdel tinctura
 useradd --system filler
 install > /dev/null || failed 'with the data of an earlier installation'
 [ "$(stat -c %U /var/lib/tinctura/mark)" = tinctura ] || failed 'the old data has another owner'

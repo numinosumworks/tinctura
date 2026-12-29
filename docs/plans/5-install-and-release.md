@@ -188,6 +188,11 @@ An upgrade checks the release, copies everything except the image data to `/opt/
 
 - [ ] **Step 2: Write the code and commit** as `feat: upgrade and undo with one command`.
 
+Built in two pull requests. Upgrade and rollback are done, with `tools/upgrade-test.sh`. Backup and restore follow. Two things are different from the text above:
+
+- The copy is in `/opt/tinctura/before`, because only one is ever needed.
+- The image for the test comes from the list of the version before the upgrade. The new version must know its tag, not only its data. Without that, a version that had lost all tags was accepted.
+
 ## Task 5: Connect and uninstall
 
 **Creates:** `src/connect.blood`
