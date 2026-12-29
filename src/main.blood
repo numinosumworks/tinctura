@@ -133,6 +133,27 @@ fn fault_text(f: FaultReport) -> str {
     "${f.code} ${quoted(place)}: ${f.cause}. Next: ${f.next[0].action}"
 }
 
+/// The text with each character that can control a terminal written as in JSON, such as \u001b.
+/// Only line breaks stay. JSON keeps its values, because it reads both forms as the same.
+fn printable(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c != '\n' && is_control(c) {
+            let code = std.bytes.Bytes.new()
+            code.push_hex(c.to_u64(), 4, .Lower)
+            out.push("\\u${std.text.from_utf8_lossy(code.view_of())}")
+        } else {
+            out.push(std.text.from_scalar(c))
+        }
+    }
+    out
+}
+
+/// Control characters, their 8-bit forms, and marks that change the direction or the line.
+fn is_control(c: u32) -> bool {
+    c < 0x20 || (c >= 0x7f && c <= 0x9f) || c == 0x61c || c == 0x200e || c == 0x200f || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)
+}
+
 /// Runs the command given on the command line. Exit status 2 means wrong use.
 pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.TlsRoots, std.sys.Unix } fails { std.sys.IoError } {
     let args = std.os.args()
@@ -154,6 +175,6 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
     } else {
         run_command("", [])
     }
-    std.sys.Stdio.write_out("$text\n")?
+    std.sys.Stdio.write_out("${printable(text)}\n")?
     status
 }

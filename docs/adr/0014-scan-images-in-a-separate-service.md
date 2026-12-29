@@ -5,7 +5,7 @@
 
 ## Context
 
-The owner wants to know which stored images have known security problems, and wants one SBOM, a list of all packages, in the format SPDX for each image. The design left scanning out of the first version. We [tested Grype and Syft](../experiments/scanning.md):
+The owner wants to know which stored images have known security problems, and wants one SBOM, a list of all packages, for each image. They first asked for the format SPDX. The design left scanning out of the first version. We [tested Grype and Syft](../experiments/scanning.md):
 
 - Grype finds the problems, and fails clearly when its database is missing, damaged or older than 5 days.
 - The database is a download of 244 MB and needs 4.2 GB of disk. Grype itself is 89 MB. Tinctura may have 20 MB.
@@ -39,7 +39,7 @@ How the scanner gets an image, and which gaps that closes:
 |---|---|---|---|---|---|
 | (a) Scan once, then check only the SBOM | Open during the scan | Changes once for each image | Possible during the scan | Open during the scan | Yes |
 | (b) A folder with a copy | Closed | Closed | Closed | Closed, no network needed | Yes, with a script of our own |
-| **(a) and (b) together, proposed** | Closed | Closed | Closed | Closed | Each part, but not a saved SBOM with a newer database |
+| **(a) and (b) together, chosen** | Closed | Closed | Closed | Closed | Each part, but not a saved SBOM with a newer database |
 | (c) Only the network address, where pushing is refused | Closed, if `127.0.0.1` is blocked for the scanner, and only when Tinctura listens on the network | Open | Open | Open | Only that pushing is refused |
 | (d) A second address that only looks | Closed, if the normal address is blocked for the scanner | Closed | Closed | Closed, in the same way | No |
 
