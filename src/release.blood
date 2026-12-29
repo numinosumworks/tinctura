@@ -1,0 +1,129 @@
+namespace tinctura
+
+/// The public keys that may sign a release, in the form of a `.pub` file: the owner's key and the
+/// spare. Until both are here, no release is accepted. See docs/releasing.md.
+const RELEASE_KEYS: [str; 0] = []
+/// Part of each signature, so that a signature for something else is not accepted.
+const RELEASE_PURPOSE: str = "tinctura-release"
+const SSH_KEY_KIND: str = "ssh-ed25519"
+
+/// A release whose signature and checksum are right. `check_release` is the only way to get one.
+pub struct CheckedRelease {
+    priv version: str,
+    /// The path of the archive that was checked.
+    priv program: str,
+}
+
+/// The list of checksums has no right signature of the owner.
+@derive(std.Eq, Copy)
+pub struct NotSigned {}
+
+/// The archive is not the one in the signed list, or the list does not name it once.
+@derive(std.Eq)
+pub struct WrongChecksum { name: str }
+
+/// Checks the archive at the path `archive`. `sums` is the whole file SHA256SUMS, `signature` the
+/// whole file SHA256SUMS.sig, and `name` the name of the archive in the list.
+/// Nobody else may be able to change the archive between this check and its use.
+fn check_release(sums: [u8], signature: str, archive: str, name: str) -> CheckedRelease needs { std.sys.Fs } fails { NotSigned, WrongChecksum, std.sys.IoError } {
+    check_release_by(RELEASE_KEYS, sums, signature, archive, name)?
+}
+
+/// The same with other keys, for the tests.
+priv fn check_release_by(keys: [str], sums: [u8], signature: str, archive: str, name: str) -> CheckedRelease needs { std.sys.Fs } fails { NotSigned, WrongChecksum, std.sys.IoError } {
+    if !is_signed(keys, sums, signature) { fail NotSigned {} }
+    let version = version_of(name) ?? fail WrongChecksum { name: name.clone() }
+    let want = listed(std.text.from_utf8_lossy(sums), name) ?? fail WrongChecksum { name: name.clone() }
+    let fd = std.sys.Fs.open(archive, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if differs(fd, want, { _ => true })? { fail WrongChecksum { name: name.clone() } }
+    CheckedRelease { version, program: archive.clone() }
+}
+
+/// The checksum of `name` in the list, if it is there exactly once.
+priv fn listed(sums: str, name: str) -> Option<Digest> {
+    let found: Option<Digest> = .None
+    for line in sums.lines() {
+        if !line.ends_with("  $name") { continue }
+        if found.is_some() || line.len() != 66 + name.len() { return .None }
+        found = (try Digest.parse("sha256:${line[0..64]}")).ok()
+        if found.is_none() { return .None }
+    }
+    found
+}
+
+/// The version in a name such as `tinctura-1.2.3-linux-x86_64.tar.gz`.
+priv fn version_of(name: str) -> Option<str> {
+    if !name.starts_with("tinctura-") || !name.ends_with(".tar.gz") || name.contains("/") { return .None }
+    let parts = name.split("-")
+    if parts.len() < 3 { return .None }
+    let numbers = parts[1].split(".")
+    if numbers.len() != 3 { return .None }
+    for number in numbers {
+        if number.is_empty() || number.len() > 9 || (number.len() > 1 && number.starts_with("0")) { return .None }
+        for c in number.chars() { if c < '0' || c > '9' { return .None } }
+    }
+    .Some(parts[1].clone())
+}
+
+/// Whether one of the keys signed `data` for this purpose, with `ssh-keygen -Y sign`.
+///
+/// A signature by a known key for a known purpose always starts with the same bytes, and the last
+/// 64 are the signature itself. So the start is compared and never read.
+/// The form is in PROTOCOL.sshsig of OpenSSH.
+priv fn is_signed(keys: [str], data: [u8], signature: str) -> bool {
+    let given = unwrap_signature(signature) ?? return false
+    let message = std.bytes.Bytes.new()
+    message.push_str("SSHSIG")
+    push_field(mut message, std.bytes.of_str(RELEASE_PURPOSE))
+    push_field(mut message, [])
+    push_field(mut message, std.bytes.of_str("sha512"))
+    push_field(mut message, std.crypto.sha512(data))
+    for text in keys {
+        let key = read_key(text) ?? continue
+        let start = std.bytes.Bytes.new()
+        start.push_str("SSHSIG")
+        start.push_u32_be(1)
+        push_field(mut start, key)
+        push_field(mut start, std.bytes.of_str(RELEASE_PURPOSE))
+        push_field(mut start, [])
+        push_field(mut start, std.bytes.of_str("sha512"))
+        // The last field holds the kind of key and the 64 bytes, each with its length.
+        start.push_u32_be(83)
+        push_field(mut start, std.bytes.of_str(SSH_KEY_KIND))
+        start.push_u32_be(64)
+        if given.len() != start.len() + 64 || given[0..start.len()] != start.view_of() { continue }
+        let raw: [u8; 32] = [0; 32]
+        for at in 0..32 { raw[at] = key[19 + at] }
+        if std.crypto.ed25519_verify_bytes(raw, message.view_of(), given[start.len()..given.len()]) is .Valid { return true }
+    }
+    false
+}
+
+/// The bytes between the two marker lines. Exactly the form that `ssh-keygen` writes.
+priv fn unwrap_signature(text: str) -> Option<Vec<u8>> {
+    let first = "-----BEGIN SSH SIGNATURE-----\n"
+    let last = "\n-----END SSH SIGNATURE-----\n"
+    if text.len() < first.len() + last.len() || !text.starts_with(first) || !text.ends_with(last) { return .None }
+    let lines = text[first.len()..text.len() - last.len()].clone().split("\n")
+    for at in 0..lines.len() { if lines[at].len() > 70 || (at + 1 < lines.len() && lines[at].len() != 70) { return .None } }
+    (try std.enc.base64_decode_vec(std.bytes.of_str(std.text.join(lines, "")), .Standard)).ok()
+}
+
+/// The key of a `.pub` file: its kind and 32 bytes, each with its length.
+priv fn read_key(text: str) -> Option<Vec<u8>> {
+    let words = text.trim().split(" ")
+    if words.len() < 2 || words[0] != SSH_KEY_KIND { return .None }
+    let key = (try std.enc.base64_decode_vec(std.bytes.of_str(words[1]), .Standard)).ok() ?? return .None
+    let start = std.bytes.Bytes.new()
+    push_field(mut start, std.bytes.of_str(SSH_KEY_KIND))
+    start.push_u32_be(32)
+    if key.len() != 51 || key[0..19] != start.view_of() { return .None }
+    .Some(key)
+}
+
+/// Adds the length and then the bytes, as SSH writes each field.
+priv fn push_field(mut to: std.bytes.Bytes, data: [u8]) {
+    to.push_u32_be(data.len().to_u32())
+    to.push_bytes(data)
+}
