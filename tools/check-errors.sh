@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 codes='[A-Z]{3,}(_[A-Z]+)+'
-used=$(find src -name '*.blood' ! -name '*_tests.blood' -exec grep -hoE "\"$codes\"" {} + | tr -d '"' | sort -u)
+used=$({ find src -name '*.blood' ! -name '*_tests.blood' -exec grep -hoE "\"$codes\"" {} + | tr -d '"'; grep -oE "stop $codes" install.sh | cut -d ' ' -f 2; } | sort -u)
 explained=$(grep -oE "\`$codes\`" docs/errors.md | tr -d '`' | sort -u)
 [ -n "$used" ]
 if [ "$used" != "$explained" ]; then

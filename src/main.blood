@@ -170,6 +170,8 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Dns, std.sys.Env, std.sys.Fs,
             .Ok(options) => provide { std.tasks.PoolTasks, http.DnsLookup, Registry.Live(Upstreams {}), Log.Files(options.data), Catalog.Files(options.data), Disk.Df(options.data), Space.Limited(options.data), Downloads.Live(options.data), Site.Cache(options.data) } { serve(options) },
             .Err(_) => (2, failure("WRONG_USE", "Use: tinctura serve --data DIR [--listen ADDRESS:PORT] [--socket PATH]", Step { action: "serve --data DIR", needs: "operate" })),
         }
+    } else if args.len() > 0 && args[0] == "install" {
+        install(args[1..args.len()])
     } else if args.len() > 0 {
         run_command(args[0], args[1..args.len()])
     } else {

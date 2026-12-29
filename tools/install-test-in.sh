@@ -1,0 +1,16 @@
+#!/bin/sh
+# Runs tools/install-test.sh in a container with systemd: `tools/install-test-in.sh IMAGE PROGRAM`, such as debian:13
+set -eu
+cd "$(dirname "$0")/.."
+image=$1 program=$2
+name=tinctura-install-test-$$
+trap 'docker rm -f "$name" > /dev/null 2>&1 || true' EXIT
+docker build -q --load -t "$name" - > /dev/null <<D
+FROM $image
+RUN apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -qq -y systemd systemd-sysv curl ca-certificates openssh-client python3 procps passwd util-linux hostname > /dev/null
+CMD ["/sbin/init"]
+D
+docker run -d --name "$name" --memory=1g --cpus=2 --privileged --cgroupns=private --tmpfs /run --tmpfs /tmp:exec -v "$PWD:/src:ro" "$name" > /dev/null
+i=0
+until docker exec "$name" systemctl is-system-running 2> /dev/null | grep -Eq 'running|degraded'; do i=$((i + 1)); [ $i -lt 60 ] || { echo 'systemd did not start' >&2; docker logs "$name" >&2; exit 1; }; sleep 1; done
+docker exec -e THROWAWAY_MACHINE=yes "$name" /src/tools/install-test.sh "/src/$program"

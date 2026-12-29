@@ -1,13 +1,14 @@
 #!/bin/sh
-# Builds one archive of a release: `tools/build-release.sh v1.2.3 linux-x86_64|linux-x86_64-older|linux-arm64 FOLDER`
-# Runs on Linux with that processor. The older one also runs on x86-64 processors without AVX2 (BL5).
+# Builds one archive of a release: `tools/build-release.sh v1.2.3 linux-x86_64|linux-x86_64-older|linux-arm64|linux-arm64-older FOLDER`
+# Runs on Linux with that processor. The older ones also run on x86-64
+# without AVX2 and on arm64 such as a Raspberry Pi 4 (BL5).
 set -eu
 cd "$(dirname "$0")/.."
 tag=$1 kind=$2 out=$3
 
 case "$kind:$(uname -s):$(uname -m)" in
     linux-x86_64:Linux:x86_64 | linux-arm64:Linux:aarch64) ;;
-    linux-x86_64-older:Linux:x86_64) export BLOOD_CPU=generic ;;
+    linux-x86_64-older:Linux:x86_64 | linux-arm64-older:Linux:aarch64) export BLOOD_CPU=generic ;;
     *) echo "build-release: cannot build $kind on $(uname -sm)" >&2; exit 2 ;;
 esac
 

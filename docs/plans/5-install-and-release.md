@@ -58,6 +58,7 @@ Checked on 2026-12-28 in the linked sources, or tried on the owner's Mac.
 | `resume` and `limit` work only for user 0 ([decision 0012](../adr/0012-the-owner-uses-sudo.md)), and Tinctura cannot check whether the agent may use `sudo` | `install` ends with telling the owner that the agent must run as a user without `sudo` |
 | While `paused.json` exists, `serve` refuses pushes, so the test push of an upgrade would fail | An upgrade during the emergency stop is refused before anything changes |
 | Blood builds for processors with AVX2 by default, and for all others with `BLOOD_CPU=generic` | Each release has a second program for older processors (BL5) |
+| The normal arm64 program ends with “Illegal instruction” on an emulated Cortex-A72, the processor of a Raspberry Pi 4. Built with `BLOOD_CPU=generic`, it works there. Tried on 2026-12-29 | arm64 has a program for older processors too |
 
 ## Where things are
 
@@ -102,7 +103,7 @@ These inputs are the most likely to cause trouble. Each has a test in the task n
 
 **Creates:** `.github/workflows/release.yml`, `tools/build-release.sh`, `src/release.blood`, `CHANGELOG.md`, `docs/releasing.md`
 
-A tag `v1.2.3` builds three archives on GitHub: `linux-x86_64`, `linux-x86_64-older` and `linux-arm64`. It writes `SHA256SUMS`, measures the sizes and makes a draft release. The owner downloads `SHA256SUMS`, signs it with `ssh-keygen -Y sign -n tinctura-release`, adds the signature and publishes. The version is in one place in the source, and the build fails when the tag says something else.
+A tag `v1.2.3` builds four archives on GitHub: `linux-x86_64`, `linux-x86_64-older`, `linux-arm64` and, since Task 2, `linux-arm64-older`. It writes `SHA256SUMS`, measures the sizes and makes a draft release. The owner downloads `SHA256SUMS`, signs it with `ssh-keygen -Y sign -n tinctura-release`, adds the signature and publishes. The version is in one place in the source, and the build fails when the tag says something else.
 
 **Later tasks use:**
 
@@ -127,11 +128,11 @@ fn check_release(sums: [u8], signature: str, archive: str, name: str) -> Checked
 
 ## Task 2: Install
 
-**Creates:** `install.sh`, `src/install.blood`, `packaging/tinctura.service`
+**Creates:** `install.sh`, `src/install.blood`. The text of the service is in `src/install.blood`, because the program has to write it
 
 The script finds the processor, downloads the list, signature and archive, checks them, and runs `tinctura install` from the archive. The program makes the user, folders, service and links. The service may only write to its data folder and `/run/tinctura`: `ProtectSystem=strict`, `ProtectHome=yes`, `NoNewPrivileges=yes`, `PrivateTmp=yes`, no capabilities, and `MemoryMax=256M` (BL3). It restarts after a crash, and stops after three crashes in an hour (R4).
 
-- [ ] **Step 1: Write the failing tests** in `tools/install-test.sh`, on a clean machine for each system.
+- [x] **Step 1: Write the failing tests** in `tools/install-test.sh`, on a clean machine for each system.
 
 | Check | Passes when |
 |---|---|
@@ -144,8 +145,8 @@ The script finds the processor, downloads the list, signature and archive, check
 | Locked in | The service cannot write outside its folders, or read `/home` |
 | Only at home | Listens on the address that was chosen (S8) |
 
-- [ ] **Step 2: Write the code.**
-- [ ] **Step 3: Commit** as `feat: install with one command`.
+- [x] **Step 2: Write the code.**
+- [x] **Step 3: Commit** as `feat: install with one command`.
 
 ## Task 3: A server that restarts
 

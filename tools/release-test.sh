@@ -40,4 +40,7 @@ refused v1.2.3 'the limit is 20000000' 'one byte over 20 MB'
 source=$(sed -n 's/^const VERSION: str = "\(.*\)"$/\1/p' src/main.blood)
 newest=$(sed -n 's/^## //p' CHANGELOG.md | head -n 1)
 [ -n "$source" ] && [ "$source" = "$newest" ] || { echo "failed: the source says $source, the changelog $newest"; exit 1; }
+# The script and the program accept the same keys.
+keys() { grep -oE 'ssh-ed25519 AAAA[A-Za-z0-9+/=]+' "$1" | sort || true; }
+[ "$(keys install.sh)" = "$(keys src/release.blood)" ] || { echo 'failed: install.sh and src/release.blood have different keys'; exit 1; }
 echo 'ok: a release needs one version and at most 20 MB'
