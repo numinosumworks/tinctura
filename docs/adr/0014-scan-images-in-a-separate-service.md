@@ -1,6 +1,6 @@
 # 0014. Scan images in a separate service, and wait for a safe way to hand them over
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-29
 
 ## Context
@@ -20,12 +20,7 @@ Scanning is an optional part, off by default. It is **not built now**. It waits 
 1. Build plan 5 is done, because the scanner needs a service and a user of its own.
 2. Tinctura has a safe way to hand over an image: an export that copies one stored image into a folder.
 
-**Open question for the owner: SPDX or CycloneDX?** Grype cannot make SPDX.
-
-- **Add Syft** and get SPDX, as asked for. It is a second program of 86 MB to check and update.
-- **Accept CycloneDX,** the other common standard. Grype makes it alone, with the same packages.
-
-Our advice is CycloneDX, unless something that the owner uses needs SPDX. The rest of this decision is the same for both.
+**The SBOM has the format CycloneDX, not SPDX.** The owner first asked for SPDX, and chose CycloneDX on 2026-12-29. Grype makes it alone, with the same packages. SPDX would need Syft, a second program of 86 MB to check and update. If something needs SPDX later, Syft can be added.
 
 When it is built:
 
@@ -72,7 +67,7 @@ Who starts the scanner, and when:
 
 **Rules that need an approval from the owner:**
 
-- G4: Grype is a new dependency, and Syft another one.
+- G4: Grype is a new dependency.
 - L5: the download tells Anchore the version of Grype and the internet address of the home.
 
 **Rules that the plan must solve:**

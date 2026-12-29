@@ -17,4 +17,4 @@ The important choices in this project, and why they were made. How and when to w
 | [0011](0011-delete-with-an-undo.md) | Delete after a yes in the chat, with an undo | Accepted |
 | [0012](0012-the-owner-uses-sudo.md) | The owner uses sudo instead of a page | Accepted |
 | [0013](0013-screens-for-people.md) | A screen in the terminal, not in the browser | Proposed |
-| [0014](0014-scan-images-in-a-separate-service.md) | Scan images in a separate service, and wait for a safe way to hand them over | Proposed |
+| [0014](0014-scan-images-in-a-separate-service.md) | Scan images in a separate service, and wait for a safe way to hand them over | Accepted |
