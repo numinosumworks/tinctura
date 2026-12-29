@@ -110,3 +110,22 @@ test "doctor leaves a running server alone" {
         assert doctor(["--data", root, "--repair", "--json"]).0 == 0
     }
 }
+
+test "printed text cannot control the terminal" {
+    let escape = std.text.from_scalar(0x1b)
+    assert printable("a$escape[2J") == "a\\u001b[2J"
+    // Each kind once: bell, backspace, carriage return, tab, delete, an 8-bit form, and marks that turn the direction.
+    for c in [0x07u32, 0x08, 0x0d, 0x09, 0x7f, 0x9b, 0x61c, 0x200e, 0x202e, 0x2028, 0x2069] {
+        let shown = printable("a${std.text.from_scalar(c)}b")
+        assert shown.starts_with("a\\u") && shown.ends_with("b") && shown.len() == 8
+    }
+    assert printable("two\nlines, 5 GB, caf\u{e9}") == "two\nlines, 5 GB, caf\u{e9}"
+}
+
+test "printed json keeps its values" {
+    let name = "a${std.text.from_scalar(0x9b)}${std.text.from_scalar(0x202e)}b"
+    let names: Vec<str> = [name]
+    let text = printable(std.json.encode(names))
+    assert text == "[\"a\\u009b\\u202eb\"]"
+    assert std.json.decode<Vec<str>>(text)? == names
+}
