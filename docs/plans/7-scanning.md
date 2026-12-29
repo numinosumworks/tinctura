@@ -22,12 +22,12 @@ On 2026-12-29: write only the plan now, use CycloneDX and not SPDX, and accept d
 
 ## What the owner must still approve
 
-Nothing here is approved, and building does not start without a yes to 1 to 6. Task 1 writes each yes into [RULES.md](../../RULES.md).
+Nothing here is approved. Task 1 needs a yes to 1 and 3 to 6, and to 2 without the size of the database. Task 2 starts only after a yes to that size. Task 1 writes each yes into [RULES.md](../../RULES.md).
 
 | # | Rule | What exactly would be allowed | Why | Looked at again |
 |---|---|---|---|---|
 | 1 | L1, exception | Grype as a second program, and the folders in “Where things are”, only after `sudo tinctura scanner install` | Grype reads files from strangers, so it must not have Tinctura's rights | After the first release with scanning |
-| 2 | L2, exception | For the scanner only: program 100 MB, work space 4 GB, memory 1 GB during a scan and nothing when idle, and a fixed space for the database. **Its size comes from Task 1, question 7, and the owner approves it only then.** My range until then: 10 to 12 GB, not measured | Grype has 89 MB. An update keeps the old database of 4.2 GB until the new one is ready, which alone needed 5.7 GB | When a Grype version exceeds it |
+| 2 | L2, exception | For the scanner only: program 100 MB, work space 4 GB, memory 1 GB during a scan and nothing when idle, and a fixed space for the database. **Its size comes from Task 1, question 7, and the owner approves it only then.** The expected range until then: 10 to 12 GB, not measured | Grype has 89 MB. An update keeps the old database of 4.2 GB until the new one is ready, which alone needed 5.7 GB | When a Grype version exceeds it |
 | 3 | G4, approval | Grype in one exact version, tested with 0.124.0. It may read one image copy and the database, and write to its work space. Also `cosign`, only on GitHub's machines | Nothing in Blood can do this | At each new Grype version |
 | 4 | L5, approval | After `scanner install`, one download a day from `grype.anchore.io`. Anchore sees the version of Grype and the home's internet address, nothing about images. `scanner install` and `upgrade` also contact GitHub | Without new data, scanning ends after 5 days | After the first release with scanning |
 | 5 | G1, exception | Building this plan on the owner's Mac. **Grype never runs there,** only in containers or on GitHub's machines | Local development by the owner | When this plan is done |
@@ -154,11 +154,11 @@ In `<data>/scans/<checksum of the image for one processor>/`:
 | The same, clean start | `ExecStartPre=+` and `ExecStopPost=+` empty the work folder with `find` and `-xdev -mindepth 1 -delete` |
 | Two mount units | Start before the socket and the download |
 | `tinctura-scan-db.service` | Closed off in the same way, except: `Type=oneshot`, `ExecStart=/opt/tinctura/scanner/current/grype db update`, `User=tinctura-scan-db`, `TimeoutStartSec=1h`, no `PrivateNetwork=`, `/run` stays visible for the name server, `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`, `IPAddressDeny=localhost link-local`, `IPAddressAllow=127.0.0.53 127.0.0.54`, `ReadWritePaths=` with only the database, `InaccessiblePaths=` also with the handover and work folders |
-| The same, the date | `ExecStartPre=` removes `date.json`. `ExecStopPost=`, which also runs after a failure, opens the rights with `chmod -R a+rX` and runs `tinctura scan-date`. `TimeoutStopSec=10min` |
+| The same, the date | `ExecStartPre=` removes `date.json` and what a killed download left, which is `grype-db-download*` and temporary files. The current database stays. `ExecStopPost=`, which also runs after a failure, opens the rights with `chmod -R a+rX` and runs `tinctura scan-date`. `TimeoutStopSec=10min` |
 | `tinctura-scan-db.timer` | `OnCalendar=daily`, `RandomizedDelaySec=6h`, `Persistent=yes` |
 | `tinctura.service.d/scanner.conf` | `TINCTURA_HANDOVER=/var/lib/tinctura-handover`, `TINCTURA_SCANNER=/run/tinctura-scan.sock`, `TINCTURA_SCAN_DATE=/var/lib/tinctura-scanner/database/date.json`, and `ReadWritePaths=` with the handover folder |
 
-`scan-worker` and `scan-date` appear in no help text. `scan-date` runs `grype db status -o json` with the checksum on, and writes `{"v":1,"built":"…"}` in one step, only when the database is valid. Without `date.json`, no scan starts. When an update does not fit, it fails and the old database stays.
+`scan-worker` and `scan-date` appear in no help text. `scan-date` runs `grype db status -o json` with the checksum on, and writes `{"v":1,"built":"…"}` in one step, only when the database is valid. Without `date.json`, or with a date more than 1 day in the future, no scan starts. When an update does not fit, it fails and the old database stays.
 
 Both services set `HOME` and `TMPDIR` in the folder that they may write, `GRYPE_DB_CACHE_DIR` and `GRYPE_CHECK_FOR_APP_UPDATE=false`. The worker gives Grype only these and `GRYPE_DB_AUTO_UPDATE=false`, `GRYPE_DB_VALIDATE_AGE=true`, `GRYPE_DB_VALIDATE_BY_HASH_ON_START=false` and `GRYPE_DB_MAX_ALLOWED_BUILT_AGE=120h`.
 
@@ -271,8 +271,8 @@ fn copy_image(to: str, image: OpenImage) needs { std.sys.Fs } fails { std.sys.Io
 
 - The lock of `Space` comes before that of `Catalog`. Never call `Space` while `Catalog` is locked.
 - `make_room` calls `take_back` before `Catalog.remove_oldest`, and `remove_data` calls `let_go`.
-- **Ending a copy** sets a flag. The copier reads it between pieces of 256 KiB and every second while it waits for the scanner. It closes the parts and the connection before it takes any lock. Both functions wait at most 1 second for that, and count only what is closed as freed.
-- `take_back` then cuts each copied file to 0 bytes and removes it. That frees the space even when a scanner that was taken over keeps the files open.
+- **Ending a copy** sets a flag. The copier reads it between pieces of 256 KiB and at least every 100 ms while it waits for the scanner. It closes the parts and the connection before it takes any lock. Both functions wait at most 1 second for that, and count only what is closed as freed.
+- `take_back` then cuts each copied file to 0 bytes and removes it. That frees the space even when a scanner that was taken over keeps the files open. Grype can take an emptied layer for one without packages and end without an error. So **once the flag is set, no answer of this scan is saved,** also when it is complete and correct. The flag is checked again right before saving.
 - `look_at_disk` counts the copy only when both folders are on the same disk (`Stat.dev`).
 
 - [ ] **Step 1: Write the failing tests.**
@@ -369,6 +369,7 @@ grype sbom:/var/lib/tinctura-handover/sbom.json -o json=WORK/result.json
 | Install, and again | The test image is scanned. The second run changes nothing and says so |
 | Interrupted | Each command, killed at ten points, ends in the same state when run again. Tinctura works meanwhile |
 | Changed program | One changed bit: `SCANNER_NOT_VERIFIED`, nothing was run |
+| Killed download | The next one works, and the old database stays until then |
 | Too little space | `SCANNER_NOT_ENOUGH_SPACE`, nothing changed, no image went |
 | Something in the way | A user or folder that Tinctura did not make: an error names it, nothing changed |
 | Not an administrator, emergency stop | Refused, except `remove` during the stop |
@@ -425,6 +426,7 @@ The SBOM goes to disk while it arrives. In memory, Tinctura keeps only dates, co
 | `a damaged SBOM is made again` | Each of the three files damaged: the image is scanned again, and no image is touched |
 | `a false date` | Another `built` than in `date.json`, one day ahead or behind: `SCAN_ANSWER_WRONG`, nothing is saved. When `date.json` changed meanwhile, it is no error |
 | `an image that goes during its scan` | Nothing is saved for it |
+| `a copy that was cut` | The files are cut during a scan, and the stand-in still sends a complete, correct answer. Nothing is saved |
 | `the emergency stop` | No scan starts, and an answer that comes during the stop is not saved |
 
 - [ ] **Step 2: Write the code.**
@@ -447,7 +449,7 @@ Tinctura reads `date.json` once a minute, at most 1 KiB and without following a 
 | `a new image does not wait for a round` | It is scanned after the check that runs now |
 | `a round continues after a restart` | Images with the new `built` are not checked twice |
 | `a failed check keeps the old result` | With its old dates, and it becomes `old` after 5 days |
-| `an older database` | With an older date in `date.json` than in the results, nothing is checked or changed |
+| `an older database` | With an older date in `date.json` than in the results, nothing is checked or changed. A date more than 1 day in the future counts as a missing file, and the next correct date is used |
 
 - [ ] **Step 2: Write the code.**
 - [ ] **Step 3: Show it** with two real databases: a problem that only the newer one knows appears, and no image was copied again.
