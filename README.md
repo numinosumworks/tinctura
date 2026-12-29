@@ -55,6 +55,7 @@ sudo tinctura upgrade
 It checks the signature, replaces the program, and watches the new version for a minute. If the new version does not work, the old one comes back by itself, also after a power cut. `tinctura status` then says why. Tags, the list of images to keep and the logs are then as they were before the upgrade, so an image that was pushed during that minute must be pushed again. Pulling from Tinctura fails for a few seconds while the program is replaced.
 
 - `sudo tinctura upgrade --check` only says whether there is a new version.
+- `sudo tinctura upgrade --announce on` looks once a day, so that `tinctura status` and your agent can tell you about a new version. It is off by default, because GitHub then sees that this server exists. Nothing is installed without you.
 - `sudo tinctura rollback` goes back to the version before, once. Images that came later stay.
 - Without internet: put the archive, `SHA256SUMS` and `SHA256SUMS.sig` in one folder, and run `sudo tinctura upgrade --file /path/to/the/archive`.
 

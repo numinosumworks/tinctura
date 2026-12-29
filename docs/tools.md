@@ -86,6 +86,12 @@ Each tool says whether it only reads or can change something. That is a hint for
 | `upgrade_undone.next` | list, optional | What to do next |
 | `upgrade_undone.next[].action` | text, optional | The step |
 | `upgrade_undone.next[].needs` | text, optional | The level it needs |
+| `last_upgrade.from` | text, optional | The version before the last upgrade or rollback. Left out when there was none, or when it was undone |
+| `last_upgrade.to` | text, optional | The version that it led to, which runs now |
+| `new_version.version` | text, optional | A newer version. Only there when the owner turned that on with `sudo tinctura upgrade --announce on` |
+| `new_version.next` | list, optional | What to do next |
+| `new_version.next[].action` | text, optional | The step. Only the owner can do it |
+| `new_version.next[].needs` | text, optional | The level it needs |
 
 ## `images`
 

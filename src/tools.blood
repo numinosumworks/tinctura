@@ -48,6 +48,12 @@ struct StatusReport {
     /// The last upgrade did not work, and the version from before it runs again.
     @std.Json(omit_empty)
     upgrade_undone: Option<Stopped>,
+    /// The last upgrade or rollback, when it worked.
+    @std.Json(omit_empty)
+    last_upgrade: Option<LastUpgrade>,
+    /// Only when the owner wants to know, with `upgrade --announce on`.
+    @std.Json(omit_empty)
+    new_version: Option<NewVersion>,
 }
 
 /// The deleted images that can be brought back, and how many bytes only they need. `next_removal` is when the
@@ -95,6 +101,8 @@ fn status_answer(root: str, call: ToolCall, started: u64, left: Option<u64>, rep
         faults: repairs.0,
         repair_stopped: repairs.1.clone(),
         upgrade_undone: upgrade_undone(),
+        last_upgrade: last_upgrade(),
+        new_version: new_version(),
     })
 }
 
@@ -113,6 +121,8 @@ fn status_text(r: StatusReport) -> str {
     if r.faults is .Some(count) { if count > 0 { lines.push("Faults found: $count. Next: doctor") } }
     if r.repair_stopped is .Some(stopped) { lines.push("Repair stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
     if r.upgrade_undone is .Some(u) { lines.push("Upgrade undone: ${quoted(u.about)}. Next: ${u.next[0].action}") }
+    if r.last_upgrade is .Some(u) { lines.push("Last upgrade: from ${quoted(u.from)} to ${quoted(u.to)}") }
+    if r.new_version is .Some(n) { lines.push("New version: ${quoted(n.version)}. Next: ${n.next[0].action}") }
     if r.log_stopped is .Some(stopped) { lines.push("Log stopped: ${stopped.code} ${quoted(stopped.about)}. Next: ${stopped.next[0].action}") }
     if r.paused is .Some(p) {
         let who = if p.since == "" { "" } else { " since ${quoted(p.since)} by ${quoted(p.by)}" }
@@ -459,7 +469,7 @@ fn ask_tool(socket: str, call: ToolCall) -> (u8, str) needs { std.sys.Unix, std.
         let is_ok = (std.json.decode<AnyAnswer>(answer) ?? AnyAnswer { ok: false }).ok
         (if is_ok { 0 } else { 2 }, answer)
     } catch {
-        ServerSilent { .. } => (2, failure("SERVER_NOT_RUNNING", "Nothing answers at $socket", Step { action: "start tinctura serve, or name its socket with --socket", needs: "operate" })),
-        NotAllowed { .. } => (2, failure("NOT_ALLOWED", "This user may not open $socket", Step { action: "add the user to the group of the socket", needs: "owner" })),
+        ServerSilent { .. } => (2, std.json.encode(Failure { v: 1, ok: false, code: "SERVER_NOT_RUNNING", cause: "Nothing answers at $socket", next: [Step { action: "sudo systemctl reset-failed tinctura && sudo systemctl start tinctura", needs: "owner" }, Step { action: "name the socket with --socket, if the server uses another one", needs: "read" }] })),
+        NotAllowed { .. } => (2, failure("NOT_ALLOWED", "This user may not open $socket", Step { action: "sudo usermod -aG tinctura USER", needs: "owner" })),
     }
 }

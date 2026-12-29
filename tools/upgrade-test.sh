@@ -30,8 +30,9 @@ broken() {
     release 1.1.0 $work/broken
 }
 clean() {
+    systemctl disable --now tinctura-look.timer > /dev/null 2>&1 || true
     systemctl disable --now tinctura tinctura-upgrade > /dev/null 2>&1 || true
-    rm -rf /opt/tinctura /usr/local/bin/tinctura /etc/systemd/system/tinctura.service /etc/systemd/system/tinctura-upgrade.service $data
+    rm -rf /opt/tinctura /usr/local/bin/tinctura /etc/systemd/system/tinctura.service /etc/systemd/system/tinctura-upgrade.service /etc/systemd/system/tinctura-look.* $data
     systemctl daemon-reload
     systemctl reset-failed tinctura tinctura-upgrade > /dev/null 2>&1 || true
     ! getent passwd tinctura > /dev/null || userdel tinctura
@@ -123,6 +124,30 @@ refused DOWNLOAD_FAILED 'no release' tinctura upgrade
 release 1.1.0 $place/new
 [[ $(tinctura upgrade --check) == 'Version 1.1.0 is available'* ]] || failed 'the check does not see the new version'
 [[ $(tinctura upgrade --check --json) == '{"v":1,"ok":true,"text":"Version 1.1.0 is available'* ]] || failed 'the check with --json'
+
+# Announcing a new version: only when the owner turned it on.
+shows_new() { [[ $(tinctura status --json) == *'"new_version":{"version":"1.1.0","next":[{"action":"sudo tinctura upgrade","needs":"owner"}]}'* ]]; }
+[[ $(setpriv --reuid=65534 --regid=65534 --clear-groups tinctura upgrade --version 1.1.0 || true) == *'{"action":"sudo tinctura upgrade --version 1.1.0","needs":"owner"}'* ]] || failed 'the step for the owner is not exact'
+! shows_new || failed 'status shows a new version, although nobody turned that on'
+mv $place/releases $place/away
+refused DOWNLOAD_FAILED 'announcing without internet' tinctura upgrade --announce on
+[ ! -e /etc/systemd/system/tinctura-look.timer ] || failed 'announcing is on, although it was refused'
+mv $place/away $place/releases
+for turn in first second; do tinctura upgrade --announce on > /dev/null || failed "announcing, the $turn time"; done
+shows_new || failed 'status does not show the new version'
+[[ $(tinctura status) == *'New version: "1.1.0". Next: sudo tinctura upgrade'* ]] || failed 'status as text'
+systemctl is-enabled --quiet tinctura-look.timer && systemctl is-active --quiet tinctura-look.timer || failed 'nothing looks every day'
+rm /opt/tinctura/newest.json
+systemctl start tinctura-look.service || failed 'the daily check'
+shows_new && is_running 1.0.0 || failed 'the daily check found nothing, or installed something'
+mv $place/releases $place/away
+systemctl start tinctura-look.service || failed 'the daily check without internet'
+mv $place/away $place/releases
+for turn in first second; do tinctura upgrade --announce off > /dev/null || failed "no announcing, the $turn time"; done
+[ -z "$(find /etc/systemd /opt/tinctura -name 'tinctura-look*' -o -name newest.json)" ] && ! shows_new || failed 'something still looks for new versions'
+tinctura upgrade --announce on > /dev/null || failed 'announcing again'
+passed 'announcing a new version'
+
 tinctura pause > /dev/null
 refused CHANGES_PAUSED 'an upgrade during the emergency stop' tinctura upgrade
 tinctura resume > /dev/null
@@ -130,6 +155,7 @@ SECONDS=0; said=$(tinctura upgrade) || failed "the upgrade: $said"
 echo "$said"; [ $SECONDS -ge 60 ] || failed 'the new version was not watched for a minute'
 is_running 1.1.0 || failed 'the new version does not run'
 same 'the upgrade'
+[[ $(tinctura status --json) == *'"last_upgrade":{"from":"1.0.0","to":"1.1.0"}'* ]] && ! shows_new || failed 'status does not say what the upgrade did'
 passed "upgrade in $SECONDS seconds"
 [[ $(tinctura upgrade) == *'already installed' ]] || failed 'the same version again'
 release 1.0.0 $place/old
@@ -137,8 +163,13 @@ refused OLDER_VERSION 'an older version' tinctura upgrade
 tinctura rollback || failed 'the rollback'
 is_running 1.0.0 || failed 'the old version does not run after the rollback'
 same 'the rollback'
+[[ $(tinctura status --json) == *'"last_upgrade":{"from":"1.1.0","to":"1.0.0"}'* ]] || failed 'status does not say what the rollback did'
 refused NOTHING_BEFORE 'a second rollback' tinctura rollback
 passed 'rollback'
+tinctura uninstall --confirm "$(tinctura uninstall --json | sed -n 's/.*"confirm":"\([^"]*\)".*/\1/p')" > /dev/null || failed 'the removal while it announces'
+[ -z "$(find /etc/systemd -name 'tinctura*')" ] || failed 'the removal leaves something that looks for new versions'
+start $place/old
+passed 'removal while it announces'
 
 # Changed releases.
 release 1.1.0 $place/new; list=$place/releases/download/v1.1.0

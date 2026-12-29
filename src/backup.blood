@@ -125,7 +125,7 @@ fn apply_backup(j: DataJob, installed: Installed, is_new: bool) needs { std.sys.
     if problem.is_some() && (is_new || j.step == "working") { std.sys.Fs.remove_tree(part) ?? () }
     if j.was_on {
         let _ = start_service()?
-        if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer on ${installed.listen} after the backup", "read journalctl -u tinctura") }
+        if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer on ${installed.listen} after the backup", "sudo journalctl -u tinctura") }
     }
     end_job(problem)?
 }
@@ -205,7 +205,7 @@ fn apply_restore(j: DataJob, installed: Installed, is_new: bool) needs { std.sys
     std.sys.Fs.remove_tree(SWAPPING_FILE)?
     if j.was_on {
         let _ = start_service()?
-        if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer on ${installed.listen} with the data from before", "read journalctl -u tinctura") }
+        if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer on ${installed.listen} with the data from before", "sudo journalctl -u tinctura") }
     }
     end_job(problem)?
 }
@@ -234,9 +234,9 @@ fn use_backup(j: DataJob, installed: Installed) needs { std.sys.Fs, std.sys.Proc
     move_in(data)?
     std.sys.Fs.remove(SWAPPING_FILE)?
     let _ = start_service()?
-    if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer with this data", "read journalctl -u tinctura") }
+    if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer with this data", "sudo journalctl -u tinctura") }
     let same = Upgrade { v: 1, from: installed.version.clone(), to: installed.version.clone(), step: "trial", boot: j.boot.clone(), is_back: false }
-    if find_problem(same, installed, known_image())? is .Some(cause) { fail stopped("SERVICE_NOT_STARTED", "Tinctura $cause with this data", "read journalctl -u tinctura") }
+    if find_problem(same, installed, known_image())? is .Some(cause) { fail stopped("SERVICE_NOT_STARTED", "Tinctura $cause with this data", "sudo journalctl -u tinctura") }
     save_job(DataJob { step: "kept", ..j.clone() })?
 }
 

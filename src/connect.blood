@@ -187,7 +187,7 @@ fn start_connect(args: [str]) -> (u8, str, Option<ChangeAnswer>) needs { std.sys
     let wanted = wanted_files(o, server, service, had)?
     if wanted.is_empty() && o.target == "docker" && is_active(service)? && !docker_uses(server)? {
         // An earlier run was interrupted before this.
-        if use_settings("docker", service, false, server)? is .Some(cause) { fail stopped("NOT_CONNECTED", "$cause, although they are in $DOCKER_FILE", "read journalctl -u docker") }
+        if use_settings("docker", service, false, server)? is .Some(cause) { fail stopped("NOT_CONNECTED", "$cause, although they are in $DOCKER_FILE", "sudo journalctl -u docker") }
         return (0, "Docker had the settings for $server, but did not use them yet. Now it does", .None)
     }
     if wanted.is_empty() { return (0, "${title(o.target)} is already connected to $server. Nothing was changed${if o.target == "k3s" { ". If it did not restart since then: sudo systemctl restart $service" } else { "" }}", .None) }

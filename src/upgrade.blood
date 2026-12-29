@@ -34,7 +34,7 @@ struct Upgrade {
 struct UpgradeResult { v: u64, ok: bool, from: str, to: str, cause: str }
 
 @derive(std.Eq)
-struct UpgradeOptions { check: bool = false, version: Option<str> = .None, file: Option<str> = .None }
+struct UpgradeOptions { check: bool = false, announce: Option<bool> = .None, version: Option<str> = .None, file: Option<str> = .None }
 
 /// The service that does an upgrade. It does not end with the command or its connection. After a crash
 /// or a power loss it runs again, and then goes back to the version before.
@@ -62,10 +62,14 @@ priv fn upgrade_service_text() -> str {
     ], "\n")
 }
 
-/// Reads `[--check] [--version V] [--file PATH]`.
+/// Reads `[--check] [--version V] [--file PATH]`, or `--announce on|off`.
 priv fn upgrade_options(args: [str]) -> UpgradeOptions fails { Refused } {
     let options = UpgradeOptions {}
-    let wrong = stopped("WRONG_USE", "Use: tinctura upgrade [--check] [--version 1.2.3] [--file ARCHIVE] [--json]", "sudo tinctura upgrade")
+    let wrong = stopped("WRONG_USE", "Use: tinctura upgrade [--check] [--version 1.2.3] [--file ARCHIVE] [--json], or tinctura upgrade --announce on|off", "sudo tinctura upgrade")
+    if args.len() == 2 && args[0] == "--announce" && (args[1] == "on" || args[1] == "off") {
+        options.announce = .Some(args[1] == "on")
+        return options
+    }
     let at: u64 = 0
     while at < args.len() {
         if args[at] == "--check" && !options.check {
@@ -137,10 +141,20 @@ pub fn connect(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, st
 /// Runs `tinctura uninstall`.
 pub fn uninstall(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } { administer("uninstall", args) }
 
+/// The same command for the owner, so that an agent can pass it on.
+priv fn owner_command(command: str, args: [str]) -> str {
+    let words: Vec<str> = ["sudo", "tinctura", command.clone()]
+    for one in args { words.push(shell_word(one)) }
+    std.text.join(words, " ")
+}
+
+/// How Tinctura is installed, as in the README.
+fn install_command() -> str { "curl -fsSL $RELEASES/latest/download/install.sh | sudo sh" }
+
 /// Only an administrator can change the system, and only one at a time.
 fn administer(command: str, all: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     try {
-        if std.os.current_euid() != .Some(0) { fail stopped("NOT_ADMINISTRATOR", "Only an administrator can do this", "run the command with sudo") }
+        if std.os.current_euid() != .Some(0) { fail stopped("NOT_ADMINISTRATOR", "Only an administrator can do this", owner_command(command, all)) }
         let .Some(lock) = std.sys.Fs.try_lock_path("/run/tinctura-administrator")? else { fail stopped("UPGRADE_RUNNING", "Another command is changing Tinctura now", "wait until it is done") }
         defer lock.release()
         let args: Vec<str> = []
@@ -161,11 +175,20 @@ fn administer(command: str, all: [str]) -> (u8, str) needs { std.sys.Fs, std.sys
 
 fn go_forward(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
     let options = upgrade_options(args)?
-    let installed = ready_for_change(!options.check)?
+    if options.announce == .Some(false) {
+        stop_looking()?
+        return (0, "Tinctura does not look for new versions")
+    }
+    let only_looks = options.check || options.announce.is_some()
+    let installed = ready_for_change(!only_looks)?
     let release = find_release(installed, options)?
-    if options.check {
+    if only_looks {
         std.sys.Fs.remove_tree(DOWNLOAD)?
-        return (0, if is_older(installed.version, release.version) { "Version ${release.version} is available, and ${installed.version} is installed. To upgrade: sudo tinctura upgrade" } else { "Tinctura ${installed.version} is the newest version" })
+        if options.announce.is_some() { start_looking()? }
+        // Not a version that somebody only asked about.
+        if options.version.is_none() && options.file.is_none() { remember_newest(release.version)? }
+        let said = if is_older(installed.version, release.version) { "Version ${release.version} is available, and ${installed.version} is installed. To upgrade: sudo tinctura upgrade" } else { "Tinctura ${installed.version} is the newest version" }
+        return (0, if options.announce.is_some() { "$said\nTinctura asks GitHub once a day, and tinctura status shows a new version. It installs nothing by itself" } else { said })
     }
     if release.version == installed.version { return (0, "Tinctura ${installed.version} is already installed") }
     if is_older(release.version, installed.version) && options.version != .Some(release.version.clone()) {
@@ -192,8 +215,8 @@ fn finish_running_job() needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fai
 /// What is installed, after an earlier upgrade came to its end.
 fn ready_for_change(changes: bool) -> Installed needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
     finish_running_job()?
-    let .Some(installed) = read_installed()? else { fail stopped("NOT_INSTALLED", "Tinctura is not installed as a service here", "install it with install.sh") }
-    if !installed.finished { fail stopped("NOT_INSTALLED", "The installation was interrupted", "run install.sh again") }
+    let .Some(installed) = read_installed()? else { fail stopped("NOT_INSTALLED", "Tinctura is not installed as a service here", install_command()) }
+    if !installed.finished { fail stopped("NOT_INSTALLED", "The installation was interrupted", install_command()) }
     if changes && std.sys.Fs.exists("${installed.data}/paused.json")? { fail stopped("CHANGES_PAUSED", "The emergency stop is on. Nothing was changed", "sudo tinctura resume") }
     installed
 }
@@ -273,7 +296,7 @@ fn service_file_of(version: str) -> str needs { std.sys.Process } fails { Refuse
 /// The answer to `tinctura service-file`, which only an upgrade uses.
 pub fn service_file() -> (u8, str) needs { std.sys.Fs } {
     let installed: Option<Installed> = (try read_installed()).ok() ?? .None
-    if installed is .Some(i) { (0, service_text(i).trim()) } else { (2, failure("NOT_INSTALLED", "Tinctura is not installed as a service here", Step { action: "install it with install.sh", needs: "owner" })) }
+    if installed is .Some(i) { (0, service_text(i).trim()) } else { (2, failure("NOT_INSTALLED", "Tinctura is not installed as a service here", Step { action: install_command(), needs: "owner" })) }
 }
 
 /// Hands over to the service, waits for its end, and says how it went.
@@ -298,7 +321,7 @@ fn is_upgrading() -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.s
 fn wait_for_upgrade(limit: u64) needs { std.sys.Fs, std.sys.Clock } fails { Refused, std.sys.IoError } {
     let end = std.sys.Clock.now() + limit
     while is_upgrading()? {
-        if std.sys.Clock.now() > end { fail stopped("UPGRADE_RUNNING", "An upgrade, a backup or a restore does not come to its end", "read journalctl -u tinctura-upgrade") }
+        if std.sys.Clock.now() > end { fail stopped("UPGRADE_RUNNING", "An upgrade, a backup or a restore does not come to its end", "sudo journalctl -u tinctura-upgrade") }
         std.sys.Clock.sleep(std.time.millis(200))
     }
 }
@@ -464,7 +487,7 @@ fn undo_upgrade(u: Upgrade, installed: Installed, cause: str) needs { std.sys.Fs
         run_step("sync", [])?
     }
     let _ = start_service()?
-    if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Version ${u.from} does not answer on ${installed.listen}", "read journalctl -u tinctura") }
+    if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Version ${u.from} does not answer on ${installed.listen}", "sudo journalctl -u tinctura") }
     end_upgrade(UpgradeResult { v: 1, ok: false, from: u.from.clone(), to: u.to.clone(), cause: cause.clone() })?
 }
 
