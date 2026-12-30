@@ -39,11 +39,11 @@ Every fault that Tinctura reports has a fixed code. The code is in the answer of
 | `DELETED_ENTRY_DAMAGED` | A file in the folder `deleted` of the data folder cannot be read. It belongs to a deleted image, and nobody can say which data that image needs. So no data is removed, not even by cleanup, until this is solved. Nothing is lost, and pulling, pushing, deleting and bringing back other images continue. This code is also in the log | The owner looks at the file that `tinctura status` names, and restores it from a backup. Without a backup, the owner moves it out of the data folder. Then that image cannot be restored any more. Start Tinctura again afterwards |
 | `DATA_UNREADABLE` | The data folder cannot be read or changed. After `tinctura pause`, this means that the stop is not on | Check that the folder exists and belongs to Tinctura's user |
 | `KEEP_LIST_DAMAGED` | The file `keep.json` in the data folder cannot be read. Until it can, no image is removed. This code is also in the log | Move `keep.json` out of the data folder and set the kept images again |
-| `NOT_ALLOWED` | This user may not open the socket of the server | The owner adds the user to the group of the socket |
+| `NOT_ALLOWED` | This user may not open the socket of the server | The owner runs `sudo usermod -aG tinctura USER`, and the user logs in again |
 | `NOT_CHECKED_YET` | No check of the stored data has ended since the server started, so there is nothing to repair yet. A check is running now | Run `tinctura doctor` until it shows the time of a check |
 | `PREVIEW_OUTDATED` | The value `confirm` does not belong to what the change would do now, for example because something else changed in between, or because a day has passed since the preview of a delete. Nothing was changed. | Look at the new preview in the answer, and confirm that one. |
 | `REPORT_NOT_SAVED` | `tinctura report` cannot make its file in the current folder. Or a file with the same name is there already, and it was not changed | Run it again, in a folder where you can write |
-| `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time. | Start `tinctura serve`, or give the path of its socket with `--socket` |
+| `SERVER_NOT_RUNNING` | Nothing answers on the socket, or not in time. | `systemctl status tinctura` says why. The owner starts it with `sudo systemctl reset-failed tinctura && sudo systemctl start tinctura`. When the server uses another socket, give its path with `--socket` |
 | `STORE_IN_USE` | Another Tinctura uses the data folder | Stop the other one first |
 | `UNKNOWN_COMMAND` | The command does not exist | Use `version`, `status`, `images`, `explain`, `doctor`, `report`, `keep`, `delete`, `undo`, `pause`, `resume`, `limit`, `install`, `upgrade`, `rollback`, `backup`, `restore`, `connect`, `uninstall`, `mcp` or `serve` |
 | `WRONG_USE` | An option is missing, unknown or given twice, or a request on the socket is not as [tools.md](tools.md) says | Use the command as the answer shows |
@@ -86,7 +86,7 @@ The script `install.sh` and `sudo tinctura install` give these. Except for `INST
 | `NOT_ADMINISTRATOR` | The command ran without `sudo` | The owner runs it with `sudo`. An agent never does |
 | `OTHER_VERSION_INSTALLED` | Another version is installed, or its installation was interrupted | Upgrade, or finish it with the `--version` that `next` names |
 | `RELEASE_NOT_SIGNED` | The list of checksums has no right signature of the owner | Do not install this release, and tell the owner of Tinctura |
-| `SERVICE_NOT_STARTED` | Everything is in place, but the service does not answer within 30 seconds | Read `journalctl -u tinctura`, solve it and install again |
+| `SERVICE_NOT_STARTED` | Everything is in place, but the service does not answer within 30 seconds | Read `sudo journalctl -u tinctura`, solve it and install again |
 | `SYSTEM_NOT_SUPPORTED` | The system is not Linux on x86-64 or arm64 | Use another server |
 | `TOOL_MISSING` | A program that every supported system has is missing, such as `ssh-keygen` | Install it, for example with `sudo apt install openssh-client` |
 
@@ -100,7 +100,7 @@ The script `install.sh` and `sudo tinctura install` give these. Except for `INST
 | `NOT_INSTALLED` | Tinctura is not installed as a service, or the installation was interrupted | Install it with `install.sh` |
 | `OLDER_VERSION` | The release is older than the version that is installed. It may have faults that are solved now | Give `--version` with exactly this version, only if you want the older one |
 | `UPGRADE_REFUSED` | The program of the new version does not run on this server | Tell the owner of Tinctura |
-| `UPGRADE_RUNNING` | Another command is changing Tinctura now, or an upgrade does not come to its end | Wait until it is done. After 10 minutes, read `journalctl -u tinctura-upgrade` |
+| `UPGRADE_RUNNING` | Another command is changing Tinctura now, or an upgrade does not come to its end | Wait until it is done. After 10 minutes, read `sudo journalctl -u tinctura-upgrade` |
 | `UPGRADE_UNDONE` | The new version did not work. `cause` says why. The old version runs again, with its data from before the upgrade | Send `tinctura report` to the owner of Tinctura, and wait for the next version |
 
 ## When making or restoring a backup

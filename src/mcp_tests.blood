@@ -466,3 +466,53 @@ test "the server restarts" {
         for i in 0..4 { assert answers[i].len() == calls.len() && !answers[i].any({ a => !a.contains(if i % 2 == 0 { "SERVER_NOT_RUNNING" } else { "\"structuredContent\":{\"v\":1,\"ok\":true" }) }) }
     }
 }
+
+test "no tool needs an administrator" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("t")?
+        defer folder.close() ?? ()
+        let root = folder.path().clone()
+        plant_store(root)?
+        provide { Log.Files(root) } {
+            for tool in agent_tools()? {
+                assert !"install upgrade rollback backup restore connect uninstall resume limit".split(" ").contains(tool.name)
+                for (_, answer) in answers_of(root, tool, true)? {
+                    assert !answer.contains("NOT_ADMINISTRATOR") && !answer.contains("APPROVAL_NEEDED")
+                    check_steps(std.json.Value.parse(answer)?)
+                }
+            }
+        }
+    }
+}
+
+/// A step with `sudo` is for the owner, wherever it is in an answer.
+fn check_steps(value: std.json.Value) {
+    if value is .List { items } { for i in 0..items.len() { check_steps(items[i]) } }
+    let .Object { keys, values } = value else { return }
+    if at(value, "action").as_str() is .Some(action) { if action.contains("sudo ") { assert at(value, "needs").as_str() == .Some("owner") } }
+    for i in 0..keys.len() { check_steps(values[i]) }
+}
+
+test "an agent cannot upgrade" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Random.Live, std.sys.Net.Live, std.sys.Unix.Live, std.sys.Poll.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let folder = std.r#test.TempDir.with_prefix("t")?
+        defer folder.close() ?? ()
+        let root = folder.path().clone()
+        provide { Log.Files(root) } {
+            let said = with_checked_tools(root.clone(), { path =>
+                let said: Vec<str> = []
+                for name in ["upgrade", "rollback", "install", "uninstall", "restore", "connect"] {
+                    // On the socket, and over MCP.
+                    said.push(ask_tool(path, ToolCall { tool: name.clone(), args: "{}" }).1.clone())
+                    let messages: Vec<std.json.Value> = (try talk(path, "${calling(name, "{}")}\n")).ok() ?? []
+                    said.push(if messages.len() == 1 && at(messages[0], "error").is_object() { "UNKNOWN_COMMAND" } else { "it answered" })
+                }
+                .Ok(said)
+            })?
+            assert said.len() == 12 && said.all { s => s.contains("UNKNOWN_COMMAND") }
+            // The command itself names what the owner has to run.
+            assert owner_command("upgrade", ["--version", "1.2.3"]) == "sudo tinctura upgrade --version 1.2.3"
+            assert owner_command("restore", ["--from", "/a b; x"]) == "sudo tinctura restore --from '/a b; x'"
+        }
+    }
+}

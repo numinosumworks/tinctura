@@ -62,13 +62,7 @@ fn start_uninstall(args: [str]) -> (u8, str, Option<ChangeAnswer>) needs { std.s
 
 /// Each step can run again, so a run that was killed is finished by the next one.
 fn remove_service(data: str, with_data: bool) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
-    for (service, file) in [(SERVICE, SERVICE_FILE), (UPGRADE_SERVICE, UPGRADE_SERVICE_FILE)] {
-        if !is_there(file)? { continue }
-        run_step("systemctl", ["disable", "--now", service.clone()])?
-        std.sys.Fs.remove(file)?
-        // It fails when there is nothing to reset.
-        let _ = answer_of("systemctl", ["reset-failed", service.clone()])?
-    }
+    for (service, file) in [(LOOK_TIMER, LOOK_TIMER_FILE), (LOOK_SERVICE, LOOK_SERVICE_FILE), (SERVICE, SERVICE_FILE), (UPGRADE_SERVICE, UPGRADE_SERVICE_FILE)] { remove_unit(service, file)? }
     run_step("systemctl", ["daemon-reload"])?
     if is_there(data)? {
         if with_data {
@@ -85,6 +79,14 @@ fn remove_service(data: str, with_data: bool) needs { std.sys.Fs, std.sys.Proces
     if answer_of("getent", ["group", "tinctura"])?.is_some() { run_step("groupdel", ["tinctura"])? }
     put_file(REMOVING_FILE, [], 0o644)?
     remove_programs()?
+}
+
+fn remove_unit(service: str, file: str) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    if !is_there(file)? { return }
+    run_step("systemctl", ["disable", "--now", service.clone()])?
+    std.sys.Fs.remove(file)?
+    // It fails when there is nothing to reset.
+    let _ = answer_of("systemctl", ["reset-failed", service.clone()])?
 }
 
 /// The last step. An installation finishes it too, because the command itself is gone then.

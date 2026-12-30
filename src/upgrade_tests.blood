@@ -4,7 +4,8 @@ test "options of upgrade" {
     assert upgrade_options([])? == UpgradeOptions {}
     assert upgrade_options(["--check"])? == UpgradeOptions { check: true }
     assert upgrade_options(["--version", "1.2.3", "--file", "/tmp/a.tar.gz"])? == UpgradeOptions { version: .Some("1.2.3"), file: .Some("/tmp/a.tar.gz") }
-    for wrong in ["x", "--version", "--version 1.2", "--version ../1", "--version v1.2.3", "--file", "--file a.tar.gz", "--check --check", "--version 1.2.3 --version 1.2.3", "--apply --check"] { assert (try upgrade_options(wrong.split(" "))).is_err() }
+    assert upgrade_options(["--announce", "on"])? == UpgradeOptions { announce: .Some(true) } && upgrade_options(["--announce", "off"])? == UpgradeOptions { announce: .Some(false) }
+    for wrong in ["--announce", "--announce maybe", "--announce on --check", "--check --announce on", "x", "--version", "--version 1.2", "--version ../1", "--version v1.2.3", "--file", "--file a.tar.gz", "--check --check", "--version 1.2.3 --version 1.2.3", "--apply --check"] { assert (try upgrade_options(wrong.split(" "))).is_err() }
 }
 
 test "which version is older" {

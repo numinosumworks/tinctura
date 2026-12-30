@@ -1,0 +1,87 @@
+namespace tinctura
+
+/// The newest release that the daily check found. Only there while the owner wants to know.
+const NEWEST_FILE: str = "/opt/tinctura/newest.json"
+const LOOK_SERVICE: str = "tinctura-look.service"
+const LOOK_SERVICE_FILE: str = "/etc/systemd/system/tinctura-look.service"
+const LOOK_TIMER: str = "tinctura-look.timer"
+const LOOK_TIMER_FILE: str = "/etc/systemd/system/tinctura-look.timer"
+
+@derive(std.Json, std.Eq)
+struct Newest { v: u64, version: str }
+
+/// For `status`: a release that is newer than this version.
+@derive(std.Json, std.JsonSchema)
+struct NewVersion { version: str, next: Vec<Step> }
+
+/// For `status`: an upgrade or a rollback that worked, and led to the version that runs now.
+@derive(std.Json, std.JsonSchema)
+struct LastUpgrade { from: str, to: str }
+
+/// Looks once a day. It only looks: nothing is installed.
+priv fn look_service_text() -> str {
+    std.text.join([
+        "# Written by `tinctura upgrade --announce on`. It only looks for a new version, and installs nothing.",
+        "[Unit]",
+        "Description=Look for a new version of Tinctura",
+        "Wants=network-online.target",
+        "After=network-online.target",
+        "",
+        "[Service]",
+        "Type=oneshot",
+        "ExecStart=$PROGRAMS/current/tinctura upgrade --check",
+        "# Without internet it looks again the next day.",
+        "SuccessExitStatus=2",
+        "",
+    ], "\n")
+}
+
+priv fn look_timer_text() -> str {
+    std.text.join([
+        "# Written by `tinctura upgrade --announce on`. `--announce off` removes it.",
+        "[Unit]",
+        "Description=Look for a new version of Tinctura once a day",
+        "",
+        "[Timer]",
+        "OnCalendar=daily",
+        "RandomizedDelaySec=6h",
+        "Persistent=true",
+        "",
+        "[Install]",
+        "WantedBy=timers.target",
+        "",
+    ], "\n")
+}
+
+/// Each step ends the same when it runs twice.
+fn start_looking() needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    put_file(LOOK_SERVICE_FILE, std.bytes.of_str(look_service_text()), 0o644)?
+    put_file(LOOK_TIMER_FILE, std.bytes.of_str(look_timer_text()), 0o644)?
+    run_step("systemctl", ["daemon-reload"])?
+    run_step("systemctl", ["enable", "--now", LOOK_TIMER])?
+}
+
+fn stop_looking() needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    remove_unit(LOOK_TIMER, LOOK_TIMER_FILE)?
+    remove_unit(LOOK_SERVICE, LOOK_SERVICE_FILE)?
+    run_step("systemctl", ["daemon-reload"])?
+    std.sys.Fs.remove_tree(NEWEST_FILE)?
+}
+
+/// Saves what a check found, when the owner wants to know.
+fn remember_newest(version: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if is_there(LOOK_TIMER_FILE)? { put_file(NEWEST_FILE, std.bytes.of_str(std.json.encode(Newest { v: 1, version: version.clone() })), 0o644)? }
+}
+
+fn new_version() -> Option<NewVersion> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(NEWEST_FILE) ?? return .None
+    let .Ok(found) = try std.json.decode<Newest>(text) else { return .None }
+    if !is_older(VERSION, found.version) { return .None }
+    .Some(NewVersion { version: found.version.clone(), next: [Step { action: "sudo tinctura upgrade", needs: "owner" }] })
+}
+
+fn last_upgrade() -> Option<LastUpgrade> needs { std.sys.Fs } {
+    let r = read_result() ?? return .None
+    if !r.ok || r.to != VERSION { return .None }
+    .Some(LastUpgrade { from: r.from.clone(), to: r.to.clone() })
+}

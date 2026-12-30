@@ -166,7 +166,7 @@ fn check_places(before: Option<Installed>, wanted: Installed) needs { std.sys.Fs
         if std.sys.Fs.lstat(PROGRAMS)?.kind != .Dir { fail in_the_way(PROGRAMS) }
         for entry in std.sys.Fs.list(PROGRAMS)? { if entry.name != "installed.json.new" && entry.name != "connected.json" { fail in_the_way(PROGRAMS) } }
     }
-    for file in [SERVICE_FILE, UPGRADE_SERVICE_FILE] { if is_there(file)? { fail in_the_way(file) } }
+    for file in [SERVICE_FILE, UPGRADE_SERVICE_FILE, LOOK_SERVICE_FILE, LOOK_TIMER_FILE] { if is_there(file)? { fail in_the_way(file) } }
     if answer_of("getent", ["passwd", "tinctura"])?.is_some() { fail in_the_way("the user tinctura") }
     if answer_of("getent", ["group", "tinctura"])?.is_some() { fail in_the_way("the group tinctura") }
     if !is_there(wanted.data)? { return }
@@ -242,7 +242,7 @@ fn put_all(wanted: Installed, program: Vec<u8>) needs { std.sys.Fs, std.sys.Proc
     // Starts by an administrator do not count as crashes. It fails when there is nothing to reset.
     let _ = answer_of("systemctl", ["reset-failed", SERVICE])?
     run_step("systemctl", ["restart", SERVICE])?
-    if !answers_soon(wanted.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura is installed, but does not answer on ${wanted.listen}", "read journalctl -u tinctura, then install again") }
+    if !answers_soon(wanted.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura is installed, but does not answer on ${wanted.listen}", "sudo journalctl -u tinctura") }
     put_file("$PROGRAMS/installed.json", std.bytes.of_str(std.json.encode(wanted)), 0o644)?
 }
 

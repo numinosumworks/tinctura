@@ -82,6 +82,7 @@ All of them are for administrators. None is an agent's tool, and none is offered
 |---|---|
 | `curl … install.sh \| sudo sh` | Installs the newest signed release, starts it and tells the owner that the agent must run as a user without `sudo`. `--version`, `--listen` and `--data` are optional |
 | `sudo tinctura upgrade [--check] [--version V] [--file PATH]` | Checks, saves the state, switches, tests, and goes back by itself if the test fails. `--file` works without internet |
+| `sudo tinctura upgrade --announce on\|off` | Looks for a new version once a day, so that `status` shows it. Off by default |
 | `sudo tinctura rollback` | Goes back to the version before |
 | `sudo tinctura backup --to FILE` and `restore --from FILE` | One file with the whole data folder, checked after writing and before restoring |
 | `sudo tinctura connect k3s\|docker --server ADDRESS [--restart] [--check] [--undo]` | Points one machine to Tinctura. Shows the change first and needs `--confirm`, as in plan 4 |
@@ -225,11 +226,17 @@ These things are different from the text above, or were found while building:
 
 ## Task 6: What remains of the agent's side
 
-- [ ] `status` shows a newer version when the owner turned that on, and what the last upgrade did.
-- [ ] `explain` and `docs/errors.md` know every new code.
-- [ ] Tools that need an administrator are named in answers as a step with `"needs":"owner"` and the exact command, so that an agent can pass it on.
-- [ ] Tests: `no tool needs an administrator`, and `an agent cannot upgrade`.
-- [ ] Commit as `feat: tell the agent about upgrades`.
+- [x] `status` shows a newer version when the owner turned that on, and what the last upgrade did.
+- [x] `explain` and `docs/errors.md` know every new code.
+- [x] Tools that need an administrator are named in answers as a step with `"needs":"owner"` and the exact command, so that an agent can pass it on.
+- [x] Tests: `no tool needs an administrator`, and `an agent cannot upgrade`.
+- [x] Commit as `feat: tell the agent about upgrades`.
+
+These things are different from the text above, or were found while building:
+
+- **The owner turns announcing on with `sudo tinctura upgrade --announce on`,** and off with `off`. A timer of systemd then runs `upgrade --check` once a day. So the same signature is checked, and the service that serves images gets no new rights.
+- **The new codes never reach `explain`,** because none of them is about an image. `docs/errors.md` and the list for `report` have all of them.
+- **An unknown tool is refused twice:** `tinctura mcp` does not know `upgrade`, and the server answers `UNKNOWN_COMMAND` on its socket.
 
 ## Task 7: Skills and documentation
 

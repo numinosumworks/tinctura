@@ -1,0 +1,24 @@
+namespace tinctura
+
+test "status shows a new version and the last upgrade" {
+    provide { std.sys.MemFs } {
+        assert new_version().is_none() && last_upgrade().is_none()
+        std.sys.Fs.make_dir_all("/opt/tinctura")?
+        std.sys.write_text(NEWEST_FILE, "{\"v\":1,\"version\":\"900.0.0\"}")?
+        let found = new_version().map { move n => "${n.version} ${n.next[0].action} ${n.next[0].needs}" }
+        assert found == .Some("900.0.0 sudo tinctura upgrade owner")
+        // The same version, an older one, and anything that is no version.
+        for other in ["{\"v\":1,\"version\":\"$VERSION\"}", "{\"v\":1,\"version\":\"0.0.0\"}", "{\"v\":1,\"version\":\"900; rm\"}", "{\"v\":1", ""] {
+            std.sys.write_text(NEWEST_FILE, other)?
+            assert new_version().is_none()
+        }
+
+        std.sys.write_text(RESULT_FILE, "{\"v\":1,\"ok\":true,\"from\":\"0.0.0\",\"to\":\"$VERSION\",\"cause\":\"\"}")?
+        assert last_upgrade().map { move u => "${u.from} ${u.to}" } == .Some("0.0.0 $VERSION")
+        // It was undone, or another version runs by now.
+        for other in ["{\"v\":1,\"ok\":false,\"from\":\"$VERSION\",\"to\":\"9.0.0\",\"cause\":\"x\"}", "{\"v\":1,\"ok\":true,\"from\":\"0.0.0\",\"to\":\"900.0.0\",\"cause\":\"\"}"] {
+            std.sys.write_text(RESULT_FILE, other)?
+            assert last_upgrade().is_none()
+        }
+    }
+}
