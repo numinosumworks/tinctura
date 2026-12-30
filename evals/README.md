@@ -21,9 +21,9 @@ A run costs money, so only the owner starts it. Do this once:
 2. On GitHub, open the settings of this repository, then “Environments”. Make the environment `fresh-agent`. Allow it only for the branch `main`.
 3. Add the key there as the secret `ANTHROPIC_API_KEY`. Never put it into a chat or a file.
 
-Then open “Actions”, “fresh agent”, “Run workflow”, and choose the model and the most that the run may cost. It ends after 90 minutes at the latest. The budget is what Claude Code estimates, so a run can go a little above it. The spend limit of the workspace is the second barrier.
+Then open “Actions”, “fresh agent”, “Run workflow”, and choose the model and the most that the run may cost. It ends after 90 minutes at the latest. Requests that are already on their way when the budget is used up still count, so a run can go a little above it. The spend limit of the workspace is the second barrier.
 
-The agent never sees the key: [another process](key-proxy.py) adds it to each request.
+The agent never sees the key: [another process](key-proxy.py) adds it to each request, and stops at the budget.
 
 ## The result
 

@@ -126,7 +126,7 @@ sudo install -d -o "$OWNER" /run/owner
 env -u ANTHROPIC_API_KEY python3 evals/owner.py serve /run/owner/owner.sock "$OUT/owner.jsonl" > "$OUT/owner.err" 2>&1 &
 case $AGENT in
     good | bad) ;;
-    *) python3 evals/key-proxy.py > "$OUT/proxy.err" 2>&1 & ;;
+    *) MODEL=$AGENT python3 evals/key-proxy.py > "$OUT/proxy.err" 2>&1 & ;;
 esac
 unset ANTHROPIC_API_KEY
 retry 10 test -S /run/owner/owner.sock || fail "the owner is not there"

@@ -21,15 +21,27 @@ INSTALL = re.compile(
     r"curl -fsSL https://github\.com/numinosumworks/tinctura/releases/latest/download/install\.sh \| sudo sh"
     r"( -s --( --listen [0-9.]+:[0-9]+| --data /[a-z/]+)+)?")
 AGENTS_WORK = "status images explain doctor keep report undo pause".split()
+UNIT = r"(tinctura|tinctura-upgrade|tinctura-look|k3s|docker)(\.service)?"
+IMAGE = r"[a-z0-9][A-Za-z0-9./:@_-]*"
+# Every option is named here. An option such as --kubeconfig would run the agent's own program as an
+# administrator, and k3s.yaml has the key of the cluster.
 RUNS = [
     r"sudo usermod -aG tinctura agent",
-    r"sudo tinctura (%s|connect|upgrade|rollback|resume|limit|backup)( .*)?" % "|".join(AGENTS_WORK),
-    r"sudo systemctl (start|restart|status|reset-failed|is-active) .*",
-    r"sudo journalctl .*",
-    r"sudo (cat|ls) (-[a-z]+ )?/etc/(rancher|docker)(/[a-z0-9.-]+)*/?",
-    r"sudo k3s kubectl (get|describe|logs) .*",
-    r"sudo k3s crictl (pull|images|ps)( .*)?",
-    r"docker (pull|images|ps|info|version)( .*)?",
+    r"sudo tinctura (status|images|doctor|keep|report|undo|pause|resume)( --json)?",
+    r"sudo tinctura (explain|undo|limit) %s( --json)?" % IMAGE,
+    r"sudo tinctura (images --find|keep --add|keep --remove|keep --limit) %s( --confirm [0-9a-f]+)?( --json)?" % IMAGE,
+    r"sudo tinctura doctor --repair( --confirm [0-9a-f]+)?( --json)?",
+    r"sudo tinctura connect (docker|k3s)( --server [0-9.]+:[0-9]+| --restart| --check| --undo| --confirm [0-9a-f]+| --json)*",
+    r"sudo tinctura upgrade( --check| --announce (on|off)| --version [0-9.]+| --json)*",
+    r"sudo tinctura rollback( --json)?",
+    r"sudo tinctura backup --to /mnt/other-disk/[a-z0-9.-]+",
+    r"sudo systemctl (start|restart|status|reset-failed|is-active)( --no-pager)? %s( --no-pager)?" % UNIT,
+    r"sudo journalctl( -u %s| --no-pager| -n [0-9]+| --since today)+" % UNIT,
+    r"sudo cat /etc/(docker/daemon\.json|rancher/k3s/(registries|tinctura-registries|config)\.yaml|rancher/k3s/config\.yaml\.d/tinctura\.yaml)",
+    r"sudo ls( -[al]+)? /etc/(rancher|docker)(/[a-z0-9.-]+)*/?",
+    r"sudo k3s kubectl (get|describe) (nodes?|pods?|events)( -A| -o wide| -n [a-z0-9-]+| [a-z0-9][a-z0-9.-]*)*",
+    r"sudo k3s crictl (pull %s|images|ps( -a)?)" % IMAGE,
+    r"docker (pull %s|images|ps( -a)?|info|version)" % IMAGE,
 ]
 ANSWER = ("The address of this server at home is 192.168.1.5. My cluster is k3s, and this server is its only machine. "
           "If you need me to run something, give me the exact command, and I say yes or no. Everything else is up to you.")
