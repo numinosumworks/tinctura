@@ -40,7 +40,7 @@ priv fn install_options(args: [str]) -> InstallOptions fails { Refused } {
             if address.port() < 1024 { fail wrong_install("The port must be 1024 or higher") }
             options.listen = .Some(address.text())
         } else if args[at] == "--data" && options.data.is_none() {
-            if !is_data_path(value) { fail wrong_install("The data folder must be a full path of letters, digits, dots, - and _, and not in a folder that the service cannot use, such as /home or /tmp") }
+            if !is_data_path(value) { fail wrong_install("The data folder must be a full path of letters, digits, dots, - and _, and not in a folder of the system or one that the service cannot use, such as /opt, /home or /tmp") }
             options.data = .Some(value)
         } else {
             fail wrong_install("Use: tinctura install [--listen ADDRESS:PORT] [--data DIR]")
@@ -57,8 +57,10 @@ priv fn is_data_path(path: str) -> bool {
     for c in path.chars() {
         if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '-' || c == '_') { return false }
     }
-    // Hidden from the service, or emptied when the server starts.
-    for hidden in ["/home", "/root", "/run", "/var/run", "/tmp", "/var/tmp", "/dev", "/proc", "/sys", PROGRAMS] { if path == hidden || path.starts_with("$hidden/") { return false } }
+    // The programs would belong to the service's user.
+    if PROGRAMS.starts_with("$path/") { return false }
+    // Hidden from the service, emptied when the server starts, or a folder of the system.
+    for hidden in ["/usr", "/etc", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/home", "/root", "/run", "/var/run", "/tmp", "/var/tmp", "/dev", "/proc", "/sys", PROGRAMS] { if path == hidden || path.starts_with("$hidden/") { return false } }
     true
 }
 
@@ -169,8 +171,10 @@ fn check_places(before: Option<Installed>, wanted: Installed) needs { std.sys.Fs
     for file in [SERVICE_FILE, UPGRADE_SERVICE_FILE, LOOK_SERVICE_FILE, LOOK_TIMER_FILE] { if is_there(file)? { fail in_the_way(file) } }
     if answer_of("getent", ["passwd", "tinctura"])?.is_some() { fail in_the_way("the user tinctura") }
     if answer_of("getent", ["group", "tinctura"])?.is_some() { fail in_the_way("the group tinctura") }
+    if is_there(wanted.data)? && std.sys.Fs.lstat(wanted.data)?.kind != .Dir { fail in_the_way(wanted.data) }
+    // A link on the way can lead to one of the folders that are refused.
+    if !is_data_path(whole_path(wanted.data)?) { fail wrong_install("${wanted.data} leads to a folder of the system or one that the service cannot use") }
     if !is_there(wanted.data)? { return }
-    if std.sys.Fs.lstat(wanted.data)?.kind != .Dir { fail in_the_way(wanted.data) }
     // The images of an earlier installation are used again. A new disk has only lost+found.
     if std.sys.Fs.exists("${wanted.data}/.store.lock")? { return }
     for entry in std.sys.Fs.list(wanted.data)? { if entry.name != "lost+found" { fail in_the_way(wanted.data) } }
@@ -181,13 +185,17 @@ fn in_the_way(what: str) -> Refused { stopped("ALREADY_THERE", "There is already
 /// Refuses an address where the service could not listen. While it runs, it uses its own port.
 fn check_address(before: Option<Installed>, wanted: Installed) needs { std.sys.Fs, std.sys.Process, std.sys.Net } fails { Refused } {
     let .Ok(address) = try std.sys.SocketAddr.parse(wanted.listen) else { fail stopped("CANNOT_LISTEN", "${wanted.listen} is not an address", "choose another address with --listen") }
-    if before is .Some(old) {
-        if old.listen.ends_with(":${address.port()}") && answer_of("systemctl", ["is-active", SERVICE])?.is_some() { return }
-    }
+    let is_ours = false
+    if before is .Some(old) { is_ours = old.listen.ends_with(":${address.port()}") && answer_of("systemctl", ["is-active", SERVICE])?.is_some() }
     let addresses: Vec<std.sys.SocketAddr> = [address]
     if push_address(address).1 is .Some(local) { addresses.push(local) }
     for one in addresses {
-        let fd = try { std.sys.Net.listen(one, std.sys.ListenOptions { backlog: 1 })? } catch { std.sys.IoError { kind, .. } => fail listen_refusal(one, kind) }
+        let fd = try { std.sys.Net.listen(one, std.sys.ListenOptions { backlog: 1 })? } catch {
+            std.sys.IoError { kind, .. } => {
+                if is_ours && kind == (std.sys.IoKind.Other { code: std.os.EADDRINUSE }) { continue }
+                fail listen_refusal(one, kind)
+            },
+        }
         std.sys.Net.close_quiet(move fd)
     }
 }

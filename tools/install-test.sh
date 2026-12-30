@@ -110,8 +110,13 @@ rm /usr/local/bin/tinctura
 touch /etc/systemd/system/tinctura.service
 refused ALREADY_THERE 'service exists already' install
 rm /etc/systemd/system/tinctura.service
-for folder in relative / /home/data /tmp/data '/srv/a b' /srv/../etc '/srv/%n'; do refused WRONG_USE "data in $folder" install --data "$folder"; done
+for folder in relative / /home/data /tmp/data '/srv/a b' /srv/../etc '/srv/%n' /opt /usr/local/bin; do refused WRONG_USE "data in $folder" install --data "$folder"; done
+ln -s /opt "$work/elsewhere"
+refused WRONG_USE 'data behind a link to the programs' install --data "$(realpath "$work")/elsewhere/tinctura"
 refused WRONG_USE 'an unknown option' install --what 1
+mkdir "$work/noexec"; mount -t tmpfs -o noexec tmpfs "$work/noexec"
+refused INSTALL_STOPPED 'a temporary folder without programs' env TMPDIR="$work/noexec" sh "$work/install.sh"
+umount "$work/noexec"
 
 # Changed downloads.
 archive=$(case $(uname -m) in x86_64) echo linux-x86_64 ;; *) echo linux-arm64 ;; esac)
@@ -195,6 +200,9 @@ for place in /var/lib/tinctura /var/lib/tinctura/changes.log /var/lib/tinctura/b
     ! runs_as --groups="$(getent group tinctura | cut -d: -f3)" ls "$place" > /dev/null 2>&1 || failed "the group can read $place"
 done
 passed 'the socket is for its group'
+
+refused CANNOT_LISTEN 'an address of another computer, while it runs' install --listen 203.0.113.7:5000
+answers "$address" || failed 'a wrong address switched it off'
 
 # Only at home.
 home=$(hostname -I | tr ' ' '\n' | grep -E '^[0-9.]+$' | head -n 1)

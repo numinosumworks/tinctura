@@ -105,7 +105,7 @@ refused() {
     said=$("$@" 2>&1) || status=$?
     [ $status = 2 ] || failed "$name ended with $status: $said"
     [[ $said == *"\"code\":\"$code\""* ]] || failed "$name gave: $said"
-    [ "$before" = "$(readlink /opt/tinctura/current; systemctl show -p MainPID tinctura)" ] || failed "$name changed something"
+    [ "$before" = "$(readlink /opt/tinctura/current; systemctl show -p MainPID tinctura)" ] && [ ! -e /opt/tinctura/download ] || failed "$name changed something"
     passed "$name: $code"
 }
 
@@ -182,6 +182,8 @@ refused DOWNLOAD_CHANGED 'an old release under a new number' tinctura upgrade --
 rm -r $place/releases/download/v9.0.0
 printf '#!/bin/sh\nexit 1\n' > $work/dead; release 1.1.0 $work/dead
 refused UPGRADE_REFUSED 'a program that does not run at all' tinctura upgrade
+printf '\177ELF of another processor' > $work/other; release 1.1.0 $work/other
+refused UPGRADE_REFUSED 'a program for another processor' tinctura upgrade
 
 # Broken versions go back by themselves.
 broken 'exit 1'
@@ -203,6 +205,12 @@ mkdir $work/file; mv $list/* $work/file/
 start $place/quick
 tinctura upgrade --file $work/file/tinctura-1.1.0-$kind.tar.gz > /dev/null || failed 'an upgrade from a file'
 is_running 1.1.0 || failed 'the version from the file does not run'
+release 1.0.0 $place/quick; cp $place/releases/download/v1.0.0/* $work/file/
+older=$work/file/tinctura-1.0.0-$kind.tar.gz
+refused OLDER_VERSION 'an older version from a file' tinctura upgrade --file "$older"
+[[ $(tinctura upgrade --file "$older" || true) == *"sudo tinctura upgrade --version 1.0.0 --file $older,"* ]] || failed 'the step for an older file does not name the file'
+refused WRONG_USE 'a file without its full path' tinctura upgrade --file "${older#/}"
+rm -r $place/releases/download/v1.0.0
 passed 'from a file'
 
 # Killed before or after each program that the service runs: the old or the new version runs, never none.
@@ -402,6 +410,73 @@ contents > $work/after; diff $work/late $work/after || failed 'a finished restor
 [ ! -e $data/.replaced ] && [ ! -e /opt/tinctura/job.json ] && grep -q '"ok":true' /opt/tinctura/job-result.json || failed 'a finished restore has no end'
 passed 'a restore that was done stays after a power cut'
 clean; userdel filler; data=$first
+
+# What is no fault of the new version, and what a backup must not do.
+ends() { # ends NAME CODE TEXT COMMAND: status 2 with this code and text, and no job is left.
+    local name=$1 code=$2 text=$3 said status=0
+    shift 3; SECONDS=0
+    said=$("$@" 2>&1) || status=$?
+    [ $status = 2 ] && [[ $said == *"\"code\":\"$code\""*"$text"* ]] || failed "$name gave $status: $said"
+    [ $SECONDS -le 150 ] && [ ! -e /opt/tinctura/job.json ] && [ ! -e /opt/tinctura/upgrade.json ] || failed "$name has no end after $SECONDS seconds"
+    passed "$name: $code after $SECONDS seconds"
+}
+push_code() {
+    local where
+    where=$(curl -fsS -D - -o /dev/null -X POST "http://$address/v2/own/new/blobs/uploads/" | tr -d '\r' | sed -n 's/^[Ll]ocation: //p')
+    case $where in http*) ;; *) where=http://$address$where ;; esac
+    curl -s -o /dev/null -w '%{http_code}' -X PUT --data-raw x "$where$(case $where in *\?*) echo '&' ;; *) echo '?' ;; esac)digest=sha256:$(printf x | sha256sum | cut -d ' ' -f 1)"
+}
+upgraded() { tinctura upgrade > $work/said || failed "$1: $(cat $work/said)"; is_running 1.1.0 || failed "$1: the new version does not run"; passed "$1"; }
+release 1.1.0 $place/new
+
+start $place/quick
+systemctl stop tinctura; echo '{"limit":1,"images":[]}' > $data/keep.json; systemctl start tinctura
+for _ in $(seq 100); do ! answers 2> /dev/null || break; sleep 0.1; done
+[ "$(push_code)" = 507 ] || failed "the store is not full: $(push_code)"
+tinctura backup --to $work/full.tar > /dev/null || failed 'a backup of a full store'
+tinctura restore --from $work/full.tar --confirm "$(confirm_of $work/full.tar)" > $work/said || failed "a full store is not restored: $(cat $work/said)"
+upgraded 'a full store is restored and upgraded'
+
+start $place/quick
+digest=$(tinctura images --limit 1 --json | grep -oE 'sha256:[0-9a-f]{64}' | head -n 1); hex=${digest#sha256:}
+file=$(find $data/blobs -name "$hex"); [ -n "$file" ] || failed "no file of $digest"
+chmod u+w "$file"; echo damaged > "$file"
+upgraded 'an image that was damaged before'
+
+start $place/quick
+broken "rm -rf $data/tags; exec \$new \"\$@\""
+systemctl stop tinctura
+went_back 'a version that loses all tags, while Tinctura was off' 'does not know a stored image'
+release 1.1.0 $place/new
+
+ip address add 10.77.0.1/32 dev lo
+tinctura install --listen 10.77.0.1:5000 > /dev/null || failed 'another address'
+ip address del 10.77.0.1/32 dev lo; systemctl restart tinctura
+ends 'a backup without the address' SERVICE_NOT_STARTED "The backup is whole and in $work/away.tar" tinctura backup --to $work/away.tar
+[ "$(confirm_of $work/away.tar | wc -c)" = 17 ] || failed 'the backup without the address is not whole'
+ends 'an upgrade without the address' UPGRADE_UNDONE 'did not answer on 10.77.0.1:5000' tinctura upgrade
+tinctura install --listen $address > /dev/null || failed 'the address cannot be repaired'
+is_running 1.0.0 || failed 'does not run with the right address'
+same 'the address was gone'
+
+tinctura pause > /dev/null; tinctura backup --to $work/paused.tar > /dev/null || failed 'a backup during the emergency stop'; tinctura resume > /dev/null
+[[ $(tinctura restore --from $work/paused.tar --confirm "$(confirm_of $work/paused.tar)") == *'The emergency stop was on'*'sudo tinctura resume' ]] || failed 'a restore does not say that the emergency stop is on'
+tinctura resume > /dev/null
+cp $work/paused.tar $data/inside.tar
+refused WRONG_USE 'a restore from inside the data folder' tinctura restore --from $data/inside.tar
+rm $data/inside.tar
+
+mkdir $work/theirs; chown 65534 $work/theirs
+setpriv --reuid=65534 --regid=65534 --clear-groups sh -c "cd $work/theirs; until mv backup.tar.part taken 2> /dev/null; do :; done; echo mine > backup.tar.part" &
+ends 'a backup that somebody replaces' BACKUP_FAILED 'somebody put another file' tinctura backup --to $work/theirs/backup.tar
+wait
+[ "$(cat $work/theirs/backup.tar)" = mine ] && [ "$(stat -c '%a %U' $work/theirs/taken)" = '600 root' ] || failed 'somebody else can read the backup'
+
+systemctl stop tinctura; mv $data/blobs /srv/blobs; ln -s /srv/blobs $data/blobs; systemctl start tinctura
+ends 'a backup with a link' BACKUP_FAILED 'is a link' tinctura backup --to $work/link.tar
+[ ! -e $work/link.tar ] && [ ! -e $work/link.tar.part ] || failed 'a backup without the data is left'
+systemctl stop tinctura; rm $data/blobs; mv /srv/blobs $data/blobs; systemctl start tinctura
+clean
 
 # An upgrade that is in the middle when the whole system stops. The caller starts the system again.
 if [ "${LEAVE_INSTALLED:-}" = yes ]; then

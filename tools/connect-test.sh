@@ -18,7 +18,8 @@ passed() { echo "ok: $*"; }
 # Like the real Docker, a reload keeps a setting whose key is gone.
 cat > $place/load-docker <<'S'
 #!/usr/bin/python3 -I
-import json, sys
+import json, os, sys
+if sys.argv[1] == 'reload' and os.path.exists('/run/fail-docker'): sys.exit(1)
 path, loaded = '/etc/docker/daemon.json', '/run/docker-loaded.json'
 now = {} if sys.argv[1] == 'start' else json.load(open(loaded))
 try: text = open(path).read()
@@ -30,7 +31,7 @@ json.dump(now, open(loaded, 'w'))
 S
 cat > /usr/local/bin/docker <<'S'
 #!/usr/bin/python3 -I
-import json, subprocess, sys
+import json, os, subprocess, sys
 a = sys.argv[1:]
 if a == ['--version']: print('Docker version 0, stand-in'); sys.exit()
 mirrors = json.load(open('/run/docker-loaded.json')).get('registry-mirrors', [])
@@ -38,6 +39,7 @@ if a[0] == 'info': print(json.dumps([m.rstrip('/') + '/' for m in mirrors])); sy
 if a[0] == 'pull':
     name, digest = a[-1].removeprefix('docker.io/').split('@')
     for m in mirrors:
+        if os.path.exists('/run/fail-pull') and open('/run/fail-pull').read().strip() in m: continue
         if subprocess.run(['curl', '-fsS', '-o', '/dev/null', f'{m}/v2/{name}/manifests/{digest}'], stderr=subprocess.DEVNULL).returncode == 0: sys.exit()
 sys.exit(1)
 S
@@ -202,6 +204,52 @@ for target in docker 'k3s --restart'; do
 done
 passed 'another address'
 
+# A second server that does not work: the first connection comes back.
+in_use > $place/first; before=$(machine)
+ip address add 10.77.0.1/32 dev lo
+$program install --listen 0.0.0.0:5000 > /dev/null; answers
+echo 10.77.0.1 > /run/fail-pull; touch /etc/fail-k3s
+for target in docker 'k3s --restart'; do
+    # shellcheck disable=SC2086
+    if said=$(confirmed connect $target --server 10.77.0.1:5000 2>&1); then failed "$target with a server that does not work: $said"; fi
+    case $said in *NOT_CONNECTED*'settings from before are back'*) ;; *) failed "$target with a server that does not work: $said" ;; esac
+done
+rm /run/fail-pull /etc/fail-k3s
+$program install --listen $address > /dev/null; answers; ip address del 10.77.0.1/32 dev lo
+systemctl restart k3s
+[ "$before" = "$(machine)" ] && in_use | diff $place/first - || failed 'the first connection is not back'
+connect docker --check > /dev/null && connect k3s --check > /dev/null || failed 'the first connection does not work'
+passed 'the first connection comes back'
+
+# Docker that does not load its settings: the file is as before.
+confirmed connect docker --undo > /dev/null; before=$(machine)
+touch /run/fail-docker
+if said=$(confirmed connect docker 2>&1); then failed "Docker does not load its settings: $said"; fi
+case $said in *NOT_CONNECTED*) ;; *) failed "Docker does not load its settings: $said" ;; esac
+[ "$before" = "$(machine)" ] || failed 'a refused connection leaves something'
+rm /run/fail-docker
+
+# The owner changes another setting and takes the address out, as the answer says.
+confirmed connect docker > /dev/null; sed -i 's/10m/20m/' $docker_file
+refused SETTINGS_CHANGED 'the undo after a change' connect docker --undo
+sed -i "s|\"http://$address\",||; /http:..$address/d" $docker_file
+cp $docker_file $place/by-hand
+confirmed connect docker --undo > $place/said || failed "the undo after the address was removed: $(cat $place/said)"
+cmp $docker_file $place/by-hand && [ ! -e $docker_file.before-tinctura ] || failed 'the settings of the owner are gone'
+if in_use | sed -n 1p | grep -q "$address"; then failed 'Docker still uses Tinctura'; fi
+confirmed connect docker > /dev/null || failed 'connect after a change by hand'
+confirmed connect docker --undo > /dev/null; cmp $docker_file $place/by-hand || failed 'the second undo'
+owner_settings; systemctl restart docker; confirmed connect docker > /dev/null
+passed 'settings that the owner changed'
+
+# k3s is gone.
+mv /etc/systemd/system/k3s.service $place/k3s.service; systemctl daemon-reload; systemctl stop k3s 2> /dev/null || true
+confirmed connect k3s --undo --restart > $place/said || failed "the undo without k3s: $(cat $place/said)"
+[ ! -e /etc/rancher/k3s/tinctura-registries.yaml ] || failed 'the files of k3s are left'
+mv $place/k3s.service /etc/systemd/system/k3s.service; systemctl daemon-reload; systemctl restart k3s
+confirmed connect k3s --restart > /dev/null
+passed 'the undo after k3s was removed'
+
 # Uninstall, with an agent in the group.
 useradd --system agent; usermod -aG tinctura agent
 echo mine > /var/lib/tinctura/mark
@@ -226,6 +274,9 @@ $program install > /dev/null; confirmed connect docker > /dev/null; sed -i 's/10
 said=$(confirmed tinctura uninstall) || failed "uninstall with changed settings: $said"
 case $said in *"$docker_file still has $address"*) ;; *) failed "uninstall does not say what stays: $said" ;; esac
 grep -q 20m $docker_file && [ -e $docker_file.before-tinctura ] || failed 'the changed settings are gone'
+$program install > /dev/null; answers; owner_settings
+refused ALREADY_THERE 'a copy that is left' connect docker
+confirmed tinctura uninstall > /dev/null
 rm $docker_file.before-tinctura; owner_settings; systemctl restart docker
 is_as clean 'uninstall with changed settings'
 passed 'uninstall leaves settings that somebody changed'

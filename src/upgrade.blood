@@ -31,7 +31,16 @@ struct Upgrade {
 }
 
 @derive(std.Json, std.Eq)
-struct UpgradeResult { v: u64, ok: bool, from: str, to: str, cause: str }
+struct UpgradeResult {
+    v: u64,
+    ok: bool,
+    from: str,
+    to: str,
+    cause: str,
+    /// The address, when the version from before does not answer there either.
+    @std.Json(omit_empty)
+    off: str = "",
+}
 
 @derive(std.Eq)
 struct UpgradeOptions { check: bool = false, announce: Option<bool> = .None, version: Option<str> = .None, file: Option<str> = .None }
@@ -78,9 +87,10 @@ priv fn upgrade_options(args: [str]) -> UpgradeOptions fails { Refused } {
             continue
         }
         if at + 1 == args.len() { fail wrong }
+        if args[at] == "--file" && !args[at + 1].starts_with("/") { fail stopped("WRONG_USE", "The archive needs its full path, which starts with /", "sudo tinctura upgrade --file /FOLDER/ARCHIVE") }
         if args[at] == "--version" && options.version.is_none() && read_version(args[at + 1]).is_some() {
             options.version = .Some(args[at + 1].clone())
-        } else if args[at] == "--file" && options.file.is_none() && args[at + 1].starts_with("/") {
+        } else if args[at] == "--file" && options.file.is_none() {
             options.file = .Some(args[at + 1].clone())
         } else {
             fail wrong
@@ -181,9 +191,10 @@ fn go_forward(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std
     }
     let only_looks = options.check || options.announce.is_some()
     let installed = ready_for_change(!only_looks)?
+    // Also when it is refused.
+    defer std.sys.Fs.remove_tree(DOWNLOAD) ?? ()
     let release = find_release(installed, options)?
     if only_looks {
-        std.sys.Fs.remove_tree(DOWNLOAD)?
         if options.announce.is_some() { start_looking()? }
         // Not a version that somebody only asked about.
         if options.version.is_none() && options.file.is_none() { remember_newest(release.version)? }
@@ -192,7 +203,7 @@ fn go_forward(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std
     }
     if release.version == installed.version { return (0, "Tinctura ${installed.version} is already installed") }
     if is_older(release.version, installed.version) && options.version != .Some(release.version.clone()) {
-        fail stopped("OLDER_VERSION", "Version ${release.version} is older than ${installed.version}, which is installed. It may have faults that are solved now. Nothing was changed", "sudo tinctura upgrade --version ${release.version}, only if you want the older one")
+        fail stopped("OLDER_VERSION", "Version ${release.version} is older than ${installed.version}, which is installed. It may have faults that are solved now. Nothing was changed", "sudo tinctura upgrade --version ${release.version}${if options.file is .Some(file) { " --file ${shell_word(file)}" } else { "" }}, only if you want the older one")
     }
     unpack_release(installed, options, release)?
     run_upgrade(installed, release.version, false)?
@@ -279,14 +290,14 @@ fn unpack_release(installed: Installed, options: UpgradeOptions, release: FoundR
     run_step("tar", ["-xzf", checked.program.clone(), "-C", DOWNLOAD, "tinctura"])?
     make_folder("$PROGRAMS/versions/${checked.version}")?
     put_file("$PROGRAMS/versions/${checked.version}/tinctura", std.sys.Fs.read("$DOWNLOAD/tinctura")?, 0o755)?
-    std.sys.Fs.remove_tree(DOWNLOAD)?
 }
 
 /// The service file as the program of that version wants it.
 fn service_file_of(version: str) -> str needs { std.sys.Process } fails { Refused } {
     let program = "$PROGRAMS/versions/$version/tinctura"
     let broken = stopped("UPGRADE_REFUSED", "The program of version $version does not run on this server. Nothing was changed", "tell the owner of Tinctura")
-    let said = answer_of(program, ["version"])? ?? fail broken
+    // A program for another processor does not even start.
+    let said = try { answer_of(program, ["version"])? } catch { Refused { .. } => .None } ?? fail broken
     if !said.contains("\"version\":\"$version\"") { fail broken }
     let text = answer_of(program, ["service-file"])? ?? fail broken
     if !text.contains("\nExecStart=$PROGRAMS/current/tinctura ") { fail broken }
@@ -310,10 +321,13 @@ fn run_upgrade(installed: Installed, to: str, is_back: bool) -> (u8, str) needs 
     wait_for_upgrade(UPGRADE_NS)?
     let result = read_result() ?? fail stopped("INSTALL_STOPPED", "$RESULT_FILE cannot be read", "tinctura status")
     if result.ok { return (0, "Tinctura $to is running now${if is_back { "" } else { ". To go back: sudo tinctura rollback" }}") }
-    (2, failure("UPGRADE_UNDONE", undone_text(result), Step { action: "tinctura report", needs: "read" }))
+    (2, failure("UPGRADE_UNDONE", undone_text(result), if result.off == "" { Step { action: "tinctura report", needs: "read" } } else { look_or_move() }))
 }
 
-fn undone_text(r: UpgradeResult) -> str { "Version ${r.to} ${r.cause}, so version ${r.from} is running again" }
+fn undone_text(r: UpgradeResult) -> str {
+    if r.off != "" { return "Version ${r.to} ${r.cause}, so version ${r.from} is back, but it did not answer on ${r.off}" }
+    "Version ${r.to} ${r.cause}, so version ${r.from} is running again"
+}
 
 /// Whether an upgrade, a backup or a restore runs, or was interrupted.
 fn is_upgrading() -> bool needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.exists(UPGRADE_FILE)? || std.sys.Fs.exists(JOB_FILE)? }
@@ -378,7 +392,9 @@ fn apply_upgrade() -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Uni
 /// Switches to the new version and watches it. Returns what is wrong with it.
 fn try_version(u: Upgrade, installed: Installed) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused, std.sys.IoError } {
     save_upgrade(Upgrade { step: "copying", ..u.clone() })?
-    let known = known_image()
+    // The version from before shows what must still work, also when somebody turned it off.
+    let _ = starts_again(installed.listen)
+    let known = known_image(installed)?
     // First the stop, so that the copy misses nothing.
     run_step("systemctl", ["stop", SERVICE])?
     std.sys.Fs.remove_tree(BEFORE)?
@@ -423,6 +439,17 @@ fn start_service() -> str needs { std.sys.Process } fails { Refused } {
     process_of()?
 }
 
+/// Whether the service runs and answers. It does not wait for ever, because the address can be gone.
+fn starts_again(listen: str) -> bool needs { std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    try {
+        let _ = start_service()?
+        answers_soon(listen)
+    } catch { Refused { .. } => false }
+}
+
+/// What the owner can do when Tinctura does not answer.
+fn look_or_move() -> Step { Step { action: "sudo journalctl -u tinctura, or choose an address of this server: sudo tinctura install --listen ADDRESS:PORT", needs: "owner" } }
+
 /// Which process runs, and how often systemd had to start it again.
 fn process_of() -> str needs { std.sys.Process } fails { Refused } { answer_of("systemctl", ["show", "-p", "MainPID", "-p", "NRestarts", SERVICE])? ?? "" }
 
@@ -430,33 +457,52 @@ fn process_of() -> str needs { std.sys.Process } fails { Refused } { answer_of("
 fn find_problem(u: Upgrade, installed: Installed, known: Option<KnownImage>) -> Option<str> needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused, std.sys.IoError } {
     let (code, text) = status(["--json"])
     if code != 0 || !text.contains("\"version\":\"${u.to}\"") { return .Some("gives a wrong status") }
-    let .Ok(address) = try std.sys.SocketAddr.parse(installed.listen) else { return .Some("has no address") }
-    let (may_push, second) = push_address(address)
-    let local = second ?? address
-    // An address that means all of them is not one to connect to.
-    let base = if may_push || second.is_some() { "http://${local.text()}/v2" } else { "http://127.0.0.1:${address.port()}/v2" }
-    let folder = "$PROGRAMS/check"
-    std.sys.Fs.remove_tree(folder)?
-    std.sys.Fs.create_dir_mode(folder, 0o700)?
-    defer std.sys.Fs.remove_tree(folder) ?? ()
+    let .Some((base, may_push)) = local_base(installed.listen) else { return .Some("has no address") }
     if known is .Some(k) {
         if !images(["--find", "${k.name}:${k.tag}", "--limit", "$MAX_SHOWN_IMAGES", "--json"]).1.contains(k.digest) { return .Some("does not know a stored image") }
-        let path = if k.name.starts_with("docker.io/") { k.name[10..k.name.len()].clone() } else { k.name.clone() }
-        let got = local_curl(["-o", "$folder/manifest", "$base/$path/manifests/${k.digest}"])?
-        if got.is_none() || Digest.of(std.sys.Fs.read("$folder/manifest")?).to_text() != k.digest { return .Some("does not give a stored image") }
+        if !gives_image(base, k)? { return .Some("does not give a stored image") }
     }
-    if (!may_push && second.is_none()) || std.sys.Fs.exists("${installed.data}/paused.json")? { return .None }
+    if !may_push || std.sys.Fs.exists("${installed.data}/paused.json")? { return .None }
     // Only data and no image, so cleanup removes it. It is always the same, so there is never more than one.
     let data = "upgrade check\n"
-    std.sys.write_text("$folder/data", data)?
-    let head = local_curl(["-D", "-", "-o", "/dev/null", "-X", "POST", "$base/own/upgrade-check/blobs/uploads/"])? ?? return .Some("refuses a push")
+    let head = push_step(["-X", "POST", "$base/own/upgrade-check/blobs/uploads/"])?
+    // A full store or disk is a normal state, and no fault of a version.
+    if head.starts_with("HTTP/1.1 507") { return .None }
+    if !head.starts_with("HTTP/1.1 2") { return .Some("refuses a push") }
     let place = ""
     for line in head.lines() { if line.starts_with("Location: ") || line.starts_with("location: ") { place = line[10..line.len()].trim() } }
     if place.starts_with("/") { place = "${base[0..base.len() - 3]}$place" }
     let mark = if place.contains("?") { "&" } else { "?" }
-    let pushed = local_curl(["-o", "/dev/null", "-X", "PUT", "-H", "Content-Type: application/octet-stream", "--data-binary", "@$folder/data", "$place${mark}digest=${Digest.of(std.bytes.of_str(data)).to_text()}"])?
-    if pushed.is_none() { return .Some("refuses a push") }
+    let pushed = push_step(["-X", "PUT", "-H", "Content-Type: application/octet-stream", "--data-raw", data, "$place${mark}digest=${Digest.of(std.bytes.of_str(data)).to_text()}"])?
+    if !pushed.starts_with("HTTP/1.1 2") && !pushed.starts_with("HTTP/1.1 507") { return .Some("refuses a push") }
     .None
+}
+
+/// The headers of the answer, or nothing when there is none.
+fn push_step(args: [str]) -> str needs { std.sys.Process } fails { Refused } {
+    let all: Vec<str> = ["-sS", "--noproxy", "*", "--max-time", "10", "-D", "-", "-o", "/dev/null"]
+    for one in args { all.push(one.clone()) }
+    answer_of("curl", all)? ?? ""
+}
+
+/// Where this machine reaches the registry, and whether it may push there.
+fn local_base(listen: str) -> Option<(str, bool)> {
+    let .Ok(address) = try std.sys.SocketAddr.parse(listen) else { return .None }
+    let (is_local, second) = push_address(address)
+    let local = second ?? address
+    // An address that means all of them is not one to connect to.
+    if is_local || second.is_some() { .Some(("http://${local.text()}/v2", true)) } else { .Some(("http://127.0.0.1:${address.port()}/v2", false)) }
+}
+
+/// Whether the registry gives the manifest of this image, unchanged.
+fn gives_image(base: str, k: KnownImage) -> bool needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let folder = "$PROGRAMS/check"
+    std.sys.Fs.remove_tree(folder)?
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+    defer std.sys.Fs.remove_tree(folder) ?? ()
+    let path = if k.name.starts_with("docker.io/") { k.name[10..k.name.len()].clone() } else { k.name.clone() }
+    let got = local_curl(["-o", "$folder/manifest", "$base/$path/manifests/${k.digest}"])?
+    got.is_some() && std.sys.Fs.exists("$folder/manifest")? && Digest.of(std.sys.Fs.read("$folder/manifest")?).to_text() == k.digest
 }
 
 fn local_curl(args: [str]) -> Option<str> needs { std.sys.Process } fails { Refused } {
@@ -468,9 +514,19 @@ fn local_curl(args: [str]) -> Option<str> needs { std.sys.Process } fails { Refu
 /// An image that the version before the upgrade has: its name, tag and checksum.
 struct KnownImage { name: str, tag: str, digest: str }
 
-fn known_image() -> Option<KnownImage> needs { std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } {
+/// Only one that it gives now, because older damage is no fault of the next version.
+fn known_image(installed: Installed) -> Option<KnownImage> needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused, std.sys.IoError } {
+    let .Some((base, _)) = local_base(installed.listen) else { return .None }
     let .Ok(list) = try std.json.decode<ImageList>(images(["--limit", "$MAX_SHOWN_IMAGES", "--json"]).1) else { return .None }
-    for one in list.images { if !one.tags.is_empty() && one.size > 0 { return .Some(KnownImage { name: one.name.clone(), tag: one.tags[0].clone(), digest: one.digest.clone() }) } }
+    let tried: u64 = 0
+    for one in list.images {
+        if one.tags.is_empty() || one.size == 0 { continue }
+        let k = KnownImage { name: one.name.clone(), tag: one.tags[0].clone(), digest: one.digest.clone() }
+        if gives_image(base, k)? { return .Some(k) }
+        // Each one can take 10 seconds.
+        tried += 1
+        if tried == 10 { return .None }
+    }
     .None
 }
 
@@ -486,9 +542,8 @@ fn undo_upgrade(u: Upgrade, installed: Installed, cause: str) needs { std.sys.Fs
         for entry in std.sys.Fs.list(BEFORE)? { run_step("cp", ["-a", "--", "$BEFORE/${entry.name}", "${installed.data}/${entry.name}"])? }
         run_step("sync", [])?
     }
-    let _ = start_service()?
-    if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Version ${u.from} does not answer on ${installed.listen}", "sudo journalctl -u tinctura") }
-    end_upgrade(UpgradeResult { v: 1, ok: false, from: u.from.clone(), to: u.to.clone(), cause: cause.clone() })?
+    let off = if starts_again(installed.listen) { "" } else { installed.listen.clone() }
+    end_upgrade(UpgradeResult { v: 1, ok: false, from: u.from.clone(), to: u.to.clone(), cause: cause.clone(), off })?
 }
 
 /// From here on the new version counts, also when this is interrupted.

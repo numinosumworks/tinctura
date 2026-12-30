@@ -31,17 +31,25 @@ struct DataJob {
 }
 
 @derive(std.Json, std.Eq)
-struct DataJobResult { v: u64, ok: bool, cause: str }
+struct DataJobResult {
+    v: u64,
+    ok: bool,
+    cause: str,
+    /// The address, when Tinctura ran before and does not answer there now.
+    @std.Json(omit_empty)
+    off: str = "",
+}
 
 /// `tinctura backup --to FILE`
 fn start_backup(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
     if args.len() != 2 || args[0] != "--to" || args[1] == "" { fail stopped("WRONG_USE", "Use: tinctura backup --to FILE [--json]", "sudo tinctura backup --to FILE") }
     let installed = ready_for_change(false)?
     let file = whole_path(args[1])?
-    for folder in [installed.data.clone(), PROGRAMS] { if file.starts_with("$folder/") { fail stopped("WRONG_USE", "The backup cannot be inside $folder", "choose another folder, best on another disk") } }
+    check_outside(file, installed)?
     for path in [file.clone(), "$file.part"] { if is_there(path)? { fail stopped("ALREADY_THERE", "There is already $path. Nothing was changed", "choose another name") } }
     let result = run_job("backup", file, installed)?
-    if !result.ok { return (2, failure("BACKUP_FAILED", "There is no backup: ${result.cause}", Step { action: "solve this, then make the backup again", needs: "owner" })) }
+    if !result.ok { return (2, failure("BACKUP_FAILED", "There is no backup: ${result.cause}${off_text(result)}", Step { action: "solve this, then make the backup again", needs: "owner" })) }
+    if result.off != "" { return (2, failure("SERVICE_NOT_STARTED", "The backup is whole and in $file, but Tinctura does not answer on ${result.off}", look_or_move())) }
     (0, "The backup is in $file, ${size_text(std.sys.Fs.lstat(file)?.len)}. Everyone who can read this file can read your images")
 }
 
@@ -51,6 +59,7 @@ fn start_restore(args: [str]) -> (u8, str, Option<ChangeAnswer>) needs { std.sys
     if !(args.len() == 2 || is_confirmed) || args[0] != "--from" || args[1] == "" { fail stopped("WRONG_USE", "Use: tinctura restore --from FILE [--confirm VALUE] [--json]", "sudo tinctura restore --from FILE") }
     let installed = ready_for_change(true)?
     let file = whole_path(args[1])?
+    check_outside(file, installed)?
     if !std.sys.Fs.exists(file)? { fail stopped("WRONG_USE", "There is no file $file", "sudo tinctura restore --from FILE") }
     let sum = check_backup(file)?
     let confirm = sum[0..16].clone()
@@ -68,9 +77,17 @@ fn start_restore(args: [str]) -> (u8, str, Option<ChangeAnswer>) needs { std.sys
         return (0, text, .Some(ChangeAnswer { v: 1, ok: true, effects: .Some(Effects { action: "restore", target: file, lines }), confirm, next: [Step { action, needs: "owner" }] }))
     }
     let result = run_job("restore", file, installed)?
-    if !result.ok { return (2, failure("RESTORE_UNDONE", "The backup was not restored: ${result.cause}. The data from before is there again", Step { action: "solve this, then restore it again", needs: "owner" }), .None) }
-    (0, "The backup is restored, and Tinctura is running", .None)
+    if !result.ok { return (2, failure("RESTORE_UNDONE", "The backup was not restored: ${result.cause}. The data from before is there again${off_text(result)}", Step { action: "solve this, then restore it again", needs: "owner" }), .None) }
+    let pause = if std.sys.Fs.exists("${installed.data}/paused.json")? { "\nThe emergency stop was on when this backup was made, so it is on again. To end it: sudo tinctura resume" } else { "" }
+    (0, "The backup is restored, and Tinctura is running$pause", .None)
 }
+
+/// A backup in one of these folders would be lost together with it, or by the restore itself.
+fn check_outside(file: str, installed: Installed) needs { std.sys.Process } fails { Refused } {
+    for folder in [installed.data.clone(), whole_path(installed.data)?, PROGRAMS] { if file.starts_with("$folder/") { fail stopped("WRONG_USE", "The backup cannot be inside $folder. Nothing was changed", "choose another folder, best on another disk") } }
+}
+
+fn off_text(r: DataJobResult) -> str { if r.off == "" { "" } else { ". Tinctura does not answer on ${r.off}" } }
 
 /// The path from the root, because the service has another current folder.
 fn whole_path(path: str) -> str needs { std.sys.Process } fails { Refused } {
@@ -92,8 +109,8 @@ fn run_job(job: str, file: str, installed: Installed) -> DataJobResult needs { s
 
 fn save_job(j: DataJob) needs { std.sys.Fs } fails { std.sys.IoError } { put_file(JOB_FILE, std.bytes.of_str(std.json.encode(j)), 0o644)? }
 
-fn end_job(cause: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
-    put_file(JOB_RESULT_FILE, std.bytes.of_str(std.json.encode(DataJobResult { v: 1, ok: cause.is_none(), cause: cause.clone() ?? "" })), 0o644)?
+fn end_job(cause: Option<str>, off: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    put_file(JOB_RESULT_FILE, std.bytes.of_str(std.json.encode(DataJobResult { v: 1, ok: cause.is_none(), cause: cause.clone() ?? "", off: off.clone() })), 0o644)?
     std.sys.Fs.remove(JOB_FILE)?
     flush_folder(PROGRAMS)?
 }
@@ -106,7 +123,7 @@ fn apply_job() needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, s
     if j.job == "backup" { apply_backup(j, installed, is_new)? } else { apply_restore(j, installed, is_new)? }
 }
 
-fn apply_backup(j: DataJob, installed: Installed, is_new: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { Refused, std.sys.IoError } {
+fn apply_backup(j: DataJob, installed: Installed, is_new: bool) needs { std.sys.Fs, std.sys.Process, std.sys.Unix, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let part = "${j.file}.part"
     let problem: Option<str> = .None
     if is_new {
@@ -122,32 +139,37 @@ fn apply_backup(j: DataJob, installed: Installed, is_new: bool) needs { std.sys.
         // The file gets its own name only as the last step.
         problem = .Some("it was interrupted")
     }
-    if problem.is_some() && (is_new || j.step == "working") { std.sys.Fs.remove_tree(part) ?? () }
-    if j.was_on {
-        let _ = start_service()?
-        if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer on ${installed.listen} after the backup", "sudo journalctl -u tinctura") }
-    }
-    end_job(problem)?
+    if problem.is_some() && (is_new || j.step == "working") { remove_quiet(part) }
+    end_job(problem, if !j.was_on || starts_again(installed.listen) { "" } else { installed.listen.clone() })?
 }
 
 /// Writes the data to one tar file, reads it again to compare it, and puts its checksum behind it.
 fn write_backup(data: str, file: str) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
     let part = "$file.part"
-    // A new file for only the administrator, also in a folder where others may write.
-    std.sys.Fs.close(std.sys.Fs.open(part, .CreateNew)?)?
-    run_step("chmod", ["600", "--", part.clone()])?
+    // A new file for only the administrator. In the folder of somebody else, that user can put another file
+    // in its place at any time, so from here on only the open file is used and not its name.
+    let fd = std.sys.Fs.open(part, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.set_file_mode(fd, 0o600)?
+    let opened = "/proc/${std.sys.Fs.read_link("/proc/self")?}/fd/${fd.borrow().raw_fd()}"
     run_step("systemctl", ["stop", SERVICE])?
     let names = kept_entries(data)?
-    if std.sys.Fs.exists("$data/blobs")? { names.push("blobs") }
-    let args: Vec<str> = ["--format=posix", "-C", data.clone(), "-cf", part.clone(), "--"]
+    if is_there("$data/blobs")? { names.push("blobs") }
+    // tar would keep only a link, and not what it leads to.
+    let search: Vec<str> = []
+    for name in names { search.push("$data/$name") }
+    for one in ["!", "-type", "f", "!", "-type", "d", "-print", "-quit"] { search.push(one.clone()) }
+    let strange = if names.is_empty() { "" } else { run_long("find", search)? }
+    if strange != "" { fail stopped("BACKUP_FAILED", "${quoted(strange.trim())} is a link or something else that is no file and no folder", "use a disk of its own instead of a link") }
+    let args: Vec<str> = ["--format=posix", "-C", data.clone(), "-cf", opened.clone(), "--"]
     for name in names { args.push(name.clone()) }
     run_long("tar", args)?
-    run_long("tar", ["-C", data.clone(), "-df", part.clone()])?
-    let sum = sum_of(part, std.sys.Fs.lstat(part)?.len)?
-    let fd = std.sys.Fs.open(part, .Append)?
-    write_and_close(move fd, "$BACKUP_MARK$sum\n")?
+    run_long("tar", ["-C", data.clone(), "-df", opened.clone()])?
+    let sum = sum_of(opened, std.sys.Fs.stat_fd(fd)?.len)?
+    write_and_close(std.sys.Fs.open(opened, .Append)?, "$BACKUP_MARK$sum\n")?
     if is_there(file)? { fail stopped("ALREADY_THERE", "there is already $file", "choose another name") }
     std.sys.Fs.rename(part, file)?
+    if answer_of("stat", ["-c", "%d:%i", "--", file.clone()])? != answer_of("stat", ["-L", "-c", "%d:%i", "--", opened])? { fail stopped("BACKUP_FAILED", "somebody put another file in its place", "choose a folder that only administrators can change") }
     flush_folder(std.path.parent(file) ?? "/")?
 }
 
@@ -188,7 +210,7 @@ fn apply_restore(j: DataJob, installed: Installed, is_new: bool) needs { std.sys
     if now.step == "kept" {
         std.sys.Fs.remove_tree("$data/$REPLACED")?
         std.sys.Fs.remove_tree("$data/$FROM_BACKUP")?
-        end_job(.None)?
+        end_job(.None, "")?
         return
     }
     if now.step == "out" || now.step == "in" {
@@ -203,11 +225,7 @@ fn apply_restore(j: DataJob, installed: Installed, is_new: bool) needs { std.sys
     }
     std.sys.Fs.remove_tree("$data/$FROM_BACKUP")?
     std.sys.Fs.remove_tree(SWAPPING_FILE)?
-    if j.was_on {
-        let _ = start_service()?
-        if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer on ${installed.listen} with the data from before", "sudo journalctl -u tinctura") }
-    }
-    end_job(problem)?
+    end_job(problem, if !j.was_on || starts_again(installed.listen) { "" } else { installed.listen.clone() })?
 }
 
 /// Unpacks the backup beside the data, changes the two, and tests Tinctura with it.
@@ -236,7 +254,7 @@ fn use_backup(j: DataJob, installed: Installed) needs { std.sys.Fs, std.sys.Proc
     let _ = start_service()?
     if !answers_soon(installed.listen) { fail stopped("SERVICE_NOT_STARTED", "Tinctura does not answer with this data", "sudo journalctl -u tinctura") }
     let same = Upgrade { v: 1, from: installed.version.clone(), to: installed.version.clone(), step: "trial", boot: j.boot.clone(), is_back: false }
-    if find_problem(same, installed, known_image())? is .Some(cause) { fail stopped("SERVICE_NOT_STARTED", "Tinctura $cause with this data", "sudo journalctl -u tinctura") }
+    if find_problem(same, installed, known_image(installed)?)? is .Some(cause) { fail stopped("SERVICE_NOT_STARTED", "Tinctura $cause with this data", "sudo journalctl -u tinctura") }
     save_job(DataJob { step: "kept", ..j.clone() })?
 }
 
