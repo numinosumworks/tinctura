@@ -3,7 +3,7 @@ name: skills
 on:
   workflow_dispatch:
   pull_request:
-    paths: [README.md, skills/**, install.sh, src/**, tools/skill-test.sh, tools/upgrade-builds.sh, .github/workflows/skills.yml]
+    paths: [README.md, skills/**, install.sh, src/**, tools/skill-test.sh, tools/test-machine.sh, tools/upgrade-builds.sh, .github/workflows/skills.yml]
 
 permissions:
   contents: read

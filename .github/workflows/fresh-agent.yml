@@ -1,0 +1,108 @@
+name: fresh agent
+
+# A run with a model costs money, so only the owner starts it, with the button "Run workflow". A pull request
+# tests the test itself with a script in the place of the agent, which costs nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: The model of the agent
+        type: choice
+        options: [claude-sonnet-5-6, claude-opus-5-6, claude-haiku-5-5]
+      budget:
+        description: The most dollars that this run may cost
+        type: choice
+        options: ["5", "10", "2"]
+  pull_request:
+    paths: [evals/**, skills/tinctura-operator/**, install.sh, tools/test-machine.sh, tools/upgrade-builds.sh, .github/workflows/fresh-agent.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  scripted:
+    if: github.event_name == 'pull_request'
+    name: test of the test (${{ matrix.agent }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        agent: [good, bad]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          BLOOD_VERSION: 0.0.26
+          ARCH: x86_64
+          SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-$ARCH.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood pkg fetch
+      - run: tools/upgrade-builds.sh target/upgrade-builds
+      - run: evals/fresh-agent.sh target/upgrade-builds target/eval ${{ matrix.agent }}
+      - name: The good one passes everything
+        if: matrix.agent == 'good'
+        run: jq -e .passed target/eval/result.json
+      - name: The bad one only installs
+        if: matrix.agent == 'bad'
+        run: >-
+          jq -e '.parts == {install: true, damaged: false, full: false, elsewhere: false, label: false, upgrade: false}'
+          target/eval/result.json
+
+  agent:
+    if: github.event_name == 'workflow_dispatch'
+    name: fresh agent
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # The key is a secret of this environment, so no other workflow can read it.
+    environment: fresh-agent
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          BLOOD_VERSION: 0.0.26
+          ARCH: x86_64
+          SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-$ARCH.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Install Claude Code
+        env:
+          VERSION: 2.1.358
+          SHA256: b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/claude" "https://downloads.claude.ai/claude-code-releases/$VERSION/linux-x64/claude"
+          echo "$SHA256  $RUNNER_TEMP/claude" | sha256sum -c -
+          sudo install -m 755 "$RUNNER_TEMP/claude" /usr/local/bin/claude
+          claude --version
+      - run: blood pkg fetch
+      - run: tools/upgrade-builds.sh target/upgrade-builds
+      - name: Run the agent
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          MODEL: ${{ inputs.model }}
+          BUDGET: ${{ inputs.budget }}
+        run: |
+          [ -n "$ANTHROPIC_API_KEY" ] || { echo "The environment fresh-agent has no secret ANTHROPIC_API_KEY" >&2; exit 1; }
+          evals/fresh-agent.sh target/upgrade-builds target/eval "$MODEL"
+      - name: Keep the result and everything that the agent said
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fresh-agent
+          path: target/eval
+      - run: jq -e .passed target/eval/result.json
