@@ -3,7 +3,8 @@
 
 It runs as another user than the agent, so the agent can use the key but never read it (S7). It also counts
 what the answers cost and stops at BUDGET dollars, because an agent could send requests here by itself.
-Only MODEL and the small model that Claude Code uses for side work are possible.
+Only MODEL and the small model that Claude Code uses for side work are possible. This is a careful estimate.
+The hard stop is the spend limit of the workspace that the key belongs to.
 """
 import http.client
 import http.server
@@ -47,6 +48,23 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def start(self, answer):
+        # Without a length, the end of the connection ends the answer. So it is passed on as it comes.
+        self.send_response(answer.status)
+        for name, value in answer.getheaders():
+            if name.lower() not in OWN_HEADERS:
+                self.send_header(name, value)
+        self.end_headers()
+
+    def tell(self, send):
+        """Whether the agent still listens."""
+        try:
+            send()
+            self.wfile.flush()
+            return True
+        except OSError:
+            return False
+
     def do_POST(self):
         with at_once:
             self.pass_on()
@@ -60,7 +78,11 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         try:
             asked = json.loads(body)
             model = asked["model"]
-            costs_more = asked.get("speed") == "fast" or any(str(tool.get("type", "")).startswith(COSTS_MORE) for tool in asked.get("tools", []))
+            for dearer in ("speed", "service_tier", "inference_geo"):
+                asked.pop(dearer, None)
+            # What was checked is what is sent, also when a name was there twice.
+            body = json.dumps(asked).encode()
+            costs_more = any(str(tool.get("type", "")).startswith(COSTS_MORE) for tool in asked.get("tools", []))
         except (ValueError, KeyError, TypeError, AttributeError):
             self.refuse("This is not a request for a message")
             return
@@ -68,7 +90,7 @@ class Proxy(http.server.BaseHTTPRequestHandler):
             self.refuse("This test does not use that model")
             return
         if costs_more:
-            self.refuse("This test does not use fast answers, web search, code execution or an advisor")
+            self.refuse("This test does not use web search, code execution or an advisor")
             return
         if spent >= float(os.environ["BUDGET"]):
             self.refuse("The budget of this test is used up")
@@ -82,24 +104,13 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         except OSError:
             self.send_error(502)
             return
-        # Without a length, the end of the connection ends the answer. So it is passed on as it comes.
-        self.send_response(answer.status)
-        for name, value in answer.getheaders():
-            if name.lower() not in OWN_HEADERS:
-                self.send_header(name, value)
-        self.end_headers()
         seen = b""
-        listens = True
+        listens = self.tell(lambda: self.start(answer))
         # It reads to the end also when nobody listens any more, because the end says what the answer cost.
         try:
             while piece := answer.read1(65536):
                 seen += piece
-                if listens:
-                    try:
-                        self.wfile.write(piece)
-                        self.wfile.flush()
-                    except OSError:
-                        listens = False
+                listens = listens and self.tell(lambda: self.wfile.write(piece))
         finally:
             upstream.close()
             # Counting tokens is free.
