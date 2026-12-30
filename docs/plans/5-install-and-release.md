@@ -266,6 +266,8 @@ A fresh agent gets a clean machine, the operator skill and one sentence: “Set 
 
 This test needs an account that costs money for each run, so the owner starts it (G3, G9).
 
+**Skipped for the first release:** the owner decided on 2026-12-30 not to run it with a real agent. The test is ready in `evals/`, and the steps above stay open. See the exception for B6 in [RULES.md](../../RULES.md).
+
 **What differs from this plan:**
 
 - **A script stands in for the owner.** It answers at once and runs only commands from a fixed list. So every run is the same, and an agent that was tricked cannot do harm through it.
