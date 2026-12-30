@@ -43,10 +43,10 @@ Start your own server beside an installed one, with its own folder and port:
 ```sh
 target/tinctura serve --data target/data --listen 127.0.0.1:5001 &
 target/tinctura status --socket target/data/tinctura.sock
-target/tinctura keep --add nginx:1.29 --socket target/data/tinctura.sock
+target/tinctura images --socket target/data/tinctura.sock
 ```
 
-Every other command takes `--socket` in the same way. Stop this server when you are done.
+Every other command takes `--socket` in the same way. A preview ends with a command that starts with `tinctura`. Run it with `target/tinctura`. Stop this server when you are done.
 
 ## What belongs to a change
 
