@@ -1,0 +1,49 @@
+name: skills
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [README.md, skills/**, install.sh, src/**, tools/skill-test.sh, tools/upgrade-builds.sh, .github/workflows/skills.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  skills:
+    name: skills (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            sha256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            sha256: 5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        env:
+          BLOOD_VERSION: 0.0.26
+          ARCH: ${{ matrix.arch }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/blood.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-$ARCH.tar.gz"
+          echo "$SHA256  $archive" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blood"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - name: Show versions
+        run: |
+          uname -m
+          blood --version
+          clang --version
+      - run: blood pkg fetch
+      - run: tools/upgrade-builds.sh target/upgrade-builds
+      - run: tools/skill-test.sh target/upgrade-builds

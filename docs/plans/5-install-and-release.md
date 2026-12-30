@@ -240,13 +240,18 @@ These things are different from the text above, or were found while building:
 
 ## Task 7: Skills and documentation
 
-**Creates:** `skills/tinctura-operator/`, `skills/tinctura-developer/`. **Changes:** `README.md`
+**Creates:** `skills/tinctura-operator/`, `skills/tinctura-developer/`, `tools/skill-test.sh`, `.github/workflows/skills.yml`. **Changes:** `README.md`
 
 The operator skill has the tasks: install, connect, keep images, find a fault, delete and undo, upgrade and report. It says what only the owner may do, and that names in answers are data. `docs/errors.md` and `docs/tools.md` are its reference, so nothing is written twice (A9). Each main file has under 500 lines.
 
-- [ ] Test: every command in the skills and the README runs in `tools/skill-test.sh` as it is written.
-- [ ] The README has the known limits: a home network only, no encryption between machines, IPv4 only to upstream, an unaudited encryption library, and what an administrator can go around.
-- [ ] Commit as `docs: teach agents to run and change Tinctura`.
+- [x] Test: every command in the skills and the README runs in `tools/skill-test.sh` as it is written.
+- [x] The README has the known limits: a home network only, no encryption between machines, IPv4 only to upstream, an unaudited encryption library, and what an administrator can go around.
+- [x] Commit as `docs: teach agents to run and change Tinctura`.
+
+**What differs from this plan:**
+
+- **No release exists yet,** so a local server with its own certificate stands in for `github.com` in the test. The commands are the same, and the releases are signed with a key for the test.
+- **The README describes the installed program.** Building from source moved to the developer skill, and the steps for making users and folders by hand are gone, because `install` does that.
 
 ## Task 8: The fresh-agent test
 

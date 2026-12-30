@@ -12,3 +12,4 @@ blood test
 blood build tinctura.main -o target/tinctura
 tools/check-errors.sh
 tools/release-test.sh
+tools/skill-test.sh
