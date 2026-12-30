@@ -224,7 +224,7 @@ Measured on GitHub's machines on 2026-12-28, at the end of build plan 4. Every c
 
 ## The name
 
-In alchemy, the red tincture changes whatever it touches, and Carl Jung wrote about it as an image of inner change. It is one of three Numinosum Works projects for homelabs, with [Nekyia](https://github.com/numinosumworks/nekyia) and [Rubedo](https://github.com/numinosumworks/rubedo).
+In alchemy, the red tincture changes whatever it touches, and Carl Jung wrote about it as an image of inner change. It is one of the Numinosum Works projects for homelabs, with [Nekyia](https://github.com/numinosumworks/nekyia), [Sigillum](https://github.com/numinosumworks/sigillum), [Rosarium](https://github.com/numinosumworks/rosarium), [Vas](https://github.com/numinosumworks/vas), [Circulatio](https://github.com/numinosumworks/circulatio) and [Draconis](https://github.com/numinosumworks/draconis).
 
 ## Licence
 
