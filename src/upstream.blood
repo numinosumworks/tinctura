@@ -54,13 +54,13 @@ pub layer Registry.Live(up: Upstreams): Registry needs { http.HostLookup, std.sy
 
     // Encrypted connections cannot be shared between tasks, so each request brings its own.
     fn digest_of(name: ImageName, tag: str) -> Digest fails { UpstreamError } {
-        provide { http.tls.Live } { ask_digest(up, tokens, name, tag)? }
+        provide { http.tls.Live, tls.Unaudited } { ask_digest(up, tokens, name, tag)? }
     }
     fn manifest(name: ImageName, d: Digest) -> Vec<u8> fails { UpstreamError } {
-        provide { http.tls.Live } { ask_manifest(up, tokens, name, d)? }
+        provide { http.tls.Live, tls.Unaudited } { ask_manifest(up, tokens, name, d)? }
     }
     fn blob(name: ImageName, d: Digest, piece: |[u8], Option<u64>| -> bool) -> u64 fails { UpstreamError } {
-        provide { http.tls.Live } { ask_blob(up, tokens, name, d, piece)? }
+        provide { http.tls.Live, tls.Unaudited } { ask_blob(up, tokens, name, d, piece)? }
     }
 }
 
