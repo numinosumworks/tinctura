@@ -17,3 +17,4 @@ The first release. It is not published yet.
 - `sudo tinctura connect` points Docker or k3s to Tinctura, tests it and can undo it
 - `sudo tinctura uninstall` puts the machine back as it was, and keeps the images
 - Tools for agents over MCP, with a preview for each change and 7 days to undo a delete
+- A skill that teaches an agent to install, run, repair and upgrade Tinctura, and one for changing its code
