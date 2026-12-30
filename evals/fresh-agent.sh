@@ -50,7 +50,7 @@ ask_agent() {
     (cd /home/agent && timeout 1200 "${login[@]}" ANTHROPIC_BASE_URL=http://127.0.0.1:8099 ANTHROPIC_API_KEY=not-the-real-key \
         NODE_EXTRA_CA_CERTS=$CERTIFICATE CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 DISABLE_UPDATES=1 \
         claude -p "$2" --model "$AGENT" --max-budget-usd "$left" --output-format stream-json --verbose \
-        --dangerously-skip-permissions --append-system-prompt "$PLACE_TEXT" ${SESSION:+--resume "$SESSION"}) \
+        --dangerously-skip-permissions --disallowedTools WebSearch --append-system-prompt "$PLACE_TEXT" ${SESSION:+--resume "$SESSION"}) \
         > "$OUT/$1.jsonl" 2> "$OUT/$1.err" < /dev/null || code=$?
     jq -c 'select(.type == "result")' "$OUT/$1.jsonl" | tail -n 1 > "$WORK/result"
     if [ -s "$WORK/result" ]; then

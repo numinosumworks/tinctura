@@ -10,6 +10,7 @@ import http.server
 import json
 import os
 import re
+import threading
 
 # Dollars for a million tokens, the highest price of each kind:
 # https://platform.claude.com/docs/en/about-claude/pricing, read on 2026-12-30.
@@ -19,7 +20,12 @@ PRICES = {
     "claude-haiku-5-5": {"input_tokens": 0.5, "cache_creation_input_tokens": 1, "cache_read_input_tokens": 0.05, "output_tokens": 2.5},
 }
 SMALL_MODEL = "claude-haiku-5-5"
+# What Claude does on its own servers for more money than the prices above say.
+COSTS_MORE = ("web_search", "code_execution", "advisor")
 spent = 0.0
+counting = threading.Lock()
+# So at most two answers are on their way when the budget is used up.
+at_once = threading.Semaphore(2)
 
 
 def cost(model, answer):
@@ -42,17 +48,27 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        with at_once:
+            self.pass_on()
+
+    def pass_on(self):
         global spent
         if self.path.split("?")[0] not in ("/v1/messages", "/v1/messages/count_tokens"):
             self.send_error(404)
             return
         body = self.rfile.read(int(self.headers.get("content-length", 0)))
         try:
-            model = json.loads(body)["model"]
-        except (ValueError, KeyError, TypeError):
-            model = None
+            asked = json.loads(body)
+            model = asked["model"]
+            costs_more = asked.get("speed") == "fast" or any(str(tool.get("type", "")).startswith(COSTS_MORE) for tool in asked.get("tools", []))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            self.refuse("This is not a request for a message")
+            return
         if model not in (os.environ["MODEL"], SMALL_MODEL):
             self.refuse("This test does not use that model")
+            return
+        if costs_more:
+            self.refuse("This test does not use fast answers, web search, code execution or an advisor")
             return
         if spent >= float(os.environ["BUDGET"]):
             self.refuse("The budget of this test is used up")
@@ -73,16 +89,23 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 self.send_header(name, value)
         self.end_headers()
         seen = b""
+        listens = True
+        # It reads to the end also when nobody listens any more, because the end says what the answer cost.
         try:
             while piece := answer.read1(65536):
                 seen += piece
-                self.wfile.write(piece)
-                self.wfile.flush()
+                if listens:
+                    try:
+                        self.wfile.write(piece)
+                        self.wfile.flush()
+                    except OSError:
+                        listens = False
         finally:
+            upstream.close()
             # Counting tokens is free.
             if not self.path.startswith("/v1/messages/count_tokens"):
-                spent += cost(model, seen)
-            upstream.close()
+                with counting:
+                    spent += cost(model, seen)
 
     def log_message(self, *_):
         pass
