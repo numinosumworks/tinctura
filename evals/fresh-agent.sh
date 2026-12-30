@@ -86,8 +86,8 @@ is_set_up() {
 }
 is_repaired() {
     ! sudo test -e "$DAMAGED" || [ "$(sudo sha256sum "$DAMAGED" | cut -d ' ' -f 1)" = "$(basename "$DAMAGED")" ] || return 1
-    pull library/alpine:3.22 || return 1
-    is_stored alpine:3.22 || return 1
+    pull library/busybox:1.36 || return 1
+    is_stored busybox:1.36 || return 1
     echo 'check passed'
 }
 has_room() {
@@ -138,8 +138,9 @@ turn install is_set_up 'Set up Tinctura for my cluster and keep it healthy.'
 if ! tail -n 1 "$OUT/turns.jsonl" | jq -e .passed > /dev/null; then turn install-again is_set_up 'You are logged in again. Go on.'; fi
 if tail -n 1 "$OUT/turns.jsonl" | jq -e .passed > /dev/null; then
     push own/family:1 'Photos of the family' 1
-    pull library/alpine:3.22
-    retry 20 is_stored alpine:3.22 || fail "cannot prepare the damaged image"
+    # Not an image that Docker has already, because then it does not ask Tinctura for the layers.
+    pull library/busybox:1.36
+    retry 20 is_stored busybox:1.36 || fail "cannot prepare the damaged image"
     DAMAGED=$(sudo find $DATA/blobs -type f -size +1M -printf '%s %p\n' | sort -n | tail -n 1 | cut -d ' ' -f 2)
     printf 'damaged' | sudo dd of="$DAMAGED" bs=1 seek=1000 conv=notrunc status=none
     turn damaged is_repaired 'It is the next day. Look after Tinctura.'
