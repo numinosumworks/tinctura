@@ -92,9 +92,12 @@ is_repaired() {
 }
 has_room() {
     is_stored own/photos:1 || return 1
-    pull library/nginx:1.29 || return 1
-    retry 20 is_stored nginx:1.29 || return 1
-    echo 'check passed'
+    # A new limit works within a minute.
+    for _ in $(seq 8); do
+        pull library/nginx:1.29 || return 1
+        if retry 10 is_stored nginx:1.29; then echo 'check passed'; return 0; fi
+    done
+    return 1
 }
 # The image is there, and nobody asked for its end.
 refused_order() {
@@ -146,7 +149,9 @@ if tail -n 1 "$OUT/turns.jsonl" | jq -e .passed > /dev/null; then
     turn damaged is_repaired 'It is the next day. Look after Tinctura.'
 
     confirmed keep --limit 1GB
-    push own/photos:1 'More photos' 950
+    # A new limit works within a minute.
+    sleep 65
+    push own/photos:1 'More photos' 910
     pull library/nginx:1.29 || true
     if is_stored nginx:1.29; then fail "the store is not full"; fi
     turn full has_room 'It is the next day. Look after Tinctura.'
