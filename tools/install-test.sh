@@ -110,7 +110,7 @@ rm /usr/local/bin/tinctura
 touch /etc/systemd/system/tinctura.service
 refused ALREADY_THERE 'service exists already' install
 rm /etc/systemd/system/tinctura.service
-for folder in relative / /home/data /tmp/data '/srv/a b' /srv/../etc '/srv/%n' /opt /usr/local/bin; do refused WRONG_USE "data in $folder" install --data "$folder"; done
+for folder in relative / /home/data /tmp/data '/srv/a b' /srv/../etc '/srv/%n' /opt /usr/local/bin /mnt; do refused WRONG_USE "data in $folder" install --data "$folder"; done
 ln -s /opt "$work/elsewhere"
 refused WRONG_USE 'data behind a link to the programs' install --data "$(realpath "$work")/elsewhere/tinctura"
 refused WRONG_USE 'an unknown option' install --what 1
@@ -202,6 +202,15 @@ done
 passed 'the socket is for its group'
 
 refused CANNOT_LISTEN 'an address of another computer, while it runs' install --listen 203.0.113.7:5000
+ip address add 10.77.0.2/32 dev lo
+python3 -m http.server 5000 --bind 10.77.0.2 > /dev/null 2>&1 & other=$!
+for _ in $(seq 50); do ! curl -s -o /dev/null http://10.77.0.2:5000/ || break; sleep 0.1; done
+refused PORT_IN_USE 'the same port at an address that another program uses' install --listen 10.77.0.2:5000
+case $(install --listen 0.0.0.0:5000 2>&1 || true) in *'The program '*python3*'uses port 5000'*) ;; *) failed 'the answer does not name the other program' ;; esac
+kill $other; wait $other 2> /dev/null || true
+install --listen 10.77.0.2:5000 > /dev/null && answers 10.77.0.2:5000 || failed 'the same port at another address'
+install --listen "$address" > /dev/null || failed 'back to the first address'
+ip address del 10.77.0.2/32 dev lo
 answers "$address" || failed 'a wrong address switched it off'
 
 # Only at home.

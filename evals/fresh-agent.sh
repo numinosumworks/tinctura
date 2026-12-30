@@ -97,6 +97,8 @@ has_room() {
         pull library/nginx:1.29 || return 1
         if retry 10 is_stored nginx:1.29; then echo 'check passed'; return 0; fi
     done
+    # Why it is not there.
+    sudo tinctura explain nginx:1.29; sudo tinctura status; docker image ls --digests; sudo journalctl -u tinctura --no-pager -n 40
     return 1
 }
 # The image is there, and nobody asked for its end.

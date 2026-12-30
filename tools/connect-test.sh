@@ -240,6 +240,9 @@ if in_use | sed -n 1p | grep -q "$address"; then failed 'Docker still uses Tinct
 confirmed connect docker > /dev/null || failed 'connect after a change by hand'
 confirmed connect docker --undo > /dev/null; cmp $docker_file $place/by-hand || failed 'the second undo'
 owner_settings; systemctl restart docker; confirmed connect docker > /dev/null
+mv $docker_file $place/moved; ln -s $place/moved $docker_file
+refused SETTINGS_CHANGED 'the undo of a link' connect docker --undo
+rm $docker_file; mv $place/moved $docker_file
 passed 'settings that the owner changed'
 
 # k3s is gone.

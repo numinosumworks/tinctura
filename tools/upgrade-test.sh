@@ -184,6 +184,7 @@ printf '#!/bin/sh\nexit 1\n' > $work/dead; release 1.1.0 $work/dead
 refused UPGRADE_REFUSED 'a program that does not run at all' tinctura upgrade
 printf '\177ELF of another processor' > $work/other; release 1.1.0 $work/other
 refused UPGRADE_REFUSED 'a program for another processor' tinctura upgrade
+[ ! -e /opt/tinctura/versions/1.1.0 ] || failed 'the refused program is left'
 
 # Broken versions go back by themselves.
 broken 'exit 1'

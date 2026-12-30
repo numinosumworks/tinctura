@@ -206,6 +206,12 @@ fn go_forward(args: [str]) -> (u8, str) needs { std.sys.Fs, std.sys.Process, std
         fail stopped("OLDER_VERSION", "Version ${release.version} is older than ${installed.version}, which is installed. It may have faults that are solved now. Nothing was changed", "sudo tinctura upgrade --version ${release.version}${if options.file is .Some(file) { " --file ${shell_word(file)}" } else { "" }}, only if you want the older one")
     }
     unpack_release(installed, options, release)?
+    try { let _ = service_file_of(release.version)? } catch {
+        Refused { code, cause, next, .. } => {
+            if release.version != installed.before { std.sys.Fs.remove_tree("$PROGRAMS/versions/${release.version}")? }
+            fail Refused { code, cause, next }
+        },
+    }
     run_upgrade(installed, release.version, false)?
 }
 

@@ -27,6 +27,7 @@ fn start_uninstall(args: [str]) -> (u8, str, Option<ChangeAnswer>) needs { std.s
     for target in ["docker", "k3s"] {
         let .Some(c) = settled(connection_of(connected, target))? else { continue }
         if changed_since(c)? is .Some(path) { lines.push("$path stays as it is, because somebody changed it after it was connected. Remove ${c.server} from it yourself") } else { lines.push("${title(target)} no longer asks Tinctura at ${c.server}, and has its settings from before${if target == "k3s" { " after its next restart" } else { "" }}") }
+        if changed_since(c)?.is_none() && lost_copy(c)? is .Some(line) { lines.push(line) }
         for f in c.files { stamp.push("${f.path} ${sum_of_file(f.path)?}\n") }
     }
     let data = ""
