@@ -28,7 +28,7 @@ Decided on 2026-12-28, before building started.
 | Who tests connected machines? | `tinctura connect --check` on each machine pulls a small test image through Tinctura | The design says that `doctor` does it, but `doctor` runs on the server and cannot give orders to other machines |
 | Which systems are supported at first? | Debian 12 and 13, Ubuntu 24.04 and 26.04, with systemd, on x86-64 and arm64 | GitHub's machines can test Ubuntu directly, and Debian with containers that run systemd |
 | Where is the first release tested? | On a clean GitHub machine for each processor, and by the owner on a real server or a virtual machine | The design had this question open |
-| May the name “Tinctura” be used? | Open. The owner decides after the check in Task 9 | The shared rules want it checked before a release |
+| May the name “Tinctura” be used? | Yes. Decided on 2026-12-30, after the check in Task 9 | Nothing in the same field was found, and the owner does not mind other uses of the name |
 
 ## Global constraints
 
@@ -278,7 +278,11 @@ This test needs an account that costs money for each run, so the owner starts it
 
 - [ ] The list “The first version is done when” in the design is run and ticked, with a link to each result.
 - [ ] The list “Before each release” in the shared rules is ticked.
-- [ ] The name is checked on GitHub, package registries, domains and trademark lists. The result is written down for the owner.
+- [x] The name is checked on GitHub, package registries, domains and trademark lists. The result is written down for the owner. Checked on 2026-12-30:
+  - **Free** on npm, PyPI, crates.io, RubyGems, NuGet, Homebrew, Snap, Debian and AUR.
+  - **Taken** on GitHub (a user without public repositories) and on Docker Hub. The domains `.com`, `.org`, `.dev` and `.app` are taken too.
+  - **Other uses:** a color app for macOS, a designer for tincture recipes, and companies for chemicals and vitamins. None is a container registry.
+  - **Not searched:** the trademark registers themselves, because the European one blocks scripts. A web search found no trademark for software. The owner decided to keep the name without that search.
 - [ ] A second agent, which did not write the code, has written at least twenty hidden tests for this plan, and they pass (B3).
 - [ ] The owner has pushed an own image and pulled it on another machine. This was moved here from plan 3.
 - [ ] The owner signs and publishes the first release.
