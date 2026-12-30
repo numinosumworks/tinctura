@@ -35,9 +35,9 @@ jobs:
           persist-credentials: false
       - name: Install Blood
         env:
-          BLOOD_VERSION: 0.0.26
+          BLOOD_VERSION: 0.0.28
           ARCH: x86_64
-          SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
         run: |
           archive="$RUNNER_TEMP/blood.tar.gz"
           curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-$ARCH.tar.gz"
@@ -70,9 +70,9 @@ jobs:
           persist-credentials: false
       - name: Install Blood
         env:
-          BLOOD_VERSION: 0.0.26
+          BLOOD_VERSION: 0.0.28
           ARCH: x86_64
-          SHA256: 48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+          SHA256: 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
         run: |
           archive="$RUNNER_TEMP/blood.tar.gz"
           curl -fsSL --retry 3 -o "$archive" "https://github.com/anomalyco/blood/releases/download/v$BLOOD_VERSION/blood-$BLOOD_VERSION-linux-$ARCH.tar.gz"
