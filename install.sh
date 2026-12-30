@@ -96,6 +96,8 @@ main() {
         stop DOWNLOAD_CHANGED "The checksum of $archive is wrong. Nothing was installed" 'run the script again'
 
     tar -xzf "$folder/$archive" -C "$folder" tinctura
+    "$folder/tinctura" version > /dev/null 2>&1 ||
+        stop INSTALL_STOPPED 'The program does not run from the temporary folder, which may not allow programs. Nothing was installed' 'run the script again with a folder that allows them: sudo TMPDIR=/root sh'
     "$folder/tinctura" install "$@"
 }
 

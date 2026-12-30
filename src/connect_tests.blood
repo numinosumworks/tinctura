@@ -1,5 +1,10 @@
 namespace tinctura
 
+test "whether settings name the server" {
+    for text in ["{\"registry-mirrors\":[\"http://127.0.0.1:5000\"]}", "{\"registry-mirrors\":[\"http:\\/\\/127.0.0.1:5000\"]}", "{\"registry-mirrors\":[\"http://127.0.0.1:5000/\"]}", "{\"insecure-registries\":[\"127.0.0.1:5000\"]}", "{ \"http://127.0.0.1:5000\""] { assert names_server(text, "127.0.0.1:5000") }
+    for text in ["", "{}", "{\"registry-mirrors\":[\"http://127.0.0.1:50001\"]}"] { assert !names_server(text, "127.0.0.1:5000") }
+}
+
 /// The settings as other programs read them: one line, in the same order.
 fn compact(text: Option<str>) -> str {
     let .Some(one) = text else { return "refused" }

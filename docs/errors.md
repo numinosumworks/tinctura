@@ -81,7 +81,7 @@ The script `install.sh` and `sudo tinctura install` give these. Except for `INST
 | `DOWNLOAD_CHANGED` | The downloaded program is not the one in the signed list | Run the script again. If it happens again, tell the owner of Tinctura |
 | `DOWNLOAD_FAILED` | GitHub cannot be reached, or this version does not exist | Check the internet connection and the version |
 | `INSTALL_DAMAGED` | `/opt/tinctura/installed.json` cannot be read, so nobody can say what was installed | Restore that file from a backup |
-| `INSTALL_STOPPED` | A step failed, for example because the disk is full. `cause` names it | Solve it and install again. That continues where it stopped |
+| `INSTALL_STOPPED` | A step failed, for example because the disk is full. `cause` names it | Solve it and install again. That continues where it stopped. When the program does not run from the temporary folder, give the script another one with `sudo TMPDIR=/root sh` |
 | `NO_SYSTEMD` | The system does not use systemd | Use Debian 12 or 13, or Ubuntu 24.04 or 26.04 |
 | `NOT_ADMINISTRATOR` | The command ran without `sudo` | The owner runs it with `sudo`. An agent never does |
 | `OTHER_VERSION_INSTALLED` | Another version is installed, or its installation was interrupted | Upgrade, or finish it with the `--version` that `next` names |
@@ -101,7 +101,7 @@ The script `install.sh` and `sudo tinctura install` give these. Except for `INST
 | `OLDER_VERSION` | The release is older than the version that is installed. It may have faults that are solved now | Give `--version` with exactly this version, only if you want the older one |
 | `UPGRADE_REFUSED` | The program of the new version does not run on this server | Tell the owner of Tinctura |
 | `UPGRADE_RUNNING` | Another command is changing Tinctura now, or an upgrade does not come to its end | Wait until it is done. After 10 minutes, read `sudo journalctl -u tinctura-upgrade` |
-| `UPGRADE_UNDONE` | The new version did not work. `cause` says why. The old version runs again, with its data from before the upgrade | Send `tinctura report` to the owner of Tinctura, and wait for the next version |
+| `UPGRADE_UNDONE` | The new version did not work. `cause` says why. The old version is back, with its data from before the upgrade. A store that is full is no reason | When `cause` says that the old version did not answer either, read `sudo journalctl -u tinctura`: the address may no longer belong to this server. Otherwise send `tinctura report` to the owner of Tinctura, and wait for the next version |
 
 ## When making or restoring a backup
 
@@ -110,15 +110,16 @@ The script `install.sh` and `sudo tinctura install` give these. Except for `INST
 | Code | Cause | Repair |
 |---|---|---|
 | `BACKUP_DAMAGED` | The file is not a whole backup of Tinctura, for example because it was cut while it was copied | Copy it again, or use another backup |
-| `BACKUP_FAILED` | There is no backup. `cause` says why, for example because the disk is full. Tinctura runs again, if it ran before | Solve it and make the backup again |
+| `BACKUP_FAILED` | There is no backup. `cause` says why, for example because the disk is full, or because the data folder has a link instead of a folder. Tinctura runs again, if it ran before | Solve it and make the backup again |
 | `RESTORE_UNDONE` | The backup could not be used, or the restore was interrupted. `cause` says why. The data from before is there again | Solve it and restore again. The disk needs room for the old and the new data at the same time |
+| `SERVICE_NOT_STARTED` | The backup is whole, but Tinctura does not answer after it. The address may no longer belong to this server | Read `sudo journalctl -u tinctura`, or choose another address with `sudo tinctura install --listen` |
 
 ## When connecting or uninstalling
 
-`sudo tinctura connect` and `sudo tinctura uninstall` give these, and also `ALREADY_THERE`, `CHANGES_PAUSED`, `NOT_ADMINISTRATOR`, `PREVIEW_OUTDATED`, `SERVER_NOT_RUNNING` and `TOOL_MISSING`.
+`sudo tinctura connect` and `sudo tinctura uninstall` give these, and also `ALREADY_THERE`, `CHANGES_PAUSED`, `NOT_ADMINISTRATOR`, `PREVIEW_OUTDATED`, `SERVER_NOT_RUNNING` and `TOOL_MISSING`. `ALREADY_THERE` can name a copy that ends with `.before-tinctura`: your settings from before an earlier connection.
 
 | Code | Cause | Repair |
 |---|---|---|
 | `NOT_CONNECTED` | Docker or k3s did not get a test image that only Tinctura has. After `connect`, the settings from before are back | Do what `next` says. Is there a proxy in the settings of Docker, or did k3s not restart yet? |
-| `SETTINGS_CHANGED` | Somebody changed the file after it was connected, so Tinctura leaves it alone | Remove the address of Tinctura from the file yourself |
+| `SETTINGS_CHANGED` | Somebody changed the file after it was connected, so Tinctura leaves it alone | Do what `next` says, and run the command again. Your other changes stay |
 | `SETTINGS_NOT_CHANGED` | The settings cannot be changed safely: the file is damaged, a link or not the administrator's, or the setting is already somewhere else | Add the lines that `next` shows yourself |

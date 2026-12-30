@@ -170,7 +170,7 @@ const OUR_YAML: str = "# Written by `tinctura connect k3s`. To remove it: sudo t
 /// `tinctura connect`
 fn start_connect(args: [str]) -> (u8, str, Option<ChangeAnswer>) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
     let o = connect_options(args)?
-    let had = connection_of(read_connected()?, o.target)
+    let had = settled(connection_of(read_connected()?, o.target))?
     if o.undo { return start_undo(o, had)? }
     let server = ""
     if o.server is .Some(one) { server = one.clone() } else if had is .Some(old) { server = old.server.clone() } else {
@@ -210,15 +210,24 @@ fn start_connect(args: [str]) -> (u8, str, Option<ChangeAnswer>) needs { std.sys
     let command = "sudo tinctura connect ${o.target} --server $server${if o.restart { " --restart" } else { "" }}"
     if preview(o.confirm, Effects { action: "connect", target: o.target.clone(), lines }, stamp, command)? is .Some(shown) { return shown }
 
+    let earlier: Option<str> = .None
     if had is .Some(old) {
+        if is_in_place(old)? { earlier = .Some(old.server.clone()) }
         undo_files(o.target, old)?
         forget(o.target)?
     }
     let made = put_files(o.target, server, wanted)?
     if use_settings(o.target, service, o.restart, server)? is .Some(cause) {
         undo_files(o.target, made)?
-        if o.target == "k3s" { run_long("systemctl", ["restart", service])? }
-        forget(o.target)?
+        let back = if earlier is .Some(one) { files_for(o.target, one)? } else { [] }
+        if !back.is_empty() {
+            // Whether it works there is not the question of this command.
+            let _ = put_files(o.target, earlier ?? "", back)?
+            let _ = use_settings(o.target, service, true, earlier ?? "")?
+        } else {
+            if o.target == "k3s" { run_long("systemctl", ["restart", service])? }
+            forget(o.target)?
+        }
         fail stopped("NOT_CONNECTED", "$cause. The settings from before are back", "solve this, then connect again")
     }
     if o.target == "k3s" && !o.restart { return (0, "k3s is connected to $server after its next restart: sudo systemctl restart $service\nThen test it: sudo tinctura connect k3s --check", .None) }
@@ -244,16 +253,20 @@ fn start_undo(o: ConnectOptions, had: Option<Connection>) -> (u8, str, Option<Ch
     let lines: Vec<str> = ["${title(o.target)} no longer asks Tinctura at ${old.server}"]
     let stamp = ""
     for f in old.files {
-        lines.push(if f.before == "" { "${f.path} is removed" } else { "${f.path} is again as it was before" })
+        lines.push(if sum_of_file(f.path)? == f.before { "${f.path} stays as it is" } else if f.before == "" { "${f.path} is removed" } else { "${f.path} is again as it was before" })
         stamp.push("${f.path} ${sum_of_file(f.path)?}\n")
     }
-    if o.target == "k3s" { lines.push(if o.restart { "k3s restarts now. Running containers keep running" } else { "k3s uses it after its next restart. To restart it now, add --restart" }) } else { lines.push("Docker loads its settings again. No container stops") }
+    // Somebody can have removed k3s meanwhile.
+    let is_gone = o.target == "k3s" && (try service_of("k3s")).is_err()
+    if is_gone { lines.push("k3s is no longer a system service here, so nothing restarts") } else if o.target == "k3s" { lines.push(if o.restart { "k3s restarts now. Running containers keep running" } else { "k3s uses it after its next restart. To restart it now, add --restart" }) } else { lines.push("Docker loads its settings again. No container stops") }
     if changed_since(old)? is .Some(path) { fail changed_by_others(path, old.server) }
+    if lost_copy(old)? is .Some(line) { lines.push(line) }
     if preview(o.confirm, Effects { action: "disconnect", target: o.target.clone(), lines }, stamp, "sudo tinctura connect ${o.target} --undo${if o.restart { " --restart" } else { "" }}")? is .Some(shown) { return shown }
     undo_files(o.target, old)?
-    if o.target == "k3s" && o.restart { run_long("systemctl", ["restart", service_of("k3s")?])? }
+    if o.target == "k3s" && o.restart && !is_gone { run_long("systemctl", ["restart", service_of("k3s")?])? }
     forget(o.target)?
-    (0, "${title(o.target)} is no longer connected${if o.target == "k3s" && !o.restart { ", after its next restart" } else { "" }}", .None)
+    if o.target == "docker" && is_active("docker.service")? && docker_uses(old.server)? { return (0, "The settings of Docker no longer have Tinctura, but Docker did not load them. It uses them after its next restart: sudo systemctl restart docker", .None) }
+    (0, "${title(o.target)} is no longer connected${if o.target == "k3s" && !o.restart && !is_gone { ", after its next restart" } else { "" }}", .None)
 }
 
 /// The system service of Docker or k3s.
@@ -275,7 +288,7 @@ fn wanted_files(o: ConnectOptions, server: str, service: str, had: Option<Connec
         if had.is_none() || changed.is_some() { check_k3s(server, service)? }
         if is_done { return [] }
         if changed is .Some(path) { fail changed_by_others(path, server) }
-        return [(K3S_REGISTRIES, "$OUR_YAML${k3s_registries(server)}"), (K3S_CONFIG, "${OUR_YAML}private-registry: $K3S_REGISTRIES\n")]
+        return files_for("k3s", server)?
     }
     check_docker(server, service)?
     if is_done { return [] }
@@ -287,9 +300,19 @@ fn wanted_files(o: ConnectOptions, server: str, service: str, had: Option<Connec
     let wanted = docker_with(now, server) ?? fail docker_by_hand(server, "$DOCKER_FILE cannot be understood")
     if wanted == now { return [] }
     if changed is .Some(path) { fail changed_by_others(path, server) }
-    if had.is_none() && is_there("$DOCKER_FILE$KEPT")? { fail in_the_way("$DOCKER_FILE$KEPT") }
+    if had.is_none() && is_there("$DOCKER_FILE$KEPT")? { fail already_there("$DOCKER_FILE$KEPT") }
     [(DOCKER_FILE, wanted)]
 }
+
+/// The files that connect `target` to `server`, or none when the settings of Docker cannot be understood.
+fn files_for(target: str, server: str) -> Vec<(str, str)> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if target == "k3s" { return [(K3S_REGISTRIES, "$OUR_YAML${k3s_registries(server)}"), (K3S_CONFIG, "${OUR_YAML}private-registry: $K3S_REGISTRIES\n")] }
+    let wanted = docker_with(read_settings(DOCKER_FILE)?, server) ?? return []
+    [(DOCKER_FILE, wanted)]
+}
+
+/// An earlier connection can have left it, or somebody else made it.
+fn already_there(path: str) -> Refused { stopped("ALREADY_THERE", "There is already $path. Nothing was changed", "look whether you still need $path, remove or rename it, and connect again") }
 
 fn read_settings(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if !is_there(path)? { return "" }
@@ -304,9 +327,12 @@ fn docker_by_hand(server: str, cause: str) -> Refused {
     by_hand(cause, "the settings of Docker", "\"registry-mirrors\": [\"http://$server\"]$insecure")
 }
 
-fn changed_by_others(path: str, server: str) -> Refused {
+fn is_link(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } { is_there(path)? && std.sys.Fs.lstat(path)?.kind == .Symlink }
+
+fn changed_by_others(path: str, server: str) -> Refused needs { std.sys.Fs } {
+    if (try is_link(path)) is .Ok(true) { return stopped("SETTINGS_CHANGED", "Somebody put a link at $path after it was connected, so it stays as it is", "make $path a normal file again, then run the command again") }
     let kept = if path == DOCKER_FILE { ". The file from before is $path$KEPT, if there was one" } else { "" }
-    stopped("SETTINGS_CHANGED", "Somebody changed $path after it was connected, so it stays as it is$kept", "remove $server from $path yourself")
+    stopped("SETTINGS_CHANGED", "Somebody changed $path after it was connected, so it stays as it is$kept", if path == DOCKER_FILE { "remove $server from $path yourself, then run the command again" } else { "remove $path yourself, then run the command again" })
 }
 
 /// Only a normal file of the administrator is changed.
@@ -328,7 +354,7 @@ fn check_docker(server: str, service: str) needs { std.sys.Fs, std.sys.Process }
 fn check_k3s(server: str, service: str) needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
     let lines = k3s_registries(server)
     if is_there("$K3S_FOLDER/registries.yaml")? { fail by_hand("There is already $K3S_FOLDER/registries.yaml", "that file", lines) }
-    for path in [K3S_REGISTRIES, K3S_CONFIG] { if is_there(path)? { fail in_the_way(path) } }
+    for path in [K3S_REGISTRIES, K3S_CONFIG] { if is_there(path)? { fail already_there(path) } }
     let name = service.replace(".service", "")
     let places: Vec<str> = ["$K3S_FOLDER/config.yaml", "/etc/systemd/system/$service.env", "/etc/default/$name", "/etc/sysconfig/$name"]
     if std.sys.Fs.exists("$K3S_FOLDER/config.yaml.d")? { for entry in std.sys.Fs.list("$K3S_FOLDER/config.yaml.d")? { places.push("$K3S_FOLDER/config.yaml.d/${entry.name}") } }
@@ -346,13 +372,39 @@ fn is_in_place(c: Connection) -> bool needs { std.sys.Fs } fails { std.sys.IoErr
     true
 }
 
-/// The first file that has neither what was there before nor what Tinctura wrote.
+/// The first file that is a link, or has neither what was there before nor what Tinctura wrote.
 priv fn changed_since(c: Connection) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     for f in c.files {
+        // A link leads to a file that somebody else looks after.
+        if is_link(f.path)? { return .Some(f.path.clone()) }
         let now = sum_of_file(f.path)?
         if now != f.before && now != f.after && (f.leaving == "" || now != f.leaving) { return .Some(f.path.clone()) }
     }
     .None
+}
+
+/// When the owner took Tinctura out of the settings of Docker by hand, what is there now is what the undo
+/// keeps. Changes nothing.
+fn settled(had: Option<Connection>) -> Option<Connection> needs { std.sys.Fs, std.sys.Process } fails { Refused, std.sys.IoError } {
+    let .Some(c) = had else { return .None }
+    if c.files.len() != 1 || c.files[0].path != DOCKER_FILE || changed_since(c)?.is_none() || !is_plain(DOCKER_FILE)? { return .Some(c.clone()) }
+    if names_server(read_settings(DOCKER_FILE)?, c.server) { return .Some(c.clone()) }
+    let f = c.files[0].clone()
+    f.before = sum_of_file(DOCKER_FILE)?
+    .Some(Connection { server: c.server.clone(), files: [f], folders: c.folders.clone() })
+}
+
+priv fn names_server(raw: str, server: str) -> bool {
+    // JSON can write the same text in more than one way.
+    let text = match try std.json.Value.parse(raw) { .Ok(value) => value.encode(), .Err(_) => raw.clone() }
+    text.contains("\"$server\"") || text.contains("//$server\"") || text.contains("//$server/")
+}
+
+/// The settings from before, when the undo removes them although they do not come back.
+fn lost_copy(c: Connection) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let kept = "${c.files[0].path}$KEPT"
+    if !is_there(kept)? || sum_of_file(kept)? == c.files[0].before { return .None }
+    .Some("$kept is removed. It has the settings from before the connection")
 }
 
 fn read_connected() -> Connected needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
@@ -423,7 +475,13 @@ fn put_settings(path: str, content: str) needs { std.sys.Fs, std.sys.Process } f
 /// Puts back the files from before. Refuses, and changes nothing, when somebody else changed one.
 fn undo_files(target: str, c: Connection) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
     if changed_since(c)? is .Some(path) { fail changed_by_others(path, c.server) }
-    if target == "docker" { leave_docker(c)? }
+    if target == "docker" {
+        // After a change by hand, the copy is not the file that has to come back.
+        let f = c.files[0].clone()
+        let kept = "${f.path}$KEPT"
+        if sum_of_file(f.path)? == f.before && sum_of_file(kept)? != f.before { if f.before == "" { std.sys.Fs.remove(kept)? } else { run_step("cp", ["-a", "--", f.path.clone(), kept])? } }
+        leave_docker(c)?
+    }
     for f in c.files {
         if is_there("${f.path}.tinctura-new")? { std.sys.Fs.remove("${f.path}.tinctura-new")? }
         let kept = "${f.path}$KEPT"
@@ -441,14 +499,14 @@ fn undo_files(target: str, c: Connection) needs { std.sys.Fs, std.sys.Process, s
 fn leave_docker(c: Connection) needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Refused, std.sys.IoError } {
     let f = c.files[0].clone()
     let now = sum_of_file(f.path)?
-    if now == f.before || !is_active("docker.service")? { return }
+    if !is_active("docker.service")? || (now == f.before && !docker_uses(c.server)?) { return }
     let old = if f.before == "" { "" } else { read_settings("${f.path}$KEPT")? }
     let leaving = docker_without(old) ?? return
     f.leaving = Digest.of(std.bytes.of_str(leaving)).hex().clone()
     save_connection("docker", .Some(Connection { server: c.server.clone(), files: [f.clone()], folders: c.folders.clone() }))?
     put_settings(f.path, leaving)?
-    run_step("systemctl", ["reload", "docker.service"])?
-    let _ = docker_knows(c.server, false)?
+    // When Docker refuses, the file from before still comes back.
+    if answer_of("systemctl", ["reload", "docker.service"])?.is_some() { let _ = docker_knows(c.server, false)? }
 }
 
 fn docker_uses(server: str) -> bool needs { std.sys.Process } fails { Refused } {
