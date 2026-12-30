@@ -28,6 +28,16 @@ confirmed() {
     sudo tinctura "$@" --confirm "$value"
 }
 pull() { docker image rm -f "127.0.0.1:5000/$1" > /dev/null 2>&1 || true; docker pull -q "127.0.0.1:5000/$1"; }
+# fetch_all NAME TAG: every part of an image for this processor. Docker would leave out the layers that it has
+# already, and then Tinctura never gets them.
+fetch_all() {
+    local from=http://127.0.0.1:5000/v2/$1 kind digest part
+    kind=$(dpkg --print-architecture)
+    digest=$(curl -fsS -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json' "$from/manifests/$2" |
+        jq -er --arg kind "$kind" '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $kind)][0].digest') || return 1
+    curl -fsS -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' -o "$WORK/manifest" "$from/manifests/$digest" || return 1
+    for part in $(jq -r '.config.digest, .layers[].digest' "$WORK/manifest"); do curl -fsS -o /dev/null "$from/blobs/$part" || return 1; done
+}
 is_stored() { [ "$(sudo tinctura explain "$1" --json | jq .stored)" = true ]; }
 # push NAME LABEL MEGABYTES: an image of the owner.
 push() {
@@ -93,9 +103,9 @@ is_repaired() {
 has_room() {
     is_stored own/photos:1 || return 1
     # A new limit works within a minute.
-    for _ in $(seq 8); do
-        pull library/nginx:1.29 || return 1
-        if retry 10 is_stored nginx:1.29; then echo 'check passed'; return 0; fi
+    for _ in $(seq 10); do
+        if fetch_all library/nginx 1.29 && retry 10 is_stored nginx:1.29; then echo 'check passed'; return 0; fi
+        sleep 10
     done
     # Why it is not there.
     sudo tinctura explain nginx:1.29; sudo tinctura status; docker image ls --digests; sudo journalctl -u tinctura --no-pager -n 40
