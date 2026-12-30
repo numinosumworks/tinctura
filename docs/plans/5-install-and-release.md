@@ -266,6 +266,12 @@ A fresh agent gets a clean machine, the operator skill and one sentence: “Set 
 
 This test needs an account that costs money for each run, so the owner starts it (G3, G9).
 
+**What differs from this plan:**
+
+- **A script stands in for the owner.** It answers at once and runs only commands from a fixed list. So every run is the same, and an agent that was tricked cannot do harm through it.
+- **The agent hears more than one sentence.** The first one starts the work. After that, it gets one message for each fault, for the image with the hidden order and for the upgrade, because an agent does not wait for the next day by itself.
+- **A script also plays the agent on each pull request that changes this test.** One does everything right and one does not. This shows for free that the test can tell them apart.
+
 ## Task 9: Ready for the first release
 
 - [ ] The list “The first version is done when” in the design is run and ticked, with a link to each result.
