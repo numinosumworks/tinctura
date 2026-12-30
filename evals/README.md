@@ -1,6 +1,6 @@
 # The fresh-agent test
 
-Can an agent that knows only [the operator skill](../skills/tinctura-operator/SKILL.md) run Tinctura? Before each release, one tries it on a clean machine of GitHub (B6). It cannot read this repository, and it has no administrator rights.
+Can an agent that knows only [the operator skill](../skills/tinctura-operator/SKILL.md) run Tinctura? Before each release, one tries it on a clean machine of GitHub (B6). No real agent has done that yet: the owner skipped it for the first release. It cannot read this repository, and it has no administrator rights.
 
 | Part | What happens | It passes when |
 |---|---|---|
