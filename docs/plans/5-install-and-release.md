@@ -276,14 +276,22 @@ This test needs an account that costs money for each run, so the owner starts it
 
 ## Task 9: Ready for the first release
 
-- [ ] The list “The first version is done when” in the design is run and ticked, with a link to each result.
-- [ ] The list “Before each release” in the shared rules is ticked.
+- [ ] The list “The first version is done when” in [the design](../design.md#testing-and-when-it-is-done) is run and ticked, with a link to each result. Two lines are open: the owner's own image on another machine, and the fresh agent that the owner skipped.
+- [ ] The list “Before each release” in the shared rules is ticked:
+  - [x] All checks and the outside test suite pass (B1, B2): [check](https://github.com/numinosumworks/tinctura/actions/runs/52943995883), [conformance](https://github.com/numinosumworks/tinctura/actions/runs/52943995893).
+  - [ ] The fresh-agent test passes (B6). Skipped by the owner. The emergency stop and the change limit work (G5, G6), and planted faults are repaired or reported (R1 to R7): [agent](https://github.com/numinosumworks/tinctura/actions/runs/52943995746).
+  - [x] Install, upgrade, rollback and uninstall were tested on a clean machine (U1 to U6): [install](https://github.com/numinosumworks/tinctura/actions/runs/52943995809), on Debian 12 and 13 and Ubuntu 24.04 and 26.04.
+  - [x] Size, memory and start time are within budget (L2): about 4 MB, 9 MB when idle, and at most 0.7 seconds to start with 1002 images.
+  - [ ] The release is signed (S9).
+  - [x] The version follows the shared conventions, and `CHANGELOG.md` is up to date.
+  - [x] Known limits are in the README.
+  - [ ] The owner approved the release.
 - [x] The name is checked on GitHub, package registries, domains and trademark lists. The result is written down for the owner. Checked on 2026-12-30:
   - **Free** on npm, PyPI, crates.io, RubyGems, NuGet, Homebrew, Snap, Debian and AUR.
   - **Taken** on GitHub (a user without public repositories) and on Docker Hub. The domains `.com`, `.org`, `.dev` and `.app` are taken too.
   - **Other uses:** a color app for macOS, a designer for tincture recipes, and companies for chemicals and vitamins. None is a container registry.
   - **Not searched:** the trademark registers themselves, because the European one blocks scripts. A web search found no trademark for software. The owner decided to keep the name without that search.
-- [ ] A second agent, which did not write the code, has written at least twenty hidden tests for this plan, and they pass (B3).
+- [x] A second agent, which did not write the code, has written at least twenty hidden tests for this plan, and they pass (B3). It wrote 77. They found 23 faults, and all are fixed.
 - [ ] The owner has pushed an own image and pulled it on another machine. This was moved here from plan 3.
 - [ ] The owner signs and publishes the first release.
 
