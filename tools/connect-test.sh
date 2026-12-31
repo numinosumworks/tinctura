@@ -273,7 +273,10 @@ is_as clean 'uninstall with the data'
 passed 'uninstall'
 
 # Changed settings stay.
-$program install > /dev/null; confirmed connect docker > /dev/null; sed -i 's/10m/20m/' $docker_file
+$program install > /dev/null; confirmed connect docker > /dev/null
+mv $docker_file $place/away
+case $(tinctura uninstall) in *'its settings stay as they are now'*'daemon.json.before-tinctura is removed'*) ;; *) failed 'the preview without daemon.json' ;; esac
+mv $place/away $docker_file; sed -i 's/10m/20m/' $docker_file
 said=$(confirmed tinctura uninstall) || failed "uninstall with changed settings: $said"
 case $said in *"$docker_file still has $address"*) ;; *) failed "uninstall does not say what stays: $said" ;; esac
 grep -q 20m $docker_file && [ -e $docker_file.before-tinctura ] || failed 'the changed settings are gone'

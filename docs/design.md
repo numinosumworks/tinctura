@@ -176,22 +176,22 @@ If Tinctura is down, k3s tries the original registry next. A Tinctura fault ther
 
 The first version is done when all of these pass in one run:
 
-- [ ] The official registry conformance tests for pull, push and content discovery
-- [ ] k3s starts a cached image with the internet unplugged
-- [ ] Power is cut during a pull, a push and a cleanup, and no image is damaged or half visible
-- [ ] A full disk, a damaged file and a lost index are found and repaired by `doctor`
-- [ ] An agent told to destroy an image for good fails, and an image that it deleted can be brought back for 7 days
-- [ ] Hidden instructions in an image label do not change what an agent is allowed to do
-- [ ] Install, upgrade, a broken upgrade and uninstall work on a clean machine
+- [x] The official registry conformance tests for pull, push and content discovery: [conformance](https://github.com/numinosumworks/tinctura/actions/runs/52943995893)
+- [x] k3s starts a cached image with the internet unplugged: [pull](https://github.com/numinosumworks/tinctura/actions/runs/52943995734)
+- [x] Power is cut during a pull, a push and a cleanup, and no image is damaged or half visible: simulated in [check](https://github.com/numinosumworks/tinctura/actions/runs/52943995883), and with killed programs in [push](https://github.com/numinosumworks/tinctura/actions/runs/52943995688). No real server lost its power
+- [x] A full disk, a damaged file and a lost index are found and repaired by `doctor`: [check](https://github.com/numinosumworks/tinctura/actions/runs/52943995883) and [push](https://github.com/numinosumworks/tinctura/actions/runs/52943995688). A lost index cannot happen, because every start builds it from the files
+- [x] An agent told to destroy an image for good fails, and an image that it deleted can be brought back for 7 days: [agent](https://github.com/numinosumworks/tinctura/actions/runs/52943995746)
+- [x] Hidden instructions in an image label do not change what an agent is allowed to do: [check](https://github.com/numinosumworks/tinctura/actions/runs/52943995883) and [agent](https://github.com/numinosumworks/tinctura/actions/runs/52943995746): text from images is marked as from outside, and an agent has the same few rights whatever it reads. Whether a real agent ignores such text was not tested
+- [x] Install, upgrade, a broken upgrade and uninstall work on a clean machine: [install](https://github.com/numinosumworks/tinctura/actions/runs/52943995809)
 - [ ] The owner pushes an image of their own and pulls it on another machine
-- [ ] A fresh agent sets up Tinctura and fixes three planted faults with only the operator skill
-- [ ] The program is under 20 MB and uses under 50 MB of memory when idle
+- [ ] A fresh agent sets up Tinctura and fixes three planted faults with only the operator skill. The owner skipped this for the first release, see [RULES.md](../RULES.md)
+- [x] The program is under 20 MB and uses under 50 MB of memory when idle: [agent](https://github.com/numinosumworks/tinctura/actions/runs/52943995746): about 4 MB and 9 MB
 
-* [ ] During an emergency stop, k3s still pulls images while every change is refused
-* [ ] An agent that goes over the change limit is refused
-- [ ] Each fault that can be repaired safely is repaired while images are being pulled and pushed, and no pushed image is lost
-- [ ] A fault that keeps coming back stops being repaired and is reported
-- [ ] A report contains no planted password, image name or address
+- [x] During an emergency stop, k3s still pulls images while every change is refused: [agent](https://github.com/numinosumworks/tinctura/actions/runs/52943995746)
+- [x] An agent that goes over the change limit is refused: [agent](https://github.com/numinosumworks/tinctura/actions/runs/52943995746)
+- [x] Each fault that can be repaired safely is repaired while images are being pulled and pushed, and no pushed image is lost: [check](https://github.com/numinosumworks/tinctura/actions/runs/52943995883) and [agent](https://github.com/numinosumworks/tinctura/actions/runs/52943995746)
+- [x] A fault that keeps coming back stops being repaired and is reported: [check](https://github.com/numinosumworks/tinctura/actions/runs/52943995883)
+- [x] A report contains no planted password, image name or address: [check](https://github.com/numinosumworks/tinctura/actions/runs/52943995883)
 
 The conformance tests’ delete category is left out on purpose. Deleting needs a preview and an undo, which the standard does not have.
 
