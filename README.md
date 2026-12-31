@@ -194,13 +194,13 @@ One person with a home server, a few machines or a small k3s cluster, and an AI 
 
 | | x86-64 | arm64 | Limit |
 |---|---|---|---|
-| Program on Linux | 3.6 MB | 3.1 MB | 20 MB |
-| Memory when idle | 9.0 MB | 8.2 MB | 50 MB |
-| Highest memory use while Docker and k3s pull | 13.6 MB | 14.1 MB | 67 MB |
-| Highest memory use while pushing and cleaning up | 19.7 MB | 19.0 MB | 67 MB |
-| Highest memory use while an agent works, with deletes and repairs | 15.4 MB | 13.7 MB | 67 MB |
+| Program on Linux | 4.3 MB | 3.7 MB | 20 MB |
+| Memory when idle | 9.3 MB | 8.8 MB | 50 MB |
+| Highest memory use while Docker and k3s pull | 14.1 MB | 13.0 MB | 67 MB |
+| Highest memory use while pushing and cleaning up | 19.8 MB | 19.9 MB | 67 MB |
+| Highest memory use while an agent works, with deletes and repairs | 15.7 MB | 14.4 MB | 67 MB |
 
-Measured on GitHub's machines on 2026-12-28, at the end of build plan 4. Every check on GitHub prints the current size. [The pull test](tools/pull-test.sh), [the push test](tools/push-test.sh) and [the agent test](tools/agent-test.sh) print the memory use.
+Measured on GitHub's machines on 2026-12-30, with Blood 0.0.28. Every check on GitHub prints the current size. [The pull test](tools/pull-test.sh), [the push test](tools/push-test.sh) and [the agent test](tools/agent-test.sh) print the memory use.
 
 ## Documents
 
